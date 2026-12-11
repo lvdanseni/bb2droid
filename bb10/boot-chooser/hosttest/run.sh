@@ -477,6 +477,32 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
+	if want S3d; then
+	echo "== $SH S3d: storage=emmc, unconf_ok_s=300: a session of 400 s counts as success without a marker channel; 200 s stays a quick failure"
+	setup; emmc_setup
+	RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "unconf_ok_s=300" >> "$R/settings"
+	echo "quick_fail_s=300" >> "$R/settings"
+	N=$(head -c 32 /dev/urandom | sha256sum | awk '{print $1}')
+	{ echo "stage=launch"; echo "launch_epoch=$((1765000000 - 400))"; echo "nonce=$N"; echo "fails_before=0"; } > "$R/attempt"
+	echo 1 > "$R/fails"
+	run_boot $SH
+	check "long session: success without a marker" "$T/out" "android-ok (up "
+	eqv "fails reset to 0" 0 "$(val "$R/fails")"
+	check_not "automatic start not stopped" "$T/mock/req" "won't start on its own"
+	teardown
+	setup; emmc_setup
+	RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "unconf_ok_s=300" >> "$R/settings"
+	echo "quick_fail_s=300" >> "$R/settings"
+	{ echo "stage=launch"; echo "launch_epoch=$((1765000000 - 200))"; echo "nonce=$N"; echo "fails_before=0"; } > "$R/attempt"
+	echo 1 > "$R/fails"
+	run_boot $SH
+	check "short session: quick failure" "$T/out" "quick-fail"
+	eqv "fails kept" 1 "$(val "$R/fails")"
+	teardown
+
+	fi
 	if want S16; then
 	echo "== $SH S16: a forged B2DOK.TXT is not accepted (old format, wrong token, another nonce, not at the launch stage)"
 	for kind in plain wrongtok othernonce notlaunch; do
@@ -1347,9 +1373,9 @@ for SH in $SHELLS; do
 	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
 	teardown
 
-	echo "== $SH S69d: the map takes longer than 30 s from its start -> killed, refused after the choice of Android"
+	echo "== $SH S69d: the map takes longer than 120 s from its start -> killed, refused after the choice of Android"
 	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 45 > "$S/emmc_delay"
+	echo 130 > "$S/emmc_delay"
 	run_boot $SH
 	check "reason" "$R/last" "bbos: not ready: internal storage: emmc-map map failed (exit 137"
 	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."

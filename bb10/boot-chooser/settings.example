@@ -36,6 +36,12 @@ park=bff7b000
 max_fails=2
 # if BB10 is running again within this many seconds after a launch (without a success marker), it counts as a "quick failure" and the next boot does not start automatically
 quick_fail_s=1500
+# storage=emmc has no success-marker channel: Android cannot confirm a session on it. With
+# unconf_ok_s=N (0 = off), a previous attempt that comes back to BB10 N or more seconds after its
+# launch counts as a success (the attempts counter goes to 0), so normal use does not stop
+# automatic start. Keep quick_fail_s <= N: a session shorter than quick_fail_s is a quick failure
+# and never counts as a success
+unconf_ok_s=0
 # below this battery %, no automatic start (not checked when the level cannot be read)
 min_battery=15
 # seconds the asking chooser (automatic start stopped) waits. Then BB10

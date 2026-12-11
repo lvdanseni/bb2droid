@@ -308,6 +308,12 @@ load_cfg() {
 	v=$(cfg_raw park); is_hex8 "$v" || { [ -n "$v" ] && CFG_BAD="$CFG_BAD park=$v"; v=bff7b000; }; PARK_PA=$v
 	cfg_num MAX_FAILS max_fails 1 9 2
 	cfg_num QUICK_FAIL_S quick_fail_s 0 86400 1500
+	# 0 = off. With storage=emmc there is no success-marker channel: Android cannot confirm a session.
+	# With N (> 0), a previous attempt that comes back to BB10 N or more seconds after its launch
+	# counts as a success (the attempts counter goes to 0), so normal use does not stop automatic
+	# start. A session shorter than quick_fail_s is a quick failure and never counts as a success,
+	# so keep quick_fail_s <= N (the same idea as the autostart hook's ten-minute rule).
+	cfg_num UNCONF_OK_S unconf_ok_s 0 86400 0
 	cfg_word SELFTEST selftest once once boot
 	cfg_num MIN_LEFT_EXPORT min_left_export 420 480 455
 	cfg_num LAUNCH_MIN_LEFT launch_min_left 60 480 420
@@ -821,7 +827,7 @@ emmc_verdict() {
 }
 emmc_check() {
 	emmc_pre || return 1
-	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img"
+	run_tool 120 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img"
 	emmc_cmp
 }
 # everything that is checked before emmc-map may run: the tool (sha256, trusted), the installed map (sha256), the four files
@@ -875,7 +881,7 @@ emmc_cmp() {
 }
 # Boot flow only (fork): the preflight's map is made in the background from the chooser's first line on, so the dialog does
 #   not wait for it (7 to 18 s at boot on a phone, docs/boot-time.md). emmc_pre runs first, and when it fails nothing is
-#   started (the preflight then finds the same reason as before). The verdict is emmc_ok's, with the same 30 s limit counted
+#   started (the preflight then finds the same reason as before). The verdict is emmc_ok's, with the same 120 s limit counted
 #   from the start. It is taken in the preflight when the map is done by then, otherwise after a choice of Android and before
 #   any step towards it (EMMC_LATE). The full map right before the launch is unchanged.
 emmc_bg_start() {
@@ -895,13 +901,13 @@ emmc_bg_start() {
 	say "emmc-map: making the map of the four image files in the background"
 }
 emmc_bg_done() { [ -s "$EBG_RC" ]; }
-# waits for the background map (until 30 s after its start, then it is killed: exit 137) and gives emmc_ok's verdict
+# waits for the background map (until 120 s after its start, then it is killed: exit 137) and gives emmc_ok's verdict
 emmc_bg_wait() {
 	EMMC_WHY=; EMMC_STATE=failed
 	while ! emmc_bg_done; do
 		ew_n=$(epoch)
 		if is_epoch "$EBG_T0" && is_epoch "$ew_n"; then ew_e=$((ew_n - EBG_T0)); else ew_e=$EBG_W; fi
-		[ "$ew_e" -lt 30 ] || break
+		[ "$ew_e" -lt 120 ] || break
 		$SLEEP 1
 		EBG_W=$((EBG_W + 1))
 	done
@@ -1015,6 +1021,11 @@ eval_prev() {
 					QUICK=1; PREV_NOTE="quick-fail (launch time unknown le=$ep_le now=$ep_now)"
 				elif [ "$ep_gap" -lt "$QUICK_FAIL_S" ]; then
 					QUICK=1; PREV_NOTE="quick-fail (back on BB10 ${ep_gap} s after launch)"
+				elif [ "$UNCONF_OK_S" != 0 ] && [ "$ep_gap" -ge "$UNCONF_OK_S" ]; then
+					# no success-marker channel (storage=emmc): a session that lasted long enough
+					# counts as a success, so normal use does not stop automatic start
+					put_fails 0
+					PREV_NOTE="android-ok (up ${ep_gap} s, no success marker channel)"
 				else
 					PREV_NOTE="unconfirmed (${ep_gap} s after launch, no success marker)"
 				fi
@@ -1692,7 +1703,7 @@ do_boot() {
 		[ -f "$lg" ] && [ "$(sum_of "$lg" | awk -F: '{print $2}')" -gt 1048576 ] && mv -f "$lg" "$lg.1"
 	done
 	load_cfg
-	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA max_fails=$MAX_FAILS selftest=$SELFTEST storage=$STORAGE"
+	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA max_fails=$MAX_FAILS unconf_ok_s=$UNCONF_OK_S selftest=$SELFTEST storage=$STORAGE"
 	# the preflight's map of the internal storage is made meanwhile (emmc_bg_start); emmc-map only reads, it never writes to a device
 	[ "$STORAGE" = emmc ] && [ "$BOOT_DIALOG" = 1 ] && emmc_bg_start
 	if [ "$SETTLE_S" -gt 0 ]; then
@@ -1848,7 +1859,7 @@ do_status() {
 	if base_ok; then say "folder permissions: OK ($A, data, init, state = drwx------ root)"; else say "folder permissions: $SEC_WHY"; fi
 	say "addon: $( [ -f "$A/init/start.sh" ] && print start.sh || print 'start.sh missing' ), disable: $( disabled && print yes || print no )"
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
-	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE"
+	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE unconf_ok_s=$UNCONF_OK_S"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
 	ds_h=$(hook_count)
 	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
@@ -1942,7 +1953,7 @@ do_wake_test() {
 	$SLEEP 4
 	panel_val; say "wake-test after 5 s: brightness=$(bright) panel=$PV"
 }
-SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app"
+SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s unconf_ok_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app"
 do_set() {
 	[ $# = 2 ] || { say "usage: set <key> <value>"; return 1; }
 	ds_ok=0
@@ -1951,7 +1962,7 @@ do_set() {
 	case $2 in "" | *[!A-Za-z0-9._:-]*) say "the value has characters that are not allowed: $2"; return 1 ;; esac
 	cfg_set "$1" "$2" || { say "could not write the setting"; return 1; }
 	load_cfg
-	say "set $1=$2 -> values in effect after validation: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED max_fails=$MAX_FAILS"
+	say "set $1=$2 -> values in effect after validation: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED max_fails=$MAX_FAILS unconf_ok_s=$UNCONF_OK_S"
 }
 # turning off: stops the boot flow and serve, and keeps btool from registering the privileged and physical-memory tools as trusted at the next boot
 do_disable() {

@@ -64,7 +64,7 @@ data) has been tried.
 | Setup wizard | working | device | |
 | Boot picture and boot animation | working | device | |
 | Start from the phone with the boot chooser app | working | device, host test | The chooser's logic runs against a fake phone tree in the host tests |
-| Chooser dialog at boot, with countdown | partly | device (dialog), host test | Automatic start has not been verified end to end. Android does not write the success marker, so after two launches the chooser stops starting Android by itself and only asks |
+| Chooser dialog at boot, with countdown | partly | device (dialog), host test | Automatic start has not been verified end to end. Android does not write the success marker, so after two launches the chooser stops starting Android by itself and only asks. With the `unconf_ok_s` setting, a session that lasted at least that many seconds counts as a success without a marker (the mitigation for storage=emmc, which has no marker channel); the setting is host-tested, not yet verified on a phone |
 | Autostart hook's boot-loop failsafe | untested | host test | After three starts in a row that did not stay up ten minutes the hook stops starting the boot chain; Volume Down held at boot skips one start. The counting, the limit, the skip key and the root side's confirmation are tested on the computer; none of it has run on a phone. The installer places the hook only on request |
 | Marker files between Android and the boot chooser | not working | host test (BB10 side) | The BB10 side is implemented. Nothing in the Android image writes or reads the markers |
 | Return to BB10 by restarting Android | working | device | A restart is a watchdog reset |
@@ -184,7 +184,9 @@ data) has been tried.
 
 1. The Android side of the card markers is missing, so automatic start disables itself after two
    launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
-   [#4](https://github.com/meowingwhitey/bb2droid/issues/4)).
+   [#4](https://github.com/meowingwhitey/bb2droid/issues/4)). Mitigation on eMMC, which has no
+   marker channel at all: with `unconf_ok_s=N` a session of at least N seconds counts as a success,
+   so the counter only rises for sessions shorter than `quick_fail_s`.
 2. A handoff with the screen off leaves the panel dark
    ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)).
 3. Only the test kernel configuration has booted Android. It has `/dev/mem`, a built-in root

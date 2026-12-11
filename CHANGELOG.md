@@ -13,6 +13,15 @@ are in UTC.
 
 ### Added
 
+- Fork: boot chooser setting `unconf_ok_s` (default 0 = off). With storage=emmc there is no
+  success-marker channel, so every session ended "unconfirmed" and after `max_fails` launches
+  automatic start stopped and the chooser only asked. With `unconf_ok_s=N`, a previous attempt that
+  comes back to BB10 N or more seconds after its launch counts as a success (the attempts counter
+  goes to 0), so normal use does not stop automatic start; keep `quick_fail_s <= N`, since a session
+  shorter than `quick_fail_s` is a quick failure and never counts as a success. Host test S3d. Not
+  yet run on a phone.
+- Fork: the background map's wait at boot and the full map's timeout raised from 30 s to 120 s
+  (the map of the real eMMC images takes about 45 s; the test and the docs now match the code).
 - Fork: `Q20_CAMERA_HAL := donor` in the Android 11 tree (dev flavour only, not built yet,
   `docs/hardware/camera.md` section 7b). Motorola's HAL1 camera stack (Moto X 2013) is fetched
   at build time and checked by sha256, never published. It comes with shims for its old symbols,

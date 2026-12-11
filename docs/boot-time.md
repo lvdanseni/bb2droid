@@ -163,7 +163,8 @@ with its own start). The SHA-256 checks are not worth cutting. So the chooser no
 starts the preflight's map at its first line, in the background, once the map tool, the installed map and
 the image files have passed their checks, and takes the map's verdict before any step towards Android:
 in the preflight when the map is done by then, otherwise right after a choice of Android, with a toast
-while it waits and the same 30 s limit counted from the start. A map that changed or failed still stops
+while it waits and the same 120 s limit counted from the start (raised from 30 s on 2026-12-11: the
+map of the real eMMC images takes about 45 s). A map that changed or failed still stops
 the flow before the Android path, with the same notice; the full map right before the launch is
 unchanged (`bb10/boot-chooser/boot-chooser.sh`, `emmc_bg_start`; host test S69). The dialog should come
 10 to 18 s earlier; not yet measured on the phone.
