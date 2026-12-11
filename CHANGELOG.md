@@ -248,6 +248,15 @@ are in UTC.
   at most twice a second, so the keys are lit before typing; `q20_kbl_touch=off` leaves touch
   out.
 - Fork: `tools/host-run/serial-push.sh` checks the copy with `md5sum` where `md5` is missing.
+- Fork, installer: on a Classic of the `classicna_7` hardware variant, Wi-Fi never came up. The
+  installer copies only the BB10 files whose SHA-256 it has pinned, and the one pinned calibration
+  variant (`classicrow_7`) is the developer's: the phone's own calibration file was refused, the
+  firmware area held no `wifi-cal` entry, Android placed no `nvram_net.txt`, and the first bring-up
+  of `wlan0` failed at the NVRAM download (`_dhdsdio_download_firmware: dongle nvram file download
+  failed`). `classicna_7` (1831 bytes) is pinned now in `installer/lib/profile.py`, the device
+  trees' `q20-firmware.txt` and the Wi-Fi diagnostics stage script. On the phone the firmware area
+  was recomposed and the vendor image re-pushed with the added pin line; verified end to end
+  (firmware import, chip bring-up, scan, association, DHCP, internet).
 - Fork, Android 11: the stock browser, and every app that asked for the codec list, stopped at
   once. The OMX service was not declared in the VINTF manifest, and on Android 11 a missing
   `IOmxStore` fails the whole `MediaCodecList`; the device manifest declares it now.
