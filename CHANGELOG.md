@@ -244,6 +244,23 @@ are in UTC.
 
 ### Fixed
 
+- Fork, Android 11: the power key left the backlight burning behind a black picture. Android
+  asks the lights HAL for brightness 0 on a screen off (and for every level while lit), but the
+  vendor image shipped without the HAL's backend module: `android.hardware.light@2.0-impl` could
+  not open any lights module (`lights.msm8960`; this tree has no hardware/qcom-caf/msm8960/display
+  and the msm8974 display tree is not wired in), so every request was refused ("Light requested
+  not available on this device") and the brightness stayed at whatever BB10 had left, while the
+  composer's `setPowerMode` is a no-op on this framebuffer and blanks nothing. The backend module
+  is now built from the device tree (`devices/classic/android-11/device/lights/`, the QCOM
+  liblight sources with their original notices; the module name is fixed to `lights.msm8960`
+  instead of `lights.$(TARGET_BOARD_PLATFORM)`, and its flags no longer come from the display
+  tree's common.mk). With it, a screen off writes 0 to `/sys/class/leds/lcd-backlight/brightness`
+  and the kernel's patch 0140 turns that into a real dark screen: the LM3585 backlight goes to
+  frame 0. Verified on the phone: brightness 200 from the settings slider reads back 200 through
+  the HAL, and after the power key the node reads 0 and the screen is black with no backlight
+  (previously 41, the lowest level, kept burning). The keyboard backlight error the new module
+  triggers in the log is benign: the kernel's `q20_kbl=auto` owns the keyboard light, which the
+  QCOM module does not cover.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).

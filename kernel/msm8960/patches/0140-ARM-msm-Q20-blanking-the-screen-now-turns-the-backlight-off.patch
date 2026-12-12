@@ -1,0 +1,124 @@
+From 5d018910f7517e7b02436e4bc6b23c36208a26f8 Mon Sep 17 00:00:00 2001
+From: builder <builder@local>
+Date: Sat, 12 Dec 2026 02:24:54 +0000
+Subject: [PATCH] ARM: msm: Q20: blanking the screen now turns the backlight
+ off
+
+---
+ arch/arm/mach-msm/board-q20-display.c | 34 ++++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c   | 37 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 71 insertions(+)
+
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index c448b3d..8cd4724 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -2702,8 +2702,43 @@ static int q20_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long ar
+ 	return rc;
+ }
+ 
++/*
++ * A blank of the framebuffer (the FBIOBLANK ioctl: console blanking,
++ * /sys/class/graphics/fb0/blank, a test on the serial shell) left the panel
++ * as it was: this driver had no fb_blank, and a "screen off" kept the last
++ * frame with the backlight at the level BB10 handed over: a black picture
++ * at full power. Blanking now drives the backlight through q20_bl: off at
++ * blank, back at unblank, no matter what the lights HAL writes in between.
++ * Android's own screen off does not blank the framebuffer (the composer's
++ * setPowerMode is a no-op on this driver); its signal is the lights HAL
++ * writing /sys/class/leds/lcd-backlight/brightness 0, which already turns
++ * the backlight off through this driver's LED level 0. The panel itself
++ * stays as it is; Display Off and Sleep In are the next step (upstream
++ * issue #23).
++ */
++static int q20_fb_blank(int blank_mode, struct fb_info *info)
++{
++	void q20_bl_screen(bool on);
++
++	if (info->node != 0)
++		return 0;
++	switch (blank_mode) {
++	case FB_BLANK_NORMAL:
++	case FB_BLANK_VSYNC_SUSPEND:
++	case FB_BLANK_HSYNC_SUSPEND:
++	case FB_BLANK_POWERDOWN:
++		q20_bl_screen(false);
++		break;
++	default:
++		q20_bl_screen(true);
++		break;
++	}
++	return 0;
++}
++
+ static struct fb_ops q20_fb_ops = {
+ 	.owner		= THIS_MODULE,
++	.fb_blank	= q20_fb_blank,
+ 	.fb_setcolreg	= q20_fb_setcolreg,
+ 	.fb_fillrect	= cfb_fillrect,
+ 	.fb_copyarea	= cfb_copyarea,
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 1cc5144..5f22273 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -2948,6 +2948,8 @@ static void __init q20_oj_init(void)
+ static bool q20_bl_enabled;
+ static int q20_bl_found = -1;		/* the level BB10 left */
+ static int q20_bl_want, q20_bl_set = -1;
++static bool q20_bl_hold;		/* the screen is blanked: the frame stays 0 */
++static int q20_bl_hold_want = -1;	/* the level to come back to */
+ static unsigned long q20_bl_writes, q20_bl_errors;
+ static unsigned int q20_bl_log = 12;
+ static void q20_bl_work_fn(struct work_struct *work);
+@@ -2975,6 +2977,11 @@ static void q20_bl_work_fn(struct work_struct *work)
+ 
+ 	if (level == q20_bl_set)
+ 		return;
++	if (q20_bl_hold && level) {
++		/* the screen is blanked: the hardware stays at frame 0 and the
++		   level Android wrote waits for the unblank */
++		return;
++	}
+ 	rc = q20_in_i2c_write(&q20_in_gsbi9, Q20_BL_ADDR, frame, sizeof(frame));
+ 	q20_bl_writes++;
+ 	if (rc) {
+@@ -3002,6 +3009,36 @@ static void q20_bl_brightness_set(struct led_classdev *led,
+ 	queue_work(q20_in_wq, &q20_bl_work);
+ }
+ 
++/*
++ * The framebuffer driver calls this on FBIOBLANK (console blanking and the
++ * blank sysfs node, not Android's screen off: the composer never blanks
++ * this framebuffer). Blanked, the hardware frame stays 0 no matter what the
++ * lights HAL writes; unblanking releases the hold and re-applies that
++ * level. The panel itself is not touched here: Display Off and Sleep In are
++ * the next step (issue #23).
++ */
++void q20_bl_screen(bool on)
++{
++	if (q20_bl_set < 0)
++		return;
++	if (!on) {
++		if (q20_bl_hold)
++			return;
++		q20_bl_hold = true;
++		q20_bl_hold_want = q20_bl_want;
++		q20_bl_want = 0;
++	} else {
++		if (!q20_bl_hold)
++			return;
++		q20_bl_hold = false;
++		if (q20_bl_hold_want >= 0)
++			q20_bl_want = q20_bl_hold_want;
++		q20_bl_hold_want = -1;
++	}
++	queue_work(q20_in_wq, &q20_bl_work);
++}
++EXPORT_SYMBOL(q20_bl_screen);
++
+ static struct led_classdev q20_bl_led = {
+ 	.name = "lcd-backlight",
+ 	.max_brightness = 255,
+-- 
+2.7.4
+

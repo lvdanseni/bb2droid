@@ -81,7 +81,7 @@ data) has been tried.
 |---|---|---|---|
 | Panel (720×720, DSI command mode) | working | device | Taken over as BB10 left it; no panel reset |
 | Page flipping at 60 Hz | working | device | |
-| Backlight | working | device | Through the lights HAL |
+| Backlight | working | device | Through the lights HAL, built from the device tree's `lights/` folder (`lights.msm8960`, the QCOM liblight sources; this tree has no hardware/qcom-caf/msm8960/display). A screen off — the power key or the timeout — writes 0, and with kernel patch 0140 the backlight really goes off. Before the HAL library shipped, the 0 request was refused ("Light requested not available on this device") and the backlight burned behind a black picture |
 | GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel). The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz |
 | Software rendering | working | device | The fallback without the driver. Slow |
 | Display and GPU IOMMU | not working | device | Switched off; the GPU uses its own MMU |
@@ -125,7 +125,7 @@ data) has been tried.
 | Low-voltage and over-temperature shutdown | untested | not verified | Implemented in the battery and thermal board code; never triggered |
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
 | CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz |
-| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks |
+| Suspend | not working | | The kernel holds a wakelock and refuses suspend ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). The power key turns the screen off and locks; with the lights HAL in place and kernel patch 0140 the screen off now also turns the backlight off (screen-off polls and panel sleep are the next stages of #23) |
 
 ## Storage
 

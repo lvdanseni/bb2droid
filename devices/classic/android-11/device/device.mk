@@ -588,14 +588,21 @@ endif
 #   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255). Without that node the HAL
 #   does not die; only its writes fail.
 #   [flo]: android.hardware.light@2.0-impl android.hardware.light@2.0-service lights.msm8960
-#   lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight) writes
+#   lights.msm8960 is built from this tree's lights/ folder (the same QCOM
+#   liblight sources as hardware/qcom-caf/msm8974/display/liblight; this tree
+#   has no hardware/qcom-caf/msm8960/display, see lights/Android.mk). It
+#   writes
 #   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
 #   HAL is needed. red, green and blue (the notification LED, with the blink attributes the HAL
 #   writes through /sys/class/leds/red/device/) exist only with q20_led=on on the kernel command
 #   line (board-q20-led.c; its registers are not yet confirmed on a phone). The HAL has no battery
 #   light (overlay-lineage: config_deviceLightCapabilities).
-#   Composer 2.1 has no brightness control, so 12L sets the backlight through the lights HAL.
-#   Without the HAL the brightness is fixed.
+#   The composer has no brightness control, so Android sets the backlight
+#   through the lights HAL; without the HAL the brightness is fixed, and on a
+#   screen off the light request of 0 is refused ("Light requested not
+#   available on this device"), so the power key leaves the backlight burning
+#   behind a black picture. With the HAL, screen off writes 0 to the kernel's
+#   lcd-backlight and the backlight really goes off.
 Q20_WITH_LIGHTS ?= true
 ifeq ($(Q20_WITH_LIGHTS),true)
 PRODUCT_PACKAGES += \
