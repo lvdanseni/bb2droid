@@ -26,7 +26,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../../.." && pwd)"
 DEST="${1:-$REPO_ROOT/local/gpu-driver}"
 
+# raw.githubusercontent.com is unreachable from some networks; ghproxy.net
+# mirrors it. Try the source first, fall back to the mirror.
 RAW=https://raw.githubusercontent.com
+PROXY=https://ghproxy.net
 SONY=AdrianDC/proprietary_vendor_sony
 C_ORIG=d982f4e25dee89e48dd6f3f1705a970b2c084107
 C_KK=98e1d35dcbf1cce8eacca19b857eb14d4f41232a
@@ -35,7 +38,17 @@ C_18=9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a
 get() { # url out
     mkdir -p "$(dirname "$2")"
     if [ -s "$2" ]; then return 0; fi
-    curl -sfL --retry 3 --max-time 300 --remove-on-error -o "$2" "$1" || { echo "download failed: $1" >&2; return 1; }
+    # --remove-on-error needs curl 7.83; on the 7.68 of Ubuntu 20.04 the flag itself is
+    # an error, and without it a failed download leaves a truncated file that the
+    # "[ -s ]" check would later mistake for the real blob. Remove it by hand instead.
+    if curl -sfL --retry 3 --max-time 300 -o "$2" "$1"; then return 0; fi
+    rm -f "$2"
+    case "$1" in
+        "$RAW"/*) if curl -sfL --retry 3 --max-time 300 -o "$2" "$PROXY/$1"; then return 0; fi
+                  rm -f "$2" ;;
+    esac
+    echo "download failed: $1" >&2
+    return 1
 }
 
 ORIG="$DEST/original"

@@ -182,9 +182,9 @@ index 00000000..89f56a36
 +
 +/* ---- user0, measured on the phone (docs/research/emmc.md) --------------- */
 +#define Q20_USER0_FIRST		2883584u	/* sectors from the start of the user area */
-+#define Q20_USER0_SECTORS	27893760u
++#define Q20_USER0_SECTORS	27652096u
 +#define Q20_USER0_END		(Q20_USER0_FIRST + Q20_USER0_SECTORS)
-+#define Q20_EMMC_MAX_EXTENTS	64
++#define Q20_EMMC_MAX_EXTENTS	256
 +
 +/* ---- PMIC: read only ------------------------------------------------------ */
 +#define Q20_PM_REG_L5_CTRL	0x0B6	/* eMMC card supply */

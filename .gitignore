@@ -13,3 +13,5 @@ __pycache__/
 
 # macOS folder metadata.
 .DS_Store
+/out-emmc/
+/release-dev*/
