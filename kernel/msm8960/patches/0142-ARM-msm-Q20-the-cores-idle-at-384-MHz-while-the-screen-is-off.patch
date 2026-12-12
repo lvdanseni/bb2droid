@@ -1,0 +1,131 @@
+From 57f4e66208e650335b264020fd2c9fc5df934baf Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 07:07:58 +0000
+Subject: [PATCH] ARM: msm: Q20: the cores idle at 384 MHz while the screen is
+ off
+
+Stage (c) of screen-off idle: with the backlight at 0 both cores drop
+from the 1512 MHz that BB10 handed over to PLL8 (384 MHz), and go back
+when the screen comes on.  The keypad work of board-q20-input.c - the
+line that feeds the screen-off polls and the panel sleep - reports the
+backlight reaching 0 and leaving it to q20_cf_screen().
+
+The mux switch itself is all patch 0123 already does on a manual
+/proc/q20_cpufreq write: L2CPMR through set_l2_indirect_reg, parking on
+the secondary source between HFPLL paths, every field read back, every
+voltage and PLL8 precondition checked, a mismatched read-back parks the
+core on the HFPLL for good.  What is new is only when it runs: gated by
+the same q20_cpufreq=on the /proc file has, remembering the clock the
+screen-off found (1512 MHz, or what a manual write chose), and refusing
+loudly instead of switching when a check fails - the phone then simply
+keeps its clock.
+
+The screen-off key hold of the polls (5 s of normal polling after a key
+while blanked) does not raise the clock: a letter key does not light
+the screen, and 384 MHz reads keys fine.  The watchdog pets, the timers
+and udelay do not depend on the CPU clock (DGT/GPT), as 0123 documented.
+
+Fork: board-q20-cpufreq.c grows the screen hook; board-q20-input.c
+declares q20_cf_screen() and calls it with the rest of the reports.
+---
+ arch/arm/mach-msm/board-q20-cpufreq.c | 57 +++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c   |  4 ++-
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+---
+ arch/arm/mach-msm/board-q20-cpufreq.c | 57 +++++++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c   |  4 ++-
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index d5cff6a..b8ff75c 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -434,6 +434,63 @@ static int q20_cf_set(unsigned int mhz)
+ }
+ 
+ /* ======================================================================== */
++/* The screen                                                                */
++/* ======================================================================== */
++
++/*
++ * The cores idle at 384 MHz while the screen is off and go back when it
++ * comes on.  board-q20-input.c calls this on the same signal the screen-off
++ * polls (q20_screenoff=on) run on: the backlight reaching 0 and leaving it.
++ * The gate is q20_cpufreq=on, the same one /proc/q20_cpufreq has; a manual
++ * write while the screen is off still works, and waking the screen puts
++ * back what the screen-off found - 1512 MHz as BB10 handed over, or what a
++ * manual write had chosen.
++ */
++static bool q20_cf_screen_low;
++static unsigned int q20_cf_screen_mhz;
++
++static unsigned int q20_cf_now(void)
++{
++	int pri = q20_cf_core[0].pri;
++
++	return pri < 0 || pri > 2 ? 1512 : q20_cf_mhz[pri];
++}
++
++void q20_cf_screen(bool on)
++{
++	unsigned int mhz;
++	int rc;
++
++	if (!q20_cf_enabled)
++		return;
++	mutex_lock(&q20_cf_lock);
++	if (on) {
++		if (q20_cf_screen_low) {
++			q20_cf_screen_low = false;
++			mhz = q20_cf_screen_mhz ? q20_cf_screen_mhz : 1512;
++			q20_cf_screen_mhz = 0;
++			rc = q20_cf_set(mhz);
++			if (rc)
++				pr_err("q20: cpufreq: screen on: back to %u MHz failed: %d (%s)\n",
++				       mhz, rc, q20_cf_why);
++		}
++	} else {
++		if (!q20_cf_screen_low) {
++			q20_cf_screen_low = true;
++			q20_cf_screen_mhz = q20_cf_now();
++			rc = q20_cf_set(384);
++			if (rc) {
++				q20_cf_screen_low = false;
++				q20_cf_screen_mhz = 0;
++				pr_err("q20: cpufreq: screen off: 384 MHz refused: %d (%s)\n",
++				       rc, q20_cf_why);
++			}
++		}
++	}
++	mutex_unlock(&q20_cf_lock);
++}
++
++/* ======================================================================== */
+ /* Reboot                                                                   */
+ /* ======================================================================== */
+ 
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 4eed409..e264dda 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -2968,6 +2968,7 @@ static int __init q20_bl_setup(char *p)
+ early_param("q20_bl", q20_bl_setup);
+ 
+ void q20_panel_screen(bool on);	/* board-q20-display.c: panel Display Off/Sleep In */
++void q20_cf_screen(bool on);	/* board-q20-cpufreq.c: 384 MHz while the screen is off */
+ 
+ static void q20_bl_work_fn(struct work_struct *work)
+ {
+@@ -2993,7 +2994,8 @@ static void q20_bl_work_fn(struct work_struct *work)
+ 
+ 		q20_bl_set = level;
+ 		if (!level || was_off)
+-			q20_kbl_screen(level != 0), q20_so_screen(level != 0), q20_panel_screen(level != 0);
++			q20_kbl_screen(level != 0), q20_so_screen(level != 0),
++			q20_panel_screen(level != 0), q20_cf_screen(level != 0);
+ 	}
+ 	q20_in_trace("bl %d -> level %d: %d", b, level, rc);
+ 	if (q20_bl_log || rc) {
+-- 
+2.7.4
+

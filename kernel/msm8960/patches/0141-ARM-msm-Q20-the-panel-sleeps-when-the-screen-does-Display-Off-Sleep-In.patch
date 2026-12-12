@@ -1,0 +1,200 @@
+From ee13f46bb6f010869d5745a45d863f0a382bc902 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 07:05:09 +0000
+Subject: [PATCH] ARM: msm: Q20: the panel sleeps when the screen does (Display
+ Off, Sleep In)
+
+Stage (b) of screen-off idle: with the backlight at 0 the panel goes to
+sleep as well.  Until now it kept its image behind the black picture and
+burned its standby power for as long as the screen was off.
+
+The signal is the one the kernel already gets: the lights HAL writes
+/sys/class/leds/lcd-backlight/brightness to 0, and board-q20-input.c's
+backlight work - the same line that feeds the screen-off polls
+(q20_screenoff=on) - now also reports to q20_panel_screen().  A blank of
+the framebuffer (echo 4 > .../fb0/blank, the serial shell) says the same
+through q20_fb_blank.
+
+Going down: 28h Display Off, 50 ms, 10h Sleep In.  Coming back: the
+sleepout and dispon steps the driver already had (11h, 125 ms, 29h,
+50 ms).  The DSI host stays up the whole time, so a wake is two DCS
+packets and never needs the init chain; the wake work takes the driver
+lock, so it finishes before the first frame of the screen-on refresh
+goes out.  The panel state is tracked: both reporters can say the same
+thing, and only the change acts; the reinit and takeover chains update
+it through the dispon step, and the new diswoff step is in the table
+for the serial shell too ("echo diswoff > /sys/class/graphics/fb0/cmd",
+"echo sleepout+dispon" to come back).
+
+A wake that fails is logged loudly with the command that fixes it by
+hand.  board_q20_display.sleep=0 turns the sleep off (a wake is still
+honoured); the panel then stays as patch 0140 left it: backlight off,
+panel on.
+
+Fork: the q20_panel_off state sits with the panel step functions of
+board-q20-display.c, and board-q20-input.c declares
+q20_panel_screen() next to its backlight work.
+---
+ arch/arm/mach-msm/board-q20-display.c | 84 ++++++++++++++++++++++++++++++++---
+ arch/arm/mach-msm/board-q20-input.c   |  4 +-
+ 2 files changed, 86 insertions(+), 2 deletions(-)
+---
+ arch/arm/mach-msm/board-q20-display.c | 84 +++++++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c   |  4 +-
+ 2 files changed, 87 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index 7785405..eb20102 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -491,6 +491,10 @@ static int q20_fb_idle_ms = 1000;
+ module_param_named(idle_ms, q20_fb_idle_ms, int, 0644);
+ MODULE_PARM_DESC(idle_ms, "push mode: refresh by timer after this long without a push; 0: never");
+ 
++static bool q20_panel_sleep = true;
++module_param_named(sleep, q20_panel_sleep, bool, 0644);
++MODULE_PARM_DESC(sleep, "1: Display Off and Sleep In when the screen goes off (the backlight at 0, or a blank), Sleep Out and Display On when it comes back; board_q20_display.sleep=0 leaves the panel as it is");
++
+ /* /dev/fb0 ioctls; the argument of PUSH is the flags word itself */
+ #define Q20FB_IOC_PUSH		_IO('Q', 0x20)
+ #define Q20FB_IOC_WAIT		_IO('Q', 0x21)
+@@ -1877,6 +1881,11 @@ static int q20_fb_step_rddpm(void)
+ 	return v < 0 ? v : 0;
+ }
+ 
++/* The panel is in sleep (10h sent, 11h not yet seen again).  The takeover
++ * handoff finds the panel out of sleep, so the start is false. */
++static bool q20_panel_off;
++static bool q20_panel_want = true;	/* what q20_panel_screen() was told last */
++
+ static int q20_fb_step_id(void)
+ {
+ 	int a = q20_fb_read_and_log(0xda, "id", &q20fb.id1);
+@@ -1970,10 +1979,82 @@ static int q20_fb_step_dispon(void)
+ 	int rc = q20_fb_dsi_pkt(DT_DCS_WRITE, c, 2);
+ 
+ 	msleep(50);
++	if (!rc)
++		q20_panel_off = false;
+ 	pr_info("dispon: 29h: %d\n", rc);
+ 	return rc;
+ }
+ 
++/* 28h Display Off, 50 ms of grace, far more than the 85 ms the
++ * panel needs, then 10h Sleep In.  Waking runs the sleepout and dispon steps
++ * this driver already had: 11h, 125 ms, 29h, 50 ms. */
++static int q20_fb_step_diswoff(void)
++{
++	static const u8 off[2] = { 0x28, 0x00 };
++	static const u8 sleep[2] = { 0x10, 0x00 };
++	int rc = q20_fb_dsi_pkt(DT_DCS_WRITE, off, 2);
++
++	msleep(50);
++	if (!rc)
++		rc = q20_fb_dsi_pkt(DT_DCS_WRITE, sleep, 2);
++	if (!rc)
++		q20_panel_off = true;
++	pr_info("diswoff: 28h+10h: %d\n", rc);
++	return rc;
++}
++
++/*
++ * The panel sleeps when the screen does.  The signal is the one the kernel
++ * already gets: Android's lights HAL writes the backlight to 0 and
++ * board-q20-input.c reports it here; a blank of the framebuffer says the
++ * same through q20_fb_blank.  Without this the panel keeps its image and
++ * burns its standby power behind the black picture for as long as the
++ * screen is off.  The DSI host stays up the whole time, so a wake is two
++ * DCS packets and never needs the init chain; the wake work runs before the
++ * first frame of the screen-on refresh (both want the driver lock).  A wake
++ * that fails is logged loudly, and "echo sleepout+dispon >
++ * /sys/class/graphics/fb0/cmd" puts the panel back by hand.
++ */
++static void q20_panel_work_fn(struct work_struct *work)
++{
++	struct q20_fb_dev *q = &q20fb;
++	bool on = q20_panel_want;
++	int rc = 0;
++
++	mutex_lock(&q->lock);
++	if (!q->clk_ready || !q->dsi_ready) {
++		mutex_unlock(&q->lock);
++		pr_info("panel-screen: the DSI host is down, nothing sent (on %d)\n", on);
++		return;
++	}
++	if (on && q20_panel_off) {
++		rc = q20_fb_step_sleepout();
++		if (!rc)
++			rc = q20_fb_step_dispon();
++		if (rc)
++			pr_err("panel-screen: wake failed: %d, echo sleepout+dispon > /sys/class/graphics/fb0/cmd\n", rc);
++	} else if (!on && !q20_panel_off && q20_panel_sleep) {
++		rc = q20_fb_step_diswoff();
++		if (rc)
++			pr_err("panel-screen: sleep failed: %d\n", rc);
++	}
++	mutex_unlock(&q->lock);
++}
++static DECLARE_WORK(q20_panel_work, q20_panel_work_fn);
++
++/* on: the screen comes back (wake the panel); off: it goes (Display Off and
++ * Sleep In).  Calls with the same state as last time do nothing, so the
++ * backlight and a blank can both report.  No return value: a failure is
++ * logged, the screen still works, the panel just keeps its power. */
++void q20_panel_screen(bool on)
++{
++	if (on == q20_panel_want)
++		return;
++	q20_panel_want = on;
++	if (q20_panel_sleep || on)
++		schedule_work(&q20_panel_work);
++}
++
+ /* ---- MDP ------------------------------------------------------------------------ */
+ 
+ static irqreturn_t q20_fb_mdp_isr(int irq, void *data)
+@@ -2728,9 +2809,11 @@ static int q20_fb_blank(int blank_mode, struct fb_info *info)
+ 	case FB_BLANK_HSYNC_SUSPEND:
+ 	case FB_BLANK_POWERDOWN:
+ 		q20_bl_screen(false);
++		q20_panel_screen(false);
+ 		break;
+ 	default:
+ 		q20_bl_screen(true);
++		q20_panel_screen(true);
+ 		break;
+ 	}
+ 	return 0;
+@@ -2932,6 +3015,7 @@ static const struct q20_fb_step {
+ 	{ "panel-init",	q20_fb_step_panel_init },
+ 	{ "sleepout",	q20_fb_step_sleepout },
+ 	{ "dispon",	q20_fb_step_dispon },
++	{ "diswoff",	q20_fb_step_diswoff },
+ 	{ "fb",		q20_fb_step_fb },
+ 	{ "auto",	q20_fb_step_auto },
+ 	{ "noauto",	q20_fb_step_noauto },
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index a383046..4eed409 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -2967,6 +2967,8 @@ static int __init q20_bl_setup(char *p)
+ }
+ early_param("q20_bl", q20_bl_setup);
+ 
++void q20_panel_screen(bool on);	/* board-q20-display.c: panel Display Off/Sleep In */
++
+ static void q20_bl_work_fn(struct work_struct *work)
+ {
+ 	int b = ACCESS_ONCE(q20_bl_want);
+@@ -2991,7 +2993,7 @@ static void q20_bl_work_fn(struct work_struct *work)
+ 
+ 		q20_bl_set = level;
+ 		if (!level || was_off)
+-			q20_kbl_screen(level != 0), q20_so_screen(level != 0);
++			q20_kbl_screen(level != 0), q20_so_screen(level != 0), q20_panel_screen(level != 0);
+ 	}
+ 	q20_in_trace("bl %d -> level %d: %d", b, level, rc);
+ 	if (q20_bl_log || rc) {
+-- 
+2.7.4
+
