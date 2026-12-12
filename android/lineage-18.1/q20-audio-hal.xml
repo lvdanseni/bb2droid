@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!--
+  Local manifest for the Android 11 (LineageOS 18.1) tree: the CAF audio HAL, on top of the
+  BB Androids base tree's trim (see android/lineage-18.1/README.md).
+
+    cp android/lineage-18.1/q20-audio-hal.xml <source root>/.repo/local_manifests/q20-audio-hal.xml
+    repo sync -c hardware/qcom-caf/msm8960/audio
+
+  The base port's local manifest (passport.xml of the tree) removes hardware/qcom-caf/msm8960/
+  audio with the other chipset's CAF HALs, as waste for a device that had no sound. This file
+  sorts after it ("p" < "q"), and repo applies the remove first, so the project is back in the
+  effective manifest (checked with `repo manifest`).
+  The audio HAL is the official LineageOS 18.1 project, branch lineage-18.1-caf-msm8960. Its
+  tip commit is the same as the one upstream's 19.1 manifest pins for the followmsi fork
+  (7d62e7d4), so the Q20 patches of android/patches apply to both unchanged. It is pinned here
+  like every project the fork brings: move the pin with a reason in the commit.
+-->
+<manifest>
+  <project path="hardware/qcom-caf/msm8960/audio" name="LineageOS/android_hardware_qcom_audio"
+           groups="qcom,qcom_audio,pdk-qcom"
+           revision="7d62e7d4ccbd600b09210c51bd2ab44853b484de" upstream="lineage-18.1-caf-msm8960" />
+</manifest>
