@@ -261,6 +261,17 @@ are in UTC.
   (previously 41, the lowest level, kept burning). The keyboard backlight error the new module
   triggers in the log is benign: the kernel's `q20_kbl=auto` owns the keyboard light, which the
   QCOM module does not cover.
+- Fork, kernel 0141 and 0142: more of screen-off #23. With the backlight at 0 (patch 0140) the
+  panel now sleeps too: 0141 sends Display Off (28h) and Sleep In (10h) when the screen goes
+  off and Sleep Out + Display On when it comes back (the dispon/sleepout steps the driver
+  already had). The dev cmdlines gained q20_screenoff=on (kernel 0124, slower polls while
+  blanked: 40 ms keypad, 2 s display, 60 s gauge, 10 s usb/tsens) and q20_cpufreq=on (kernel
+  0123, the cores drop to 384 MHz while the screen is off). Verified on the phone: after the
+  power key or the timeout the kernel logs diswoff: 28h+10h: 0, /proc/q20_screenoff reports
+  blanked with the slower poll table, and both cores count ms at 384 while blanked. On the
+  fuel gauge over USB the screen-off current (154-263 mA) moved with the CPU frequency inside
+  a round but not between screen on and off, so a clean comparison waits for the phone on
+  battery alone.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).

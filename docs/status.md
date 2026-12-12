@@ -125,7 +125,7 @@ data) has been tried.
 | Low-voltage and over-temperature shutdown | untested | not verified | Implemented in the battery and thermal board code; never triggered |
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
 | CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz |
-| Suspend | not working | | The kernel holds a wakelock and refuses suspend ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). The power key turns the screen off and locks; with the lights HAL in place and kernel patch 0140 the screen off now also turns the backlight off (screen-off polls and panel sleep are the next stages of #23) |
+| Suspend | not working | | The kernel holds a wakelock and refuses suspend ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). The power key turns the screen off and locks; with the lights HAL in place, kernel patch 0140 turns the backlight off, 0141 puts the panel to sleep (Display Off 28h, Sleep In 10h) and 0142 drops the cores to 384 MHz; patch 0124's screen-off polls run on the dev cmdlines (q20_screenoff=on, q20_cpufreq=on), what is left of #23 is suspend itself |
 
 ## Storage
 
