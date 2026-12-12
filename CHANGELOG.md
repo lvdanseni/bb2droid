@@ -172,6 +172,17 @@ are in UTC.
   script, release assembly and start-up code tests; `kernel-build` also builds
   `q20_android_defconfig` without the GPU microcode (`kernel/msm8960/no-gpu-firmware.config`)
   and runs `check-android-config.py` and the second core's entry test on it.
+- Fork: a working WebView. The upstream APK's `libwebviewchromium.so` refuses the Adreno 225
+  (Chromium 156 dropped the OpenGL ES 2.0 fallback in the GPU info collector), so every page drew
+  in software and video stayed black. `devices/classic/android-11/device/webview/patch-webview.py`
+  finds four sites in the library by byte windows and rewrites five instructions: the ES version
+  check now accepts ES 2.0, and WebGL, WebGL 2 and WebGPU are always reported as disabled (the
+  Adreno 225 has no usable WebGL). The build fetches the APK, patches the library, repacks and
+  signs it (`Android.mk`), and `Q20WebViewProviders` (a runtime resource overlay) makes
+  `com.android.webview` the only provider. Host tests in `webview/hosttest/`. On a phone: pages
+  render on the GPU compositor, and `<video>` plays VP8 and VP9 WebM (ffmpeg); H.264 still does
+  not play because the tree registers no qcom hardware video decoder and the C2 software AVC
+  decoder fails.
 
 ### Changed
 

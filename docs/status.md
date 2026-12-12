@@ -165,6 +165,7 @@ data) has been tried.
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |
 | Third-party messaging apps | untested | device (start only) | Apps install and start. Message delivery and push notifications were not confirmed |
 | Hardware test app | working | device | `tools/hwtest-app`, in every image of both flavours as `/vendor/app/Q20HwTest`, built by the Android build. Run on a phone as a separately installed APK; the copy the Android build makes has not been run on a phone yet |
+| WebView (Chromium 156, patched) | working | device | Fork: a patched prebuilt `libwebviewchromium.so` (four Thumb-2 instruction changes: let the ES 2.0-only Adreno 225 through the GPU version check, and force WebGL, WebGL 2 and WebGPU off for pages) built by the Android tree from the upstream APK, and a runtime overlay `Q20WebViewProviders` that makes `com.android.webview` the only WebView provider. On a phone pages render through the GPU compositor (the app process holds `/dev/kgsl-3d0`, Adreno-EGL initializes) and `<video>` plays VP8 and VP9 WebM through the built-in ffmpeg decoder. H.264 does not play: this tree registers no qcom hardware video decoder and the C2 software AVC decoder fails with a codec error |
 
 ## Builds and tests
 

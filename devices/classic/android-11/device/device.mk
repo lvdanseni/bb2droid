@@ -201,6 +201,15 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     Q20HwTest
 
+# Q20WebView (webview/): the system WebView of external/chromium-webview with a few instructions
+# changed so that it draws on the GPU (the Adreno 225 only has OpenGL ES 2.0; without the change
+# Chromium 156 refuses the context and every WebView draws in software and shows no video) and
+# with WebGL, WebGL 2 and WebGPU always off for web pages. Q20WebViewProviders is the overlay that
+# makes com.android.webview the only WebView provider. webview/Android.mk explains both.
+PRODUCT_PACKAGES += \
+    Q20WebView \
+    Q20WebViewProviders
+
 # ---------------------------------------------------------------------------
 # Feature declarations
 # ---------------------------------------------------------------------------
