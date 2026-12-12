@@ -1,0 +1,84 @@
+From b1da4953c8566c2fa7695100fdfa13f94ae6dd9c Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:31:06 +0000
+Subject: [PATCH] ARM: msm: Q20: join MultiMedia1 to SLIMBUS_0_RX when a stream
+ opens
+
+The DSP routing control that carries playback from the MultiMedia1 front
+end to the SLIMBUS_0_RX back end is off at boot, as every routing control
+of msm-pcm-routing is.  A HAL sets it when a stream opens; msm8960's did,
+the stub HAL this device runs does not, and nothing else does.
+
+Without the join the stream stops at the DSP: the codec clock never
+starts (codec_clock_cycles stays 0), the DAPM path never powers, and the
+amplifier refuses to open ("no stream has run through the codec yet") -
+a device that plays nothing, however healthy everything below it is.
+
+The back end's prepare and shutdown carry the setting: one walk of the
+card's controls for the "MultiMedia1" kcontrol (see q20_snd_gains_down
+for the same pattern), set on prepare and cleared on shutdown.
+---
+ sound/soc/msm/q20-classic.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/sound/soc/msm/q20-classic.c b/sound/soc/msm/q20-classic.c
+index 2930ff7..e54d984 100644
+--- a/sound/soc/msm/q20-classic.c
++++ b/sound/soc/msm/q20-classic.c
+@@ -241,6 +241,38 @@ static int q20_snd_rx_hw_params(struct snd_pcm_substream *substream, struct snd_
+ 	return rc;
+ }
+ 
++/* The DSP routing kcontrol that joins MultiMedia1 to SLIMBUS_0_RX: off at
++ * boot like every routing control.  A HAL sets it when a playback stream
++ * opens (msm8960's did); the stub HAL this device runs does not, and
++ * without it the front end never reaches the back end: the stream stops
++ * at the DSP, no clock ever starts, and the amplifier refuses to open
++ * ("no stream has run through the codec yet").  The back end's prepare
++ * and shutdown carry the setting instead. */
++static struct snd_soc_card q20_snd_card; /* defined with the dai links below */
++
++static void q20_snd_route_multimedia1(bool enable)
++{
++	struct snd_card *sc = q20_snd_card.snd_card;
++	struct snd_kcontrol *k;
++	struct snd_ctl_elem_value v;
++	int rc = -ENOENT;
++
++	if (!sc)
++		return;
++	memset(&v, 0, sizeof(v));
++	down_read(&sc->controls_rwsem);
++	list_for_each_entry(k, &sc->controls, list) {
++		if (strcmp(k->id.name, "MultiMedia1") || !k->put)
++			continue;
++		v.id = k->id;
++		v.value.integer.value[0] = enable ? 1 : 0;
++		rc = k->put(k, &v);
++		break;
++	}
++	up_read(&sc->controls_rwsem);
++	pr_info("routing: MultiMedia1 %s: %d\n", enable ? "on" : "off", rc);
++}
++
+ /* The back end's prepare: before DAPM starts the stream; the path may already be up. */
+ static int q20_snd_rx_prepare(struct snd_pcm_substream *substream)
+ {
+@@ -248,12 +280,14 @@ static int q20_snd_rx_prepare(struct snd_pcm_substream *substream)
+ 	q20_snd_stream = true;
+ 	q20_snd_amp_update(false);
+ 	mutex_unlock(&q20_snd_amp_lock);
++	q20_snd_route_multimedia1(true);
+ 	return 0;
+ }
+ 
+ /* The back end's shutdown (the stream's close): before DAPM stops the stream. */
+ static void q20_snd_rx_shutdown(struct snd_pcm_substream *substream)
+ {
++	q20_snd_route_multimedia1(false);
+ 	mutex_lock(&q20_snd_amp_lock);
+ 	q20_snd_stream = false;
+ 	q20_snd_amp_update(false);
+-- 
+2.7.4
+
