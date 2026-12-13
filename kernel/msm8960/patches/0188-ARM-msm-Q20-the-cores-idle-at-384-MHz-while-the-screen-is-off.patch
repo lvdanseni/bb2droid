@@ -29,12 +29,12 @@ Fork: board-q20-cpufreq.c grows the screen hook; board-q20-input.c
 declares q20_cf_screen() and calls it with the rest of the reports.
 ---
  arch/arm/mach-msm/board-q20-cpufreq.c | 57 +++++++++++++++++++++++++++++++
- arch/arm/mach-msm/board-q20-input.c   |  4 ++-
- 2 files changed, 60 insertions(+), 1 deletion(-)
+ arch/arm/mach-msm/board-q20-input.c   |  8 ++++++-
+ 2 files changed, 64 insertions(+), 1 deletion(-)
 ---
  arch/arm/mach-msm/board-q20-cpufreq.c | 57 +++++++++++++++++++++++++++++++++++
- arch/arm/mach-msm/board-q20-input.c   |  4 ++-
- 2 files changed, 60 insertions(+), 1 deletion(-)
+ arch/arm/mach-msm/board-q20-input.c   |  8 ++++++-
+ 2 files changed, 64 insertions(+), 1 deletion(-)
 
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
 index d5cff6a..b8ff75c 100644
@@ -108,11 +108,15 @@ diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-i
 index 4eed409..e264dda 100644
 --- a/arch/arm/mach-msm/board-q20-input.c
 +++ b/arch/arm/mach-msm/board-q20-input.c
-@@ -2968,6 +2968,7 @@ static int __init q20_bl_setup(char *p)
+@@ -2968,6 +2968,11 @@ static int __init q20_bl_setup(char *p)
  early_param("q20_bl", q20_bl_setup);
  
  void q20_panel_screen(bool on);	/* board-q20-display.c: panel Display Off/Sleep In */
++#ifdef CONFIG_Q20_CPUFREQ_MUX
 +void q20_cf_screen(bool on);	/* board-q20-cpufreq.c: 384 MHz while the screen is off */
++#else
++static inline void q20_cf_screen(bool on) { }	/* the release kernel has no cpufreq mux */
++#endif
  
  static void q20_bl_work_fn(struct work_struct *work)
  {
