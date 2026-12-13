@@ -8,7 +8,8 @@
 Needs Python 3 only: no build, no phone, no WebView APK. The real APK is 99 MB and stays in the
 Android source tree, so the script runs here on a made-up APK of the same shape (a page-aligned
 stored library holding the real instruction bytes of every change, other stored and compressed
-entries, an APK Signing Block), described the way WEBVIEW describes the real one. The expected
+entries, an APK Signing Block, with or without the zeros that put it on a page as in the 156
+WebView), described the way WEBVIEW describes the real one. The expected
 result is built independently (the same zip written again with the changed library and without
 the signing block) and must come out byte for byte. Checked:
   - the result, its alignment (zipalign -c -p 4 rules), CRC-32s and kept entry offsets, and that
@@ -17,10 +18,13 @@ the signing block) and must come out byte for byte. Checked:
   - refusals, each leaving no result file: another input (one byte changed), other bytes at any
     one change, a compressed or misaligned library, the result path equal to the input;
   - that a damaged result is caught by the read-back;
+  - the zeros in front of the signing block go with it; other bytes there, a block not on a page
+    or a page of zeros or more are refused;
   - the description of the real changes: consistent and separate windows, and the Thumb-2
     encodings (the ES 2.0 fallback; WebGL and WebGL 2 always blocklisted, WebGPU always disabled);
   - Android.mk, device.mk and the provider overlay: the build runs the script, replaces the stock
     module, signs like it, and com.android.webview is the only provider, above LineageOS's list.
+From meowingwhitey/bb2droid (commit 2a59e11), for Chromium 156 in the Android 11 tree.
 """
 
 import contextlib
@@ -76,9 +80,10 @@ def library_bytes(befores=None, changed=False):
     return bytes(data)
 
 
-def make_zip(entries, signing_block=False):
+def make_zip(entries, signing_block=False, gap=b''):
     """entries: (name, data, compress, align). A deterministic zip; alignment by an extra field
-    0xd935 as zipalign writes it."""
+    0xd935 as zipalign writes it. gap: bytes between the last entry and the signing block, or
+    'page' for the zeros that put the block on a page."""
     out, central = bytearray(), bytearray()
     for name, data, compress, align in entries:
         raw = name.encode()
@@ -99,6 +104,7 @@ def make_zip(entries, signing_block=False):
         central += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 20, 20, 0, method, 0, 0x21, crc, len(stored),
                                len(data), len(raw), 0, 0, 0, 0, 0, offset) + raw
     if signing_block:
+        out += b'\0' * (-len(out) % pw.PAGE) if gap == 'page' else gap
         pairs = struct.pack('<QI', 4 + 32, 0x7109871a) + noise('signature', 32)
         size = len(pairs) + 8 + 16
         out += struct.pack('<Q', size) + pairs + struct.pack('<Q', size) + b'APK Sig Block 42'
@@ -207,6 +213,31 @@ class Patch(unittest.TestCase):
             self.assertIn('already changed', out)
 
 
+class PagePadding(unittest.TestCase):
+    """The 156 WebView has 2988 zeros between its last entry and the signing block, which starts on a page."""
+    PADDED = make_zip(apk_entries(library_bytes()), signing_block=True, gap='page')
+
+    def test_padded_input_gives_the_same_result(self):
+        start = pw.layout(self.PADDED)['signing'][0]
+        self.assertGreater(len(self.PADDED) - len(INPUT), 0)
+        self.assertEqual(self.PADDED[start:start + 8], b'\0' * 8)
+        result, _ = pw.patch(self.PADDED, describe(self.PADDED, EXPECTED))
+        self.assertEqual(result, EXPECTED)
+
+    def test_other_gaps_refused(self):
+        stray = bytearray(self.PADDED)
+        start = pw.layout(INPUT)['signing'][0]
+        stray[start + 5] = 1
+        for apk, words in ((bytes(stray), 'not the zeros'),
+                           (make_zip(apk_entries(library_bytes()), signing_block=True, gap=b'\0' * 8), 'not the zeros'),
+                           (make_zip(apk_entries(library_bytes()), signing_block=True,
+                                     gap=b'\0' * ((-len(INPUT) % pw.PAGE) + pw.PAGE)), 'not the zeros')):
+            with self.subTest(words=words, size=len(apk)):
+                with self.assertRaises(pw.Refused) as caught:
+                    pw.patch(apk, describe(apk, EXPECTED))
+                self.assertIn(words, str(caught.exception))
+
+
 class Refusals(unittest.TestCase):
     def assert_refused(self, apk, spec, words):
         with self.assertRaises(pw.Refused) as caught:
@@ -299,7 +330,8 @@ class RealDescription(unittest.TestCase):
         change = REAL[0]
         self.assertEqual(halfwords(change['old']), (0xf88d, 0x0040))
         self.assertEqual(halfwords(change['new']), (0xf3af, 0x8000))
-        # The bytes in front: movs r0, #0 (2000), mov r1, r7 (4639), mov r2, r6 (4632); after: bl (f001 fa05).
+        # The bytes in front: movs r0, #0 (2000), mov r1, r7 (4639), mov r2, r6 (4632); after: bl (f001 fa05,
+        # gl::init::CreateGLContext at 0x3042afc in 156).
         before = bytes.fromhex(change['before'])
         at = change['offset'] - change['window']
         self.assertEqual(struct.unpack('<HHH', before[at - 6:at]), (0x2000, 0x4639, 0x4632))
@@ -319,11 +351,8 @@ class RealDescription(unittest.TestCase):
             if store:  # str.w r0, [r10, #0x4]: status_values[ACCELERATED_WEBGL = 1]
                 self.assertEqual(struct.unpack('<HH', before[at + 4:at + 8]), store)
         # WebGL 2: mov r2, r10 follows; the next window starts with str r0, [r2, #20]! (status_values[5]).
-        # (In 156 the WebGPU window is 6 bytes after the WebGL 2 window, not flush against it.)
         self.assertEqual(halfwords(REAL[3]['before'])[:2], (0xf842, 0x0f14))
-        self.assertGreaterEqual(REAL[3]['window'],
-                                REAL[2]['window'] + len(bytes.fromhex(REAL[2]['before'])))
-        self.assertLess(REAL[3]['window'], REAL[3]['offset'])
+        self.assertEqual(REAL[3]['window'], REAL[2]['window'] + len(bytes.fromhex(REAL[2]['before'])))
 
     def test_webgpu_status_always_disabled(self):
         change = REAL[3]
@@ -350,6 +379,8 @@ class BuildFiles(unittest.TestCase):
 
     def test_android_mk(self):
         text = self.read(WEBVIEW_DIR, 'Android.mk')
+        # Android 11 tests LOCAL_ENFORCE_USES_LIBRARIES with ifdef: even false would switch the check on.
+        self.assertNotRegex(text, r'(?m)^LOCAL_ENFORCE_USES_LIBRARIES')
         self.assertIn('LOCAL_MODULE := Q20WebView\n', text)
         self.assertIn('LOCAL_OVERRIDES_PACKAGES := webview\n', text)
         self.assertIn('LOCAL_CERTIFICATE := $(DEFAULT_SYSTEM_DEV_CERTIFICATE)\n', text)
@@ -384,7 +415,8 @@ class BuildFiles(unittest.TestCase):
         overlay = ElementTree.parse(os.path.join(WEBVIEW_DIR, 'providers', 'AndroidManifest.xml')).getroot().find('overlay')
         self.assertEqual(overlay.get(android + 'targetPackage'), 'android')
         self.assertEqual(overlay.get(android + 'isStatic'), 'true')
-        # framework-res__auto_generated_rro_product (LineageOS's list) has priority 1.
+        # A product overlay has priority 1, the device overlay's vendor RRO 0; LineageOS 18.1's list is in
+        # framework-res itself.
         self.assertGreater(int(overlay.get(android + 'priority')), 1)
         bp = self.read(WEBVIEW_DIR, 'providers', 'Android.bp')
         self.assertIn('name: "Q20WebViewProviders"', bp)

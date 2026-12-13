@@ -16,7 +16,8 @@ this page gives the order and the essentials.
 
 - macOS and Docker Desktop.
 - Python 3. The boot chooser app's build needs the `Pillow` package; the payload and loader host
-  tests and the kernel's `smp-entry-test.py` need the `unicorn` package (tested with 2.1.4).
+  tests and the kernel's `smp-entry-test.py` and `gesture-initcall-test.py` need the `unicorn`
+  package (tested with 2.1.4).
 - A C compiler on the host (Xcode command-line tools) for the host tests.
 - Disk space. The BB10-side programs and the kernel need a few gigabytes of Docker storage. The
   Android build needs about 200 GB of Docker volumes (about 90 GB of sources, the rest build
@@ -311,6 +312,7 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 |---|---|---|
 | `Q20_WITH_BLUETOOTH` | on | The Bluetooth HAL, libbt and the address script. The radio is off after a fresh installation (`def_bluetooth_on=false`); the user turns it on. `Q20_WITH_BLUETOOTH=false` leaves Bluetooth out and removes the feature (`configs/q20-no-bluetooth.xml`). An image with the HAL needs `q20_bt=on` on the command line; both boot configurations have it and the release assembly checks it |
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
+| `Q20_WITH_TELEPHONY=true` | off | Makes a telephony product: TeleService, the Dialer, `rild` with the vendor RIL `libril-q20`, the QMUX device nodes for the radio user (with `androidboot.q20.modem=on` on the command line), the radio HAL in the VINTF manifest, mobile data and roaming off by default. Prepared for the port of upstream's RIL ([docs/hardware/telephony.md](hardware/telephony.md), step T4): the RIL is not in the tree yet and the build stops on the switch until it is |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
 
 ### Ramdisk
@@ -351,10 +353,11 @@ do not publish it.
 
 A `standard` folder takes the release kernel (`--kernel kernel/msm8960/out/q20_android_defconfig`),
 images built with `BB2DROID_FLAVOUR=standard` and their build record (`--build-record`), and a
-boot configuration without the switches the flavour refuses (the USB root shell, the logcat copy,
-the `debug` words of `q20_touch=` and `q20_tpad=`, `q20_wdt_max=0`). `default.json` still has
-`androidboot.q20.logkmsg=1` and `q20_wdt_max=0`, so `assemble.py` refuses it for `standard`: with
-the files of this repository only a `dev` folder can be made today. The README of
+boot configuration that meets the flavour's rules for the command line: none of the switches it
+refuses (the USB root shell, the logcat copy, the `debug` words of `q20_touch=` and `q20_tpad=`)
+and the four watchdog words it requires (`q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet`,
+`q20_tft=pet`, each once). `default.json` and `default-emmc.json` meet them, so a `standard`
+folder is made from them without `--boot-config`. The README of
 `tools/release` lists every check.
 
 ### Writing a card
@@ -397,6 +400,7 @@ python3 kernel/msm8960/check-image.py --android --test q20_android_test_defconfi
 python3 kernel/msm8960/check-android-config.py q20_android_defconfig
 python3 kernel/msm8960/check-android-config.py --test q20_android_test_defconfig
 <python> kernel/msm8960/smp-entry-test.py                # default out/q20_android_defconfig
+<python> kernel/msm8960/gesture-initcall-test.py         # default out/q20_android_test_defconfig
 
 # Android: flavour definition, flavour.py, ramdisk tool, firmware import, Bluetooth address
 # script, install-device-tree.sh, hardware test app manifest (no container, no sources)

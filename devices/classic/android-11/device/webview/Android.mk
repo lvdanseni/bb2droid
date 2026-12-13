@@ -6,6 +6,8 @@
 # may fall back to OpenGL ES 2.0 on the Adreno 225 (without it every WebView draws in software and
 # shows no video), and WebGL, WebGL 2 and WebGPU are always off for web pages, so that page
 # scripts cannot reach the GPU driver. patch-webview.py explains the changes.
+# From meowingwhitey/bb2droid (commit 2a59e11, for the Chromium 158 WebView of LineageOS 19.1),
+# here for LineageOS 18.1's Chromium 156.
 #
 # The module is the stock one (external/chromium-webview/Android.mk, module webview) with another
 # input: the same partition, signing key ($(DEFAULT_SYSTEM_DEV_CERTIFICATE): the AOSP test key
@@ -16,8 +18,9 @@
 # patch-webview.py runs during the build. It checks the stock APK against the SHA-256 it was
 # written for and stops the build on any other input; after a WebView update the change has to be
 # found again (see the head of patch-webview.py). Its result is unsigned; the prebuilt rules of
-# the build sign it (app_prebuilt_internal.mk: sign-package, which also restores the alignment of
-# the stored library) and keep the stored library uncompressed.
+# the build sign it and keep the stored library page-aligned.
+# No LOCAL_ENFORCE_USES_LIBRARIES: Android 11's app_prebuilt_internal.mk tests it with ifdef, so
+# even "false" would switch the uses-library check on (the stock module sets it only from SDK 31).
 # Test: python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
 
 LOCAL_PATH := $(call my-dir)

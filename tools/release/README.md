@@ -31,7 +31,7 @@ build uses as well ([`android/README.md`](../../android/README.md), "Flavours").
 | Boot configuration (default) | `devices/classic/boot/development.json`: root shell on the USB port | `devices/classic/boot/default.json` |
 | Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`) | plain: the build's, repacked |
 | Build record (`--build-record`) | checked when given | required |
-| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; images that are not raw ext4 (their bytes are searched for the flavour property and the platform signer); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
+| Refused | nothing beyond the common checks | a command line with the USB root shell, or logcat or touch positions in the kernel log (`forbidden_command_line`); a command line without `q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet`, each exactly once and with no other word of that name (`required_command_line`: the kernel pets its three watchdogs itself and for ever; `q20_wdt_max` is a maximum uptime, so a number or no word resets a healthy phone); a debug ramdisk; images that are not raw ext4 (their bytes are searched for the flavour property and the platform signer); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder (these four the other way round with `--test-keys`, below), or another device tree than this repository's; a file of the Adreno user-space driver in a vendor image (the build record must say `Q20_GPU_DRIVER_IN_IMAGE=false` and carry the SHA-256 of every file of `vendor.img`, none of which may be a value of the device tree's `gpu-driver/q20-gpu-driver.txt`: the installer fetches the driver instead); BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
 
 Common checks: every input is there and equals the `.sha256` record of its build; the BB10 programs are ARM
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
@@ -46,6 +46,21 @@ Recorded in `release-info.txt` without refusing: files that must not be publishe
 firmware and the GPU microcode `a225p5_pm4.fw` in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their
 own source folder instead of the key folder, the build type and tags, whether the images have the Bluetooth HAL, whether
 they hold the hardware test app (every image of either flavour should; a release carries no separate copy of it).
+
+`--test-keys` assembles a `standard` release that is signed with the public AOSP test keys and says so
+([`docs/security.md`](../../docs/security.md), item 1 of the minimum bar: the maintainer's decision for the
+project's public releases, and what such a signature is worth). Without the flag those keys stay refused. With it
+the release must be what it says: the platform certificate is the AOSP test one, the images say
+`ro.build.tags=test-keys`, the build record says they were signed with the build's default keys (built with
+`BB2DROID_TEST_KEYS=1`, [`android/README.md`](../../android/README.md)), the version ends in `-testkeys` (letters or
+digits may follow, e.g. `0.1.0-testkeys2`) and the name of the output folder contains `test-keys`.
+`release-info.txt` says `signing=aosp-test-keys` (`signing=own-keys` for every other `standard` release) and the
+run prints a NOTE. Every other check of `standard` stays; the flag is refused for `dev`.
+
+```sh
+python3 tools/release/assemble.py --flavour standard --test-keys --version 0.1.0-testkeys \
+    --out <folder>/bb2droid-classic-0.1.0-testkeys-standard-test-keys ...
+```
 
 A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware, the GPU
 microcode `a225p5_pm4.fw` or Google apps, or with a kernel that holds `a225p5_pm4.fw` (only a kernel built with a
@@ -112,13 +127,75 @@ becomes the modification time of the files. Next to the assets the folder holds 
 went in, the kernel's build record, the command line; no path of the computer) and, when the kernel has GPU
 microcode built in, `LICENSE.qcom` and `NOTICE.qcom`. Intermediates are in `tools/release/out/work/`.
 
+A release with the files of the internal storage also says, in `release.json`, how many allow entries the write
+fence of its kernel takes (`emmc_fence_entries`; `release-info.txt` has the same line). The number is read from the
+patch series the kernel was built from, which the kernel check has tied to the image: the last value a patch gives
+`Q20_EMMC_MAX_EXTENTS` (64 since patch 0081). The installer refuses a user data that would lie in more pieces than
+that; for a release that does not say it assumes the smallest table of the series
+([`installer/lib/release.py`](../../installer/lib/release.py)).
+
+## Release zip
+
+`package.py` packs a finished release folder, the installer and a launcher for macOS into one zip, the file to
+publish. It builds nothing and contacts no phone. Python 3.8 or later, standard library only.
+
+```sh
+tools/release/package.py --release <release folder> --zip bb2droid-0.1.0-standard.zip
+```
+
+Everything is under one folder, `bb2droid-<release>-<flavour>/`:
+
+| Path in the zip | What |
+|---|---|
+| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and runs `installer/bb2droid guided --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
+| `README.txt` | Made by `package.py`: what this is, how to install from the zip, what is in it, under which licences. For a release that is not for publication its first lines say so |
+| `release/` | The release folder as it is: `release.json`, the files it names, `release-info.txt`, and `LICENSE.qcom` and `NOTICE.qcom` when the kernel has GPU microcode built in |
+| `installer/bb2droid`, `installer/lib/*.py`, `installer/phone/*.sh`, `installer/sdcard/sdcard.py`, `bb10/boot-chooser/device-install.sh`, `bb10/boot-chooser/device-remove.sh`, `bb10/autostart-hook/device-hook.sh` | The installer and the phone-side scripts it sends, at their places in this repository: what it loads or sends at run time and nothing else (a host test compares the list with the modules) |
+| `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, the texts in `LICENSES/`, `bb10/boot-chooser-app/FONT-LICENSE.txt` | Licence and notice texts: the project's code, the kernel in the boot bundle (GPL-2.0-only), the images, the app's font |
+| `SHA256SUMS` | The SHA-256 of every other file, for `shasum -a 256 -c SHA256SUMS` |
+
+Next to the zip it writes `<zip>.sha256` (`<sha256>  <name of the zip>`), for `shasum -a 256 -c`.
+
+Refused, with exit status 3 and nothing left behind: a folder whose `release.json` does not verify, that holds
+anything but what `assemble.py` writes, or that holds a link; a `release-info.txt` that is missing or names another
+release or flavour; a kernel with GPU microcode built in without both `.qcom` texts; an output that exists. A release
+that is not for publication is refused unless `--allow-dev` is given: the `dev` flavour, a `release-info.txt` that
+does not say `usb_root_shell=0`, `ramdisk_debug=0`, `platform_cert_is_aosp_test=0`, `kernel_devmem=0` and
+`not_for_publication=none`, or a kernel with `a225p5_pm4.fw`. A zip made with `--allow-dev` is for your own phone;
+its `README.txt` begins with NOT FOR PUBLICATION. Never publish it.
+
+The same inputs give the same bytes: entries in the order of their names, one time for all of them (that of
+`source_date_epoch` in `release-info.txt` when it is set, otherwise 1980-01-01 00:00), mode 755 for
+`installer/bb2droid` and the launcher and 644 for the rest, no extra fields, no folder entries. Images packed with xz
+and the app package are stored, everything else is deflated, so the bytes also depend on the zlib of the Python that
+runs it. The finished zip is read back with the installer's own reader
+([`installer/lib/package.py`](../../installer/lib/package.py)), every file compared with `SHA256SUMS`.
+
+GitHub takes no release asset of 2 GiB or more. Deflated, the raw images of the current build stay well below that (a
+`dev` release with a 3 GiB `system.img` gave a zip of 552 MB); `package.py` prints a NOTE when a zip reaches 2 GiB, and
+then the release has to be assembled with `--xz`.
+
+`installer/bb2droid install --release <zip>` and `guided --release <zip>` take the zip itself. What the installer
+checks before it unpacks anything and before it contacts the phone, and where it unpacks the release folder, is
+described at the top of `installer/lib/package.py`.
+
 ## Test
 
 ```sh
 tools/release/hosttest/run.sh
+tools/release/hosttest/package-test.sh
 ```
 
-Tiny made-up inputs, no phone, no container, no network. It runs the real `bb10/loader/make-boot-bundle.sh`, so the
-payload template must exist (`bb10/payload/build.sh`). Both flavours are assembled with and without the files of the
-internal storage, from stand-ins for `emmc-map` and `q20-emmc-init` and 1 MiB images; the eMMC bundle is filled with
-a map through `installer/lib/emmc.py` as the installer does it.
+Tiny made-up inputs, no phone, no container, no network. `run.sh` tests `assemble.py`. It runs the real
+`bb10/loader/make-boot-bundle.sh`, so the payload template must exist (`bb10/payload/build.sh`). Both flavours are
+assembled with and without the files of the internal storage, from stand-ins for `emmc-map` and `q20-emmc-init` and
+1 MiB images; the eMMC bundle is filled with a map through `installer/lib/emmc.py` as the installer does it.
+
+`package-test.sh` tests `package.py`, the installer's reading of a zip and the launcher, against the installer's fake
+phone ([`installer/README.md`](../../installer/README.md), "Tests"); it needs a C compiler and a ksh. It checks: the
+same zip from the same inputs; the layout and the list of installer files; the refusals when packing, `dev` without
+`--allow-dev` among them; that a zip with a path that leaves its folder, a link, a folder entry, a file too many or
+too few, a changed file, or a size or hash that differs from `release.json` is refused before the phone is
+contacted; and the launcher run from an unzipped zip: without `python3`, a dry run with the installer's own profile
+that changes nothing, a full installation, a phone that is locked at the app step and unlocked when asked, a changed
+installer file.

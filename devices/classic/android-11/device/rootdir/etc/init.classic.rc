@@ -86,7 +86,10 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   adreno  = Adreno 225 blobs + gralloc.q20ion. The kernel command
 #                                             line must have q20_gpu=kgsl kgsl.mmutype=gpummu for
 #                                             /dev/kgsl-3d0 and /dev/ion to exist, or surfaceflinger
-#                                             keeps dying
+#                                             keeps dying. Fork: when the phone has no complete
+#                                             driver (an image without it, and none in the firmware
+#                                             area), the boot goes on as sw; vendor.q20.gfx is the
+#                                             path in use and vendor.q20.gfx.fallback is 1 then
 #   androidboot.q20.gltest=1        run /vendor/bin/q20-gltest -k once during boot (early-boot,
 #                                   before SurfaceFlinger). Its result line "Q20-GLTEST RESULT: …"
 #                                   goes to logcat and /dev/kmsg (→ ram_console). dev only
@@ -104,8 +107,9 @@ on early-init
     setprop vendor.q20.mkfs ${ro.boot.q20.mkfs:-nodiscard}
     # For the same reason headless gets a copy with the default filled in (absent = 0 = with display).
     setprop vendor.q20.headless ${ro.boot.q20.headless:-0}
-    # Graphics path (sw when absent). The "Graphics path switch" actions below branch on
-    # ro.boot.q20.gfx; this copy is for display and for the init-stage actions.
+    # Graphics path (sw when absent). The "Graphics path switch" actions below branch on this copy,
+    # not on ro.boot.q20.gfx: "q20-boot.sh firmware-import" (post-fs) changes adreno to sw when the
+    # phone has no complete Adreno driver, and the actions run after it (late-fs and later).
     setprop vendor.q20.gfx ${ro.boot.q20.gfx:-sw}
     # Whether the animation scales get their default after boot (0 = they do). See q20-anim below.
     setprop vendor.q20.anim ${ro.boot.q20.anim:-0}
@@ -276,7 +280,11 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
 #   failed), so the action below raises it instead.
 # init carries on with the next command of an action even when mount_all returns an error.
+# Fork, internal storage: before the mount, data-grow grows the ext4 file system of dm-2 to the
+# device when the installer has made userdata.img bigger (once; then nothing is done). On the card
+# it does nothing.
 on late-fs && property:vendor.q20.data=sd
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-grow
     mount_all /vendor/etc/fstab.classic --late
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
 
@@ -314,10 +322,17 @@ on late-fs && property:vendor.q20.data=ram
 # vendor is a first_stage_mount and is mounted by post-fs; the processes that open EGL
 # (surfaceflinger, zygote) start later.
 # The log shows the driver name swiftshader, but the vendor in "EGL information" must be Qualcomm.
-on early-init && property:ro.boot.q20.gfx=adreno
+# Fork: these actions ran at early-init, init and post-fs on ro.boot.q20.gfx. They now run at
+# late-fs on vendor.q20.gfx, the path in use: a published image carries no Adreno driver, the
+# installer puts it into the firmware area, and only the import at post-fs ("q20-boot.sh
+# firmware-import") knows whether a complete driver is there. Without one it sets vendor.q20.gfx to
+# sw, and everything below takes the software path. Nothing reads these properties or opens EGL
+# before zygote-start and boot; late-fs is dequeued after post-fs has finished, so its conditions
+# see what the import set.
+on late-fs && property:vendor.q20.gfx=adreno
     setprop ro.hardware.gralloc q20ion
 
-on early-init && property:ro.boot.q20.gfx=sw-ion
+on late-fs && property:vendor.q20.gfx=sw-ion
     setprop ro.hardware.gralloc q20ion
 
 # Per-path properties of HWUI and zygote.
@@ -347,11 +362,11 @@ on early-init && property:ro.boot.q20.gfx=sw-ion
 #   empty, so zygote preloads the Adreno blobs. If the blobs keep /dev/kgsl-3d0 open at that point,
 #   zygote dies at its first fork (the descriptor is not on the allow list: fd_utils.cpp). In that
 #   case use a ramdisk that sets the property.
-on init && property:vendor.q20.gfx=sw
+on late-fs && property:vendor.q20.gfx=sw
     setprop ro.config.avoid_gfx_accel true
     setprop ro.zygote.disable_gl_preload true
 
-on init && property:vendor.q20.gfx=sw-ion
+on late-fs && property:vendor.q20.gfx=sw-ion
     setprop ro.config.avoid_gfx_accel true
     setprop ro.zygote.disable_gl_preload true
 
@@ -362,10 +377,12 @@ on init && property:vendor.q20.gfx=sw-ion
 #   used from then on.
 #   The value that really changes the swap behaviour is debug.hwui.use_partial_updates=false
 #   (Discard: the whole window is redrawn), set at run time.
-on init && property:ro.boot.q20.gfx=adreno
+on late-fs && property:vendor.q20.gfx=adreno
     setprop debug.hwui.use_buffer_age true
 
-on post-fs && property:ro.boot.q20.gfx=adreno
+# In an image without the driver the three sources are links into /mnt/vendor/q20-gpu
+# (gpu-driver/Android.mk); the mount follows them to the files the import unpacked.
+on late-fs && property:vendor.q20.gfx=adreno
     mount none /vendor/lib/egl/libEGL_adreno.so /vendor/lib/egl/libEGL_swiftshader.so bind
     mount none /vendor/lib/egl/libGLESv1_CM_adreno.so /vendor/lib/egl/libGLESv1_CM_swiftshader.so bind
     mount none /vendor/lib/egl/libGLESv2_adreno.so /vendor/lib/egl/libGLESv2_swiftshader.so bind
@@ -407,10 +424,17 @@ on post-fs
     # boot, zygote's driver preload after zygote-start; /dev/kgsl-3d0 itself appears only about 8 s
     # after the kernel started (board_q20_gpu.delay_ms). The files the Classic's chip id selects are
     # built into the kernel; only a225p5_pm4.fw (chip id of patch level 5) can come from here.
+    # Fork, the Adreno user-space driver: the same step unpacks its files, when the installer put
+    # them into the area, into a second tmpfs that allows execution (libraries are mapped from it),
+    # checks each against /vendor/etc/q20-gpu-driver.txt, and sets vendor.q20.gpu.driver and, without
+    # a complete driver, vendor.q20.gfx to sw. An image that carries the driver leaves it empty.
     mkdir /mnt/vendor/q20-firmware 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0
+    mkdir /mnt/vendor/q20-gpu 0755 root root
+    mount tmpfs tmpfs /mnt/vendor/q20-gpu nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
     mount tmpfs tmpfs /mnt/vendor/q20-firmware remount nosuid nodev noexec ro
+    mount tmpfs tmpfs /mnt/vendor/q20-gpu remount nosuid nodev ro
 
     # ZRAM
     write /sys/block/zram0/comp_algorithm lz4
@@ -486,7 +510,7 @@ on early-boot && property:ro.boot.q20.bootanim=1
 # board_q20_display.flip=4 + Q20FB_IOC_FLIP in gralloc.q20ion). On a kernel without that switch,
 # 60 Hz runs over the copy path and more frames are late (9 % janky frames were measured). Use
 # androidboot.q20.fps=30 then.
-on early-boot && property:ro.boot.q20.gfx=adreno
+on early-boot && property:vendor.q20.gfx=adreno
     setprop debug.q20.fb.fps 60
 
 # Safety net for the permissions of the kgsl and ion nodes. The rules themselves are in
@@ -495,14 +519,14 @@ on early-boot && property:ro.boot.q20.gfx=adreno
 # 8 s). If surfaceflinger (class core) starts earlier it cannot open the driver and keeps dying, so
 # wait here. Without q20_gpu=kgsl on the command line this waits 15 seconds and moves on (that boot
 # gets no picture anyway; see gfx=adreno at the top of this file).
-on early-boot && property:ro.boot.q20.gfx=adreno
+on early-boot && property:vendor.q20.gfx=adreno
     wait /dev/kgsl-3d0 15
     chown system system /dev/kgsl-3d0
     chmod 0666 /dev/kgsl-3d0
     chown system system /dev/ion
     chmod 0664 /dev/ion
 
-on early-boot && property:ro.boot.q20.gfx=sw-ion
+on early-boot && property:vendor.q20.gfx=sw-ion
     wait /dev/ion 15
     chown system system /dev/ion
     chmod 0664 /dev/ion
@@ -511,6 +535,11 @@ on early-boot && property:ro.boot.q20.gfx=sw-ion
 # be written before that.
 on early-boot && property:ro.boot.q20.fps=*
     setprop debug.q20.fb.fps ${ro.boot.q20.fps}
+
+# Fork: a boot that asked for adreno and fell back to sw keeps the software path's rate, whatever
+# the command line gives for the GPU path (the release configurations say 60).
+on early-boot && property:vendor.q20.gfx.fallback=1
+    setprop debug.q20.fb.fps 15
 
 # Animation scales 0.5 (the developer options' "Animation scale .5x"): transitions at twice the speed,
 # which the user found more pleasant than none (until 2026-12-09 all three were forced to 0 at every
@@ -582,6 +611,40 @@ service q20-wdt-guard /system/bin/sh /vendor/bin/q20-boot.sh wdt-guard
 
 on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
     start q20-wdt-guard
+
+# The boot chooser's markers (fork, installation on the internal storage; bb10/boot-chooser/README.md, "Markers on the
+# internal storage"). q20-emmc-init maps BB10's file marker.img as the device-mapper device "marker", writable (the
+# kernel's write fence lets its sectors through). Android leaves two markers there, which the chooser reads at the next
+# start of BB10 ("q20-boot.sh marker"):
+#   started fine     60 s after sys.boot_completed=1, if it still holds (q20-marker-ok): the chooser sets its failure
+#                    count to 0, so its automatic start (auto=1) keeps going
+#   next boot: BB10  "Restart to BB10" in the power menu: SystemUI sets sys.q20.bb10next to a request number,
+#                    q20-marker-next writes the marker and answers in sys.q20.bb10next.result, and SystemUI restarts
+#                    only after "<number> ok". A plain restart leaves no such marker: with auto=1 Android comes back
+# vendor.q20.marker = ready (SystemUI then offers "Restart to BB10"), none (the card, or an installation from before the
+# marker file) or bad. userdebug only (seclabel su), as the other services of q20-boot.sh.
+on post-fs
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check
+
+service q20-marker-ok /system/bin/sh /vendor/bin/q20-boot.sh marker ok-later
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:sys.boot_completed=1 && property:vendor.q20.marker=ready
+    start q20-marker-ok
+
+service q20-marker-next /system/bin/sh /vendor/bin/q20-boot.sh marker next-bbos
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:sys.q20.bb10next=*
+    start q20-marker-next
 
 # ACM gadget watcher (only with usb=acm, not acm-first; dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
@@ -733,18 +796,19 @@ on boot
     chown system graphics /sys/class/graphics/fb0/idle_time
     chmod 0664 /sys/class/graphics/fb0/idle_time
 
-    # --- Notification LED (PM8922 RGB; kernel q20_led=on, board-q20-led.c) -------------------------
-    # The nodes exist only with q20_led=on. lights.msm8960 writes each colour's brightness and, for
-    # a blinking light, lock, grpfreq, grppwm and blink through /sys/class/leds/red/device/, which is
-    # the platform device q20-led (the attributes of leds-pm8xxx boards; the LED class devices have
-    # no blink file of their own).
+    # --- Notification LED (PM8922 RGB; kernel q20_led=on, board-q20-led.c) ------------------------
+    # The files lights.msm8960 opens for writing, as user system: the brightness of the three
+    # colours and, for a blinking light, the four group files of red's parent device
+    # (/sys/class/leds/red/device = /sys/devices/platform/q20-led). The kernel makes each 0644 root,
+    # so the owner is all that changes. Without q20_led=on (the default) none of them exists and
+    # each line only logs that. (Upstream's lines, 69d1467.)
     chown system system /sys/class/leds/red/brightness
     chown system system /sys/class/leds/green/brightness
     chown system system /sys/class/leds/blue/brightness
-    chown system system /sys/devices/platform/q20-led/lock
-    chown system system /sys/devices/platform/q20-led/grpfreq
-    chown system system /sys/devices/platform/q20-led/grppwm
-    chown system system /sys/devices/platform/q20-led/blink
+    chown system system /sys/class/leds/red/device/lock
+    chown system system /sys/class/leds/red/device/grpfreq
+    chown system system /sys/class/leds/red/device/grppwm
+    chown system system /sys/class/leds/red/device/blink
 
     # --- Vibrator (PM8922, timed_output; kernel q20_vib=on, board-q20-vib.c) ----------------------
     # The rc of vibrator@1.0-service.lineage also chowns the strength node (vtg_level, 25–30 =

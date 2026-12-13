@@ -18,6 +18,8 @@
 #   tools/hwtest-app/ -> /bb2droid/tools/hwtest-app
 #                                 sources of the hardware test app, which install-device-tree.sh
 #                                 copies into the device tree (every image carries the app)
+#   tools/camera-test-app/ -> /bb2droid/tools/camera-test-app
+#                                 sources of the camera test app (Q20CamTest), copied the same way
 #   local/     -> /bb2droid/local      user-supplied inputs that are not part of the repository
 #                                 (GPU driver bundle, firmware, optional Google apps); only
 #                                 mounted when the folder exists
@@ -55,6 +57,8 @@
 #                       (/Users, /Volumes, /private, /tmp by default). The word aosp-test is passed
 #                       on unchanged (dev builds only; see build.sh). Nothing of the folder is read
 #                       or copied on this side.
+#   BB2DROID_TEST_KEYS      1: passed on to build.sh, which then signs the standard flavour with the
+#                       public AOSP test keys instead of refusing them (give no key folder with it).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -120,6 +124,7 @@ args=(
   -v "$REPO/android":/bb2droid/android:ro
   -v "$REPO/devices":/bb2droid/devices:ro
   -v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro
+  -v "$REPO/tools/camera-test-app":/bb2droid/tools/camera-test-app:ro
   -e USE_CCACHE=1
   -e CCACHE_EXEC=/usr/bin/ccache
   -e CCACHE_DIR=/ccache
@@ -135,6 +140,8 @@ case $KEYS_HOST in
   aosp-test) args+=(-e BB2DROID_SIGNING_KEYS=aosp-test) ;;
   *) args+=(-v "$KEYS_HOST":/lineage/$KEYS_IN_TREE:ro -e BB2DROID_SIGNING_KEYS=$KEYS_IN_TREE) ;;
 esac
+# The standard flavour signed with the public AOSP test keys (build.sh checks the value and the flavour).
+[ -n "${BB2DROID_TEST_KEYS:-}" ] && args+=(-e BB2DROID_TEST_KEYS="$BB2DROID_TEST_KEYS")
 [ -n "${BB2DROID_ANDROID_MEMORY:-}" ] && args+=(--memory "$BB2DROID_ANDROID_MEMORY" --memory-swap -1)
 # shellcheck disable=SC2206
 [ -n "${BB2DROID_ANDROID_EXTRA:-}" ] && args+=(${BB2DROID_ANDROID_EXTRA})

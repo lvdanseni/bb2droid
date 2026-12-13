@@ -48,28 +48,33 @@ _WHY = _words(
     'readback', 'noapp', 'staged-differs', 'exists', 'no-native', 'owner', 'copy', 'external',
     'not-placed', 'moved', 'unverifiable', 'changed', 'unlock',
     # the internal storage (eMMC) of the fork
-    'not-file', 'prepare', 'map', 'beyond-file',
+    'not-file', 'prepare', 'map', 'beyond-file', 'no-key', 'grow',
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
     'not-bb2droid-card', 'nothing-installed', 'phone-locked',
-    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files')
+    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files', 'emmc-fence',
+    # the Adreno user-space driver of the fork: a file that cannot be had, or is not the expected one
+    'gpu-driver')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
     'why': _WHY,
     'action': _words('none', 'kept', 'created', 'set', 'cleared', 'placed', 'removed', 'left',
-                     'noted-external', 'noted-none', 'written', 'verified', 'blanked'),
+                     'noted-external', 'noted-none', 'written', 'verified', 'blanked', 'grown'),
     'state': _words('ok', 'missing', 'differs', 'absent', 'empty', 'managed', 'unmanaged', 'set', 'unset',
                     'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing',
-                    'unknown', 'locked', 'unlocked', 'present'),
+                    'unknown', 'locked', 'unlocked', 'present', 'offered'),
     'mstate': _words('installing', 'installed', 'removing', 'none', 'bad'),
     'name': _words('bide-msm8x60', 'trustzone-msm8x60', 'sha256-file', 'boot-chooser.sh', 'start.sh',
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
                    'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt',
-                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle'),
+                   # the Adreno user-space driver of the fork: the installer's step and the slots of the area
+                   'gpu-drv', 'adreno-egl', 'adreno-gles2', 'adreno-gles1', 'adreno-eglsub', 'adreno-q3d',
+                   'adreno-s3d', 'adreno-gsl', 'adreno-utils', 'adreno-sc', 'adreno-stl',
+                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),
@@ -134,7 +139,7 @@ STEPS = {
     'firmware': _COMMON + ('name', 'sha256', 'size'),
     'sticky': _COMMON + ('state', 'action'),
     'app': _COMMON + ('state',),
-    'disarm': _COMMON, 'app-check': _COMMON, 'app-record': _COMMON, 'card-state': _COMMON,
+    'disarm': _COMMON, 'armed': _COMMON + ('state',), 'armed-state': _COMMON, 'app-check': _COMMON, 'app-record': _COMMON, 'card-state': _COMMON,
     'sticky-check': _COMMON,
     'card-manifest': ('state', 'mbr', 'system', 'vendor', 'cert'),
     'card-begin': _COMMON, 'card-done': _COMMON,
@@ -153,6 +158,8 @@ STEPS = {
     'emmc-range': ('id', 'sha256'),
     'emmc-put': _COMMON + ('seek', 'mib'),
     'emmc-area': _COMMON,
+    'emmc-marker': _COMMON + ('state',),
+    'emmc-grow': _COMMON + ('action',),
     'emmc-device': ('offset', 'size'),
     'emmc-mfile': ('name', 'bytes', 'inplace'),
     'emmc-extent': ('name', 'first', 'sector', 'sectors'),

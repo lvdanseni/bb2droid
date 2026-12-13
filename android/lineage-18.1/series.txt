@@ -18,8 +18,36 @@
 # it applies unchanged to the 18.1 project (checked with git apply --check). Needed only for
 # images built with Q20_AUDIO_HAL=caf. To undo: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch | hal: msm8960: build switch that leaves voice calls out
+# The second and third patches are upstream's (meowingwhitey/bb2droid, commit ba0e3d7, its 12L series), and apply
+# to the 18.1 project after the first (checked with git apply on a copy of q20-base, 2026-12-11). The second makes
+# the same refusals a run-time decision: unless the vendor property ro.vendor.q20.audio.voice is "true", the voice
+# code does nothing. With it, the HAL starts the voice of a circuit-switched call through the kernel's CS-Voice
+# front end (q20_audio_voice=on), and asks for 1024-frame periods on the voice PCM, the smallest the msm8960
+# kernel accepts. The third applies Android's call volume as the codec's digital gain of the earpiece (RX1) or the
+# speaker (RX5), 64..84 (-20 to 0 dB): without ACDB data the DSP refuses the voice volume index. In this tree
+# BoardConfig.mk keeps the build switch except behind the voice gate (the dev flavour with telephony), where
+# audio/voice.prop sets the property. To undo all three: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
+required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-property.patch | hal: msm8960: voice calls only with ro.vendor.q20.audio.voice=true
+required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-codec-volume.patch | hal: msm8960: call volume as the codec's digital gain
 # SystemUI. The Classic has no navigation bar, so nothing creates the assist manager at startup,
 # and its first user was a background task of the status bar: its Handler found no Looper there
 # and SystemUI stopped whenever a Quick Settings tile opened an activity (seen on a phone,
 # 2026-12-08). The patch creates it on the main thread in StatusBar.start().
 required | frameworks/base | patch | (own) | frameworks_base-q20-assist-manager-on-the-main-thread.patch | SystemUI: create the assist manager on the main thread
+# SystemUI, fork's installation on the internal storage. "Restart to BB10" in the restart submenu of the
+# power menu: before the restart it has the vendor service q20-marker-next leave BB10's boot chooser a
+# marker that keeps the next start of BB10 on BB10 (a plain restart leaves none, and with the chooser's
+# automatic start Android comes back). The item is offered while vendor.q20.marker is "ready"
+# ("q20-boot.sh marker check" at boot), and the restart submenu is then shown with advanced restart on
+# or off; its key restart_bb10 is in the device's config_restartActionsList (overlay-lineage). Checked
+# with git apply --check on the tree after the patch above, and compiled with the tree's javac against
+# the built SystemUI-core and framework jars. To undo: git -C frameworks/base reset --hard q20-base
+required | frameworks/base | patch | (own) | frameworks_base-q20-restart-to-bb10.patch | SystemUI: Restart to BB10 in the restart submenu
+# SystemUI. Quick Settings and notifications in the look of the fork's launcher (Mora 10): a
+# panel floating under the status bar, tiles drawn as keys that hold their icon and name (wide
+# keys for Wi-Fi and Bluetooth), a brightness key under, over or beside the tiles, the next alarm
+# and the ringer under them, notifications as separate cards; the editor sets the brightness
+# position and the wide keys. Meant to cost less than the stock shade on a phone that renders in
+# software (no shadows, ripples or tint animations). Off unless the device overlay sets
+# config_q20KeyTiles (devices/classic/android-11/device/overlay/frameworks/base/packages/SystemUI).
+required | frameworks/base | patch | (own) | frameworks_base-q20-qs-key-tiles.patch | SystemUI: Quick Settings tiles drawn as keys

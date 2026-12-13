@@ -24,6 +24,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -52,6 +53,8 @@ FILES = {'system.img': ['/system/app/OsuLogin/OsuLogin.apk', '/system/app/Prebui
          'ramdisk.img': ['/ramdisk/fstab.classic', '/ramdisk/init']}
 W = {}
 TREE_11 = 'devices/classic/android-11/device'
+# {sha256: path under /vendor} of the Adreno user-space driver's files, as the Android 11 tree lists them
+GPU_DRIVER = assemble.gpu_driver_files(ROOT, TREE_11)
 CARD_FSTAB = os.path.join(ROOT, 'devices', 'classic', 'android', 'device', 'rootdir', 'etc', 'fstab.classic')
 EMMC_FSTAB = os.path.join(ROOT, TREE_11, 'rootdir', 'etc', 'fstab.classic.emmc')
 # The card fstab of the Android 11 tree: its own (zram size) since the fork's performance settings.
@@ -138,10 +141,12 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
         # WFI after the SPM check (q20_idle=): both Android configurations since fork patch 0131
         'CONFIG_Q20_IDLE=y',
-        # the other test aids development JSONs switch on (q20_audio=, q20_audio_amp=, q20_torch=, q20_cam=stack)
-        'CONFIG_Q20_AUDIO_PROBE=y' if devmem else '# CONFIG_Q20_AUDIO_PROBE is not set',
-        'CONFIG_Q20_AUDIO_PLAY=y' if devmem else '# CONFIG_Q20_AUDIO_PLAY is not set',
-        'CONFIG_Q20_TORCH=y' if devmem else '# CONFIG_Q20_TORCH is not set',
+        # sound (q20_audio=, q20_audio_amp=): both Android configurations since kernel patch 0148
+        'CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PLAY=y',
+        # the torch and the charge supervisor (q20_torch=, q20_charge=): both Android configurations since kernel patches
+        # 0150 and 0151
+        'CONFIG_Q20_TORCH=y', 'CONFIG_Q20_CHARGE=y',
+        # the camera options a q20_cam= word would need
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
         # the GPU microcode both Android configurations build in
@@ -182,19 +187,18 @@ def image(path, label, certificate=None, hwtest=False, properties=(), ext4=True,
     return write(path, bytes(data))
 
 
-def standard_boot_config(path, extra=(), source_name='default.json'):
-    """default.json (or default-emmc.json) with the switches the standard flavour refuses taken out (as a release
-    configuration would)."""
+def standard_boot_config(path, extra=(), source_name='default.json', change=None):
+    """default.json (or default-emmc.json) with plain touch and trackpad words, then extra added and the words
+    passed through change(words) -> words."""
     with open(os.path.join(ROOT, 'devices', 'classic', 'boot', source_name), encoding='utf-8') as source:
         data = json.load(source)
     words = []
     for word in data['cmdline'].split():
-        if word == 'androidboot.q20.logkmsg=1':
-            continue
         if word.startswith('q20_touch=') or word.startswith('q20_tpad='):
             word = word.split('=')[0] + '=on'
-        words.append('q20_wdt_max=7200' if word == 'q20_wdt_max=0' else word)
-    data['cmdline'] = ' '.join(words + list(extra))
+        words.append(word)
+    words += list(extra)
+    data['cmdline'] = ' '.join(change(words) if change else words)
     return write(path, json.dumps(data, indent=2).encode())
 
 
@@ -215,6 +219,13 @@ def build_record(path, flavour_name='standard', system='system-std.img', vendor=
         with open(os.path.join(W['in'], name), 'rb') as source:
             data = source.read()
         images[role] = {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'files': list(FILES[role])}
+    if tree == TREE_11:
+        # The Android 11 build records the SHA-256 of the vendor image's files; the paths of the Adreno driver are
+        # links in an image without it.
+        images['vendor.img']['file_sha256'] = dict(
+            [('/vendor/build.prop', hashlib.sha256(b'build.prop').hexdigest())] +
+            [('/vendor/' + path, hashlib.sha256(b'/mnt/vendor/q20-gpu/' + os.path.basename(path).encode()).hexdigest())
+             for path in GPU_DRIVER.values()])
     keys = 'vendor/bb2droid-keys'
     record = {
         'schema': 1, 'flavour': flavour_name, 'lunch': 'lineage_classic-userdebug',
@@ -295,6 +306,8 @@ def setUpModule():
     image(os.path.join(inputs, 'system-mib.img'), 'system', certificate=OWN_CERT, size=MIB)
     image(os.path.join(inputs, 'system-std-mib.img'), 'system-std', certificate=OWN_CERT,
           properties=['ro.build.tags=dev-keys'], size=MIB)
+    image(os.path.join(inputs, 'system-test-keys-mib.img'), 'system-std', certificate=OWN_CERT,
+          properties=['ro.build.tags=test-keys'], size=MIB)
     image(os.path.join(inputs, 'vendor-emmc.img'), 'vendor-emmc', size=MIB, content=fstab)
     image(os.path.join(inputs, 'vendor-emmc-std.img'), 'vendor-emmc-std', properties=['ro.vendor.q20.flavour=standard'],
           size=MIB, content=fstab)
@@ -375,6 +388,45 @@ def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environm
     return done.returncode, done.stdout.decode('utf-8', 'replace'), out
 
 
+def public_certificate_program():
+    """assemble.py run with a definition that lists the fixture's certificate as the AOSP platform test
+    certificate. The public certificate itself is not in this repository."""
+    definition = flavour.load()
+    definition['signing']['aosp_test_certificates']['platform'] = OWN_CERT_SHA256
+    path = write(os.path.join(W['in'], 'definition-own-cert-public.json'), json.dumps(definition).encode())
+    code = ('import sys; sys.argv[0] = "assemble.py"; sys.path.insert(0, %r); import assemble; '
+            'assemble.DEFINITION_PATH = %r; sys.exit(assemble.main())' % (RELEASE, path))
+    return ['-c', code]
+
+
+def as_test_keys_record(record):
+    """The build record as BB2DROID_TEST_KEYS=1 leaves it: the build's default keys, the AOSP test folder."""
+    folder = 'build/make/target/product/security'
+    record['switches'].pop('BB2DROID_SIGNING_KEYS', None)
+    record['switches']['BB2DROID_TEST_KEYS'] = '1'
+    record['signing'].update(kind='build-default', folder=folder, aosp_test=True)
+    record['properties']['ro.build.tags'] = 'test-keys'
+    record['apk_certificates'].update({'Settings.apk': folder + '/platform.x509.pem',
+                                       'Shell.apk': folder + '/testkey.x509.pem'})
+
+
+def run_with_test_keys(name, version='0.1.0-testkeys', folder=None, change=None, system='system-test-keys.img', **arguments):
+    """A standard run with --test-keys and inputs that are what the flag says, unless the arguments say otherwise."""
+    def changed(record):
+        as_test_keys_record(record)
+        if change:
+            change(record)
+    arguments.setdefault('program', public_certificate_program())
+    if 'record' not in arguments:
+        arguments['record'] = build_record(os.path.join(W['in'], 'records', 'run-with-test-keys-%s.json' % name),
+                                           system=system, change=changed)
+    arguments.setdefault('replace', {'system': system})
+    W['count'] += 1
+    out = os.path.join(W['work'], 'test-keys-%d' % W['count'], folder or 'bb2droid-classic-%s-standard-test-keys' % version)
+    os.makedirs(os.path.dirname(out))
+    return run('standard', version=version, out=out, more=['--test-keys'], **arguments)
+
+
 def folder_bytes(folder):
     content = {}
     for name in sorted(os.listdir(folder)):
@@ -429,6 +481,62 @@ class Accepted(unittest.TestCase):
             self.assertEqual(sorted(assemble.cpio_names(source.read())),
                              sorted(assemble.cpio_names(open(os.path.join(W['work'], 'work-%d' % W['count'],
                                                                         'ramdisk.img'), 'rb').read())))
+
+    def test_standard_from_the_release_boot_configurations(self):
+        """default.json and default-emmc.json as they are in the repository make a standard release."""
+        boot = os.path.join(ROOT, 'devices', 'classic', 'boot')
+        status, output, out = run('standard', boot=os.path.join(boot, 'default.json'))
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        self.assertIn('boot_config=default.json ', info)
+        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'androidboot.q20.logkmsg=0'):
+            self.assertIn(' %s ' % word, info.split('command_line=', 1)[1].split('\n', 1)[0] + ' ')
+        status, output, out = run('standard', emmc=True, boot=os.path.join(boot, 'default.json'),
+                                  emmc_boot=os.path.join(boot, 'default-emmc.json'))
+        self.assertEqual(status, 0, output)
+        self.assertIn('emmc_boot_config=default-emmc.json ', folder_bytes(out)['release-info.txt'].decode())
+
+    def test_standard_with_test_keys_on_request(self):
+        """--test-keys: a standard release signed with the public AOSP test keys, which says so."""
+        status, output, out = run_with_test_keys('accepted')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(releaselib.Release(out, 'standard').verify(lambda text: None), 13)
+        self.assertEqual(os.path.basename(out), 'bb2droid-classic-0.1.0-testkeys-standard-test-keys')
+        files = folder_bytes(out)
+        self.assertEqual(json.loads(files['release.json'])['release'], '0.1.0-testkeys')
+        info = files['release-info.txt'].decode()
+        # Signed with the test keys, and everything else of standard as it is.
+        for line in ('release=0.1.0-testkeys', 'flavour=standard', 'signing=aosp-test-keys', 'android_build_tags=test-keys',
+                     'platform_cert_is_aosp_test=1', 'build_record_signing=build-default build/make/target/product/security',
+                     'apps_signed_with_aosp_test_keys=2', 'usb_root_shell=0', 'ramdisk_debug=0', 'kernel_devmem=0',
+                     'kernel_builtin_ramdisk=0', 'image_ro.vendor.q20.flavour=standard',
+                     'device_tree_matches_repository=1', 'not_for_publication=none'):
+            self.assertIn(line + '\n', info)
+        self.assertIn('NOTE: a standard release signed with the public AOSP test keys (--test-keys)', output)
+        self.assertNotIn('open to anyone with a USB cable', output)
+        # A later suffix is taken too; a release with own keys says so as well.
+        status, output, out = run_with_test_keys('accepted-2', version='0.1.0-testkeys2')
+        self.assertEqual(status, 0, output)
+        status, output, out = run('standard')
+        self.assertEqual(status, 0, output)
+        self.assertIn('signing=own-keys\n', folder_bytes(out)['release-info.txt'].decode())
+        status, output, out = run('dev')
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('signing=', folder_bytes(out)['release-info.txt'].decode().replace('build_record_signing=', ''))
+
+    def test_standard_emmc_with_test_keys_on_request(self):
+        emmc = emmc_record(os.path.join(W['in'], 'records', 'test-keys-emmc.json'), change=as_test_keys_record,
+                           system='system-test-keys-mib.img')
+        record = build_record(os.path.join(W['in'], 'records', 'test-keys-11.json'), system='system-test-keys-mib.img',
+                              ramdisk_name='ramdisk-11.img', change=as_test_keys_record, tree=TREE_11)
+        status, output, out = run_with_test_keys('emmc', emmc=True, record=record, emmc_record=emmc,
+                                            replace={'system': 'system-test-keys-mib.img'})
+        self.assertEqual(status, 0, output)
+        self.assertTrue(releaselib.Release(out, 'standard').has_emmc())
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('signing=aosp-test-keys', 'emmc_build_record_signing=build-default build/make/target/product/security',
+                     'emmc_usb_root_shell=0', 'emmc_ramdisk_debug=0'):
+            self.assertIn(line + '\n', info)
 
     def test_standard_with_the_hardware_test_app(self):
         """Every image carries the hardware test app, signed with the build's default key."""
@@ -692,7 +800,6 @@ class Refused(unittest.TestCase):
         self.refused('has q20_sd=rw: an eMMC boot configuration has q20_sd=off', 'dev', emmc=True,
                      emmc_boot=dev_boot_config(os.path.join(W['in'], 'boot', 'emmc-sd.json'),
                                                lambda words: words + ['q20_sd=rw'], 'development-emmc.json'))
-        self.refused('androidboot.q20.logkmsg=1', 'standard', emmc=True, emmc_boot=os.path.join(boot, 'default-emmc.json'))
         self.refused('androidboot.q20.usb=acm', 'standard', emmc=True,
                      emmc_boot=os.path.join(boot, 'development-emmc.json'))
         self.refused('the command line in the eMMC bundle has no q20_bt= instead of q20_bt=on', 'dev', emmc=True,
@@ -747,13 +854,60 @@ class Refused(unittest.TestCase):
         self.refused('androidboot.q20.usb=acm', 'standard',
                      boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'))
 
+    def test_release_boot_configurations_ask_for_no_logcat_copy(self):
+        """default.json and default-emmc.json: no word that the standard flavour refuses for what it writes to
+        the kernel log, and the logcat copy is named as off."""
+        rules = [re.compile(rule['pattern']) for rule in flavour.flavour(flavour.load(), 'standard')['forbidden_command_line']
+                 if 'kernel log' in rule['why']]
+        self.assertEqual(len(rules), 2)
+        for name in ('default.json', 'default-emmc.json'):
+            with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
+                words = json.load(source)['cmdline'].split()
+            self.assertEqual([word for word in words if any(rule.fullmatch(word) for rule in rules)], [], name)
+            self.assertEqual([word for word in words if word.startswith('androidboot.q20.logkmsg=')],
+                             ['androidboot.q20.logkmsg=0'], name)
+
     def test_standard_command_line_rules(self):
-        self.refused('androidboot.q20.logkmsg=1', 'standard',
-                     boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'default.json'))
-        for word, why in (('q20_touch=on,debug', 'touch and trackpad'), ('q20_wdt_max=0', 'watchdog deadline'),
+        for word, why in (('q20_touch=on,debug', 'touch and trackpad'),
                           ('androidboot.q20.logkmsg=1', 'kernel log'), ('androidboot.q20.usb=acm', 'USB port')):
             boot = standard_boot_config(os.path.join(W['in'], 'boot', word.replace('=', '-') + '.json'), [word])
             self.refused(why, 'standard', boot=boot)
+
+    def test_standard_watchdog_words(self):
+        """Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. Each of the four
+        words is there exactly once; q20_wdt_max is a maximum uptime, so no word (240 s) and a finite value are
+        refused as much as a switched-off watchdog."""
+        def without(name):
+            return lambda words: [word for word in words if not word.startswith(name + '=')]
+
+        def instead(name, value):
+            return lambda words: [name + '=' + value if word.startswith(name + '=') else word for word in words]
+        cases = [
+            ('no-max', without('q20_wdt_max'), 'has no q20_wdt_max= word where it must have q20_wdt_max=0, once'),
+            ('max-finite', instead('q20_wdt_max', '7200'), 'has q20_wdt_max=7200 where it must have q20_wdt_max=0, once'),
+            ('max-other-zero', instead('q20_wdt_max', '00'), 'has q20_wdt_max=00 where it must have q20_wdt_max=0, once'),
+            ('max-twice', lambda words: words + ['q20_wdt_max=0'], 'has q20_wdt_max=0 q20_wdt_max=0 where it must have'),
+            ('max-then-finite', lambda words: words + ['q20_wdt_max=600'], 'has q20_wdt_max=0 q20_wdt_max=600 where'),
+            ('deadman', instead('q20_wdt', 'deadman'), 'has q20_wdt=deadman where it must have q20_wdt=takeover, once'),
+            ('no-wdt', without('q20_wdt'), 'has no q20_wdt= word where it must have q20_wdt=takeover, once'),
+            ('tz-off', instead('q20_tz', 'off'), 'has q20_tz=off where it must have q20_tz=pet, once'),
+            ('no-tz', without('q20_tz'), 'has no q20_tz= word'),
+            ('tft-leave', instead('q20_tft', 'leave'), 'has q20_tft=leave where it must have q20_tft=pet, once'),
+            ('tft-off', instead('q20_tft', 'off'), 'has q20_tft=off where it must have q20_tft=pet, once'),
+            ('no-tft', without('q20_tft'), 'has no q20_tft= word'),
+        ]
+        for name, change, why in cases:
+            boot = standard_boot_config(os.path.join(W['in'], 'boot', 'watchdog-%s.json' % name), change=change)
+            self.refused(why, 'standard', boot=boot)
+        # The eMMC bundle's command line is held to the same words.
+        self.refused('standard-emmc-finite.json has q20_wdt_max=7200 where it must have q20_wdt_max=0, once',
+                     'standard', emmc=True, emmc_boot=standard_boot_config(
+                         os.path.join(W['in'], 'boot', 'standard-emmc-finite.json'), source_name='default-emmc.json',
+                         change=instead('q20_wdt_max', '7200')))
+        # dev has no such rule.
+        status, output, _ = run('dev', boot=dev_boot_config(os.path.join(W['in'], 'boot', 'dev-finite.json'),
+                                                           instead('q20_wdt_max', '7200')))
+        self.assertEqual(status, 0, output)
 
     def test_standard_debug_ramdisk(self):
         self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
@@ -811,6 +965,39 @@ class Refused(unittest.TestCase):
             'app-on-test-key', change=lambda r: r['apk_certificates'].update(
                 {'Shell.apk': 'build/make/target/product/security/testkey.x509.pem'})))
 
+    def test_standard_carries_no_gpu_driver_file(self):
+        """Fork: a standard image of the Android 11 tree has links where the Adreno driver's files go; the build
+        record's SHA-256 values of the vendor image's files show a file that is one of them."""
+        value, path = sorted(GPU_DRIVER.items())[0]
+
+        def carried(record):
+            record['images']['vendor.img']['file_sha256']['/vendor/' + path] = value
+
+        def renamed(record):
+            record['images']['vendor.img']['file_sha256']['/vendor/lib/some-other-name.so'] = value
+
+        def no_hashes(record):
+            del record['images']['vendor.img']['file_sha256']
+        card = dict(system='system-std-mib.img', ramdisk_name='ramdisk-11.img', tree=TREE_11)
+        for name, change in (('carried', carried), ('renamed', renamed)):
+            self.refused('a file of the Adreno user-space driver', 'standard', emmc=True,
+                         record=self.record('gpu-' + name, change=change, **card))
+            self.refused('the vendor-emmc.img holds', 'standard', emmc=True, emmc_record=emmc_record(
+                os.path.join(W['in'], 'records', 'gpu-emmc-%s.json' % name), change=change))
+        self.refused('has no SHA-256 values of the files of vendor.img', 'standard', emmc=True,
+                     record=self.record('gpu-no-hashes', change=no_hashes, **card))
+        self.refused('the eMMC build record has no SHA-256 values of the files of vendor.img', 'standard', emmc=True,
+                     emmc_record=emmc_record(os.path.join(W['in'], 'records', 'gpu-emmc-no-hashes.json'), change=no_hashes))
+        self.refused('says Q20_GPU_DRIVER_IN_IMAGE=true', 'standard', emmc=True, record=self.record(
+            'gpu-switch', change=lambda r: r['switches'].update(Q20_GPU_DRIVER_IN_IMAGE='true'), **card))
+        # A dev release may carry the driver; release-info.txt then says it is not for publication.
+        dev = build_record(os.path.join(W['in'], 'records', 'gpu-dev.json'), flavour_name='dev', system='system-mib.img',
+                           vendor='vendor.img', ramdisk_name='ramdisk-11.img', change=carried, tree=TREE_11)
+        status, output, out = run('dev', record=dev, tree='android-11', replace={'system': 'system-mib.img'})
+        self.assertEqual(status, 0, output)
+        self.assertIn('not_for_publication=Adreno user-space driver files, fetched at build time, with no licence to '
+                      'pass them on (1)\n', folder_bytes(out)['release-info.txt'].decode())
+
     def test_build_record_with_another_certificate(self):
         self.refused('the build record says the platform certificate', 'standard', record=self.record(
             'cert', change=lambda r: r['signing'].update(platform_cert_sha256='0' * 64)))
@@ -845,7 +1032,8 @@ class Refused(unittest.TestCase):
     def test_standard_kernel_configuration_rules(self):
         for line, why in (('CONFIG_Q20_INPUT_LOG=y', 'CONFIG_Q20_INPUT_LOG=y'),
                           ('CONFIG_Q20_TMPFS_USER_XATTR=y', 'CONFIG_Q20_TMPFS_USER_XATTR=y'),
-                          ('CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PROBE=y'),
+                          # CONFIG_Q20_AUDIO_PROBE is no test aid since kernel patch 0148: the release kernel has the
+                          # sound card, and the kernel of every accepted standard case above carries it
                           ('# CONFIG_SECURITY_DMESG_RESTRICT is not set', 'CONFIG_SECURITY_DMESG_RESTRICT=off')):
             folder = kernel(os.path.join(W['in'], 'kernel-rule-%d' % len(why)), devmem=False,
                             defconfig='q20_android_defconfig')
@@ -870,12 +1058,66 @@ class Refused(unittest.TestCase):
     def test_standard_public_test_certificate(self):
         # The public certificate itself is not in this repository: the rule is tried with a definition
         # that lists the fixture's certificate as an AOSP test certificate.
-        definition = flavour.load()
-        definition['signing']['aosp_test_certificates']['platform'] = OWN_CERT_SHA256
-        path = write(os.path.join(W['in'], 'definition-own-cert-public.json'), json.dumps(definition).encode())
-        code = ('import sys; sys.argv[0] = "assemble.py"; sys.path.insert(0, %r); import assemble; '
-                'assemble.DEFINITION_PATH = %r; sys.exit(assemble.main())' % (RELEASE, path))
-        self.refused('public AOSP test certificate', 'standard', program=['-c', code])
+        self.refused('public AOSP test certificate', 'standard', program=public_certificate_program())
+
+    # ---- --test-keys: only what the flag names changes
+    def refused_with_test_keys(self, why, name, **arguments):
+        status, output, out = run_with_test_keys(name, **arguments)
+        self.assertEqual(status, 3, output)
+        self.assertIn(why, output)
+        self.assertFalse(os.path.lexists(out), 'a refused release left a folder')
+        self.assertFalse(os.path.lexists(out + '.part'), 'a refused release left a partial folder')
+
+    def test_test_keys_stay_refused_without_the_flag(self):
+        """The inputs of an accepted --test-keys release, without the flag: the refusal of every release so far."""
+        record = build_record(os.path.join(W['in'], 'records', 'test-keys-no-flag.json'), system='system-test-keys.img',
+                              change=as_test_keys_record)
+        self.refused('public AOSP test certificate; a release meant to be signed with it is assembled with --test-keys',
+                     'standard', program=public_certificate_program(), record=record,
+                     replace={'system': 'system-test-keys.img'})
+        # ...and each sign of the test keys alone is enough.
+        self.refused('says the images were signed with the AOSP test keys (build-default)', 'standard', record=build_record(
+            os.path.join(W['in'], 'records', 'test-keys-record-only.json'), change=as_test_keys_record))
+
+    def test_test_keys_flag_is_for_standard(self):
+        self.refused('--test-keys is for a flavour signed with own keys', 'dev', more=['--test-keys'])
+
+    def test_test_keys_release_says_so_in_its_names(self):
+        for version in ('0.1.0', '0.1.0-rc1', '0.1.0-testkey'):
+            self.refused_with_test_keys('the version must end in a -testkeys suffix', 'version', version=version,
+                                   folder='bb2droid-test-keys')
+        for folder in ('bb2droid-classic-0.1.0-standard', 'testkeys', 'release'):
+            self.refused_with_test_keys('the name of the folder must contain test-keys', 'folder', folder=folder)
+
+    def test_test_keys_release_is_signed_with_them(self):
+        # other keys, whatever the build record says
+        self.refused_with_test_keys('is not the public AOSP test one', 'own-cert', program=None)
+        # the public certificate, but images that call their keys dev-keys (a key folder, or the folder of links)
+        self.refused_with_test_keys('the images say ro.build.tags=dev-keys, not test-keys', 'dev-keys-tag', system='system-std.img')
+        # a build record of a key folder
+        self.refused_with_test_keys("not with the build's default keys", 'record-folder',
+                               change=lambda r: r['signing'].update(kind='folder', folder='vendor/bb2droid-keys', aosp_test=False))
+        self.refused_with_test_keys("not with the build's default keys", 'record-links',
+                               change=lambda r: r['signing'].update(kind='aosp-test', folder='vendor/bb2droid-aosp-test-keys'))
+
+    def test_test_keys_release_keeps_the_other_rules(self):
+        inputs = W['in']
+        self.refused_with_test_keys('androidboot.q20.usb=acm', 'usb-shell',
+                                    boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'))
+        self.refused_with_test_keys('a debug file', 'debug-ramdisk', replace={'system': 'system-test-keys.img',
+                                                                        'ramdisk': 'ramdisk-debug.img'},
+                               record=build_record(os.path.join(inputs, 'records', 'test-keys-debug-ramdisk.json'),
+                                                   system='system-test-keys.img', ramdisk_name='ramdisk-debug.img',
+                                                   change=as_test_keys_record))
+        self.refused_with_test_keys('/dev/mem', 'test-kernel', replace={'system': 'system-test-keys.img',
+                                                                        'kernel': 'kernel-test'})
+        self.refused_with_test_keys('give the build record', 'no-record', record=None)
+        self.refused_with_test_keys('Q20_FIRMWARE_IN_IMAGE=true', 'firmware-switch',
+                               change=lambda r: r['switches'].update(Q20_FIRMWARE_IN_IMAGE='true'))
+        self.refused_with_test_keys('the image holds /vendor/firmware/a225p5_pm4.fw', 'forbidden-file',
+                               change=lambda r: r['images']['vendor.img']['files'].append('/vendor/firmware/a225p5_pm4.fw'))
+        self.refused_with_test_keys('built from another device tree', 'other-tree',
+                               change=lambda r: r.update(device_tree_sha256='0' * 64))
 
     # ---- rules of both flavours
     def test_missing_input(self):
@@ -938,6 +1180,40 @@ class Refused(unittest.TestCase):
         self.assertEqual(status, 3, output)
         self.assertIn('exists already', output)
         self.assertEqual(os.listdir(out), [])
+
+    def test_emmc_fence_entries(self):
+        """Fork: a release for the internal storage says how many entries the write fence of its kernel takes,
+        read from the series the kernel was built from; a release for the card alone does not."""
+        # the series of this repository, read here on its own: the last value a patch gives the constant
+        values = []
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        for name in sorted(os.listdir(patches)):
+            with open(os.path.join(patches, name), encoding='utf-8', errors='replace') as patch:
+                values += [int(found.group(1)) for found in re.finditer(
+                    r'(?m)^\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]+)[ \t]*$', patch.read())]
+        self.assertTrue(values and values[0] == 64, values)
+        self.assertEqual(assemble.fence_entries(ROOT), values[-1])
+        for flavour_name in ('dev', 'standard'):
+            status, output, out = run(flavour_name, emmc=True)
+            self.assertEqual(status, 0, output)
+            files = folder_bytes(out)
+            self.assertEqual(json.loads(files['release.json'])['emmc_fence_entries'], values[-1], flavour_name)
+            self.assertEqual(releaselib.Release(out, flavour_name).emmc_fence_entries, values[-1])
+            self.assertIn('\nemmc_fence_entries=%d\n' % values[-1], files['release-info.txt'].decode())
+        status, output, out = run('dev')
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('emmc_fence_entries', json.loads(folder_bytes(out)['release.json']))
+        self.assertIsNone(releaselib.Release(out, 'dev').emmc_fence_entries)
+        self.assertNotIn('emmc_fence_entries', folder_bytes(out)['release-info.txt'].decode())
+        # a made-up series: the last definition counts, context and removed lines do not, none gives nothing
+        root = os.path.join(W['work'], 'fence-series')
+        for name, text in (('0001-a.patch', '+#define Q20_EMMC_MAX_EXTENTS\t64\n'),
+                           ('0002-b.patch', '-#define Q20_EMMC_MAX_EXTENTS\t64\n+#define Q20_EMMC_MAX_EXTENTS\t256\n'),
+                           ('0003-c.patch', ' #define Q20_EMMC_MAX_EXTENTS\t512\n-#define Q20_EMMC_MAX_EXTENTS 1024\n'
+                                            '+#define Q20_EMMC_MAX_EXTENTS_OTHER 9\n')):
+            write(os.path.join(root, 'kernel', 'msm8960', 'patches', name), text.encode())
+        self.assertEqual(assemble.fence_entries(root), 256)
+        self.assertIsNone(assemble.fence_entries(os.path.join(W['work'], 'no-series')))
 
     def test_release_json_form(self):
         status, output, out = run('dev')

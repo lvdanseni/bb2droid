@@ -23,6 +23,8 @@
 #               not run with androidboot.q20.mkfs=fsmgr).
 #   data-check  after the mount_all of data=sd, verify /data and fall back to tmpfs when the card
 #               did not mount.
+#   data-grow   (fork, internal storage) before that mount_all: when the installer has made
+#               userdata.img bigger, check the ext4 file system and grow it to the device.
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
 #   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
@@ -31,6 +33,9 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   marker check|ok-later|ok|next-bbos  (fork, internal storage) the boot chooser's markers: tell
+#               BB10's boot chooser that this start went fine, or that the next start of BB10 stays on
+#               BB10 ("Restart to BB10" in the power menu). See the action below.
 
 case "$1" in
 stayon)
@@ -115,6 +120,67 @@ data-prep)
 	}
 	/system/bin/e2fsdroid -e -a /data "$dev"
 	echo "q20-data-prep: done rc=$?" > /dev/kmsg
+	;;
+data-grow)
+	# Fork, installation on the internal storage. The installer can make BB10's userdata.img bigger in place
+	# (installer/README.md, "Growing the user data"); the device-mapper device of /data (dm-2) is then longer than the
+	# ext4 file system on it. Before /data is mounted (init.classic.rc runs this right before the mount_all of data=sd),
+	# the file system is checked (e2fsck -f -p) and grown to the end of the device (resize2fs), once: afterwards the
+	# sizes match and nothing is done. Only a dm device is looked at (the card's p4 never changes size), and only an
+	# ext4 file system (a blank device is left to data-prep and mount_all). When the check finds more than it may repair
+	# on its own, nothing is grown. When resize2fs fails, the file system is checked again and mounted as it is: until
+	# then resize2fs has written nothing that the old size needs. One kernel log line says what was done.
+	# Sizes are counted in sectors and blocks: the shell's arithmetic is 32 bits wide.
+	dev=$(awk '$2 == "/data" { print $1; exit }' /vendor/etc/fstab.classic)
+	say() { echo "q20-data-grow: $*" > /dev/kmsg; }
+	case "$dev" in /dev/block/dm-[0-9]*) ;; *) exit 0 ;; esac
+	[ -e "$dev" ] || { say "no $dev"; exit 0; }
+	# the ext4 superblock, at byte 1024: block count (low and high 32 bits) at 1028 and 1360, the block size as
+	# 1024 << n at 1048, the magic 0xef53 at 1080
+	rd32() { od -An -v -t u4 -j "$1" -N 4 "$dev" 2>/dev/null | tr -d ' \n'; }
+	if [ "$(od -An -v -t x2 -j 1080 -N 2 "$dev" 2>/dev/null | tr -d ' \n')" != ef53 ]; then
+		say "$dev holds no ext4 file system: nothing to grow"
+		exit 0
+	fi
+	blocks=$(rd32 1028)
+	hi=$(rd32 1360)
+	lbs=$(rd32 1048)
+	case "$blocks:$hi:$lbs" in
+	[1-9]*:0:[012]) ;;
+	*) say "$dev: superblock values not understood (blocks=$blocks hi=$hi log_block_size=$lbs): nothing done"; exit 0 ;;
+	esac
+	# sectors per block: (1024 << n) / 512
+	spb=$((2 << lbs))
+	sectors=$(cat "/sys/block/${dev##*/}/size" 2>/dev/null)
+	case "$sectors" in "" | *[!0-9]*) say "no size for $dev: nothing done"; exit 0 ;; esac
+	want=$((sectors / spb))
+	if [ "$want" -le "$blocks" ]; then
+		say "$dev: the file system fills the device ($blocks blocks of $((spb * 512)) bytes): nothing to do"
+		exit 0
+	fi
+	say "$dev: $want blocks on the device, $blocks in the file system: e2fsck -f -p, then resize2fs"
+	/system/bin/e2fsck -f -p "$dev" > /dev/kmsg 2>&1
+	rc=$?
+	# 0: clean, 1: repaired on its own; anything else wants a person
+	if [ "$rc" -gt 1 ]; then
+		say "e2fsck -f -p ended with $rc: not grown, the file system is left as it is"
+		exit 1
+	fi
+	# -f: resize2fs refuses a file system whose last check is older than its last mount ("Please run 'e2fsck -f'
+	# first"), and here that is always so. The phone has no clock before the mount: at every boot the time starts
+	# at zero, and e2fsck does not record a check made at a time before 2010 (E2F_FLAG_TIME_INSANE). So "Last
+	# checked" stays at the moment the file system was made, 13 s into its first boot, while every boot leaves a
+	# "Last mount time" of about 23 s (a phone on 2026-12-11: resize2fs ended with 1 right after the check, and
+	# userdata stayed at its old size). The check above has just passed, which is all that refusal asks for.
+	/system/bin/resize2fs -f "$dev" > /dev/kmsg 2>&1
+	rc=$?
+	if [ "$rc" != 0 ]; then
+		say "resize2fs ended with $rc: checking the file system again, it stays at $blocks blocks"
+		/system/bin/e2fsck -f -p "$dev" > /dev/kmsg 2>&1
+		say "e2fsck -f -p after the failed resize ended with $?"
+		exit 1
+	fi
+	say "$dev: grown from $blocks to $(rd32 1028) blocks"
 	;;
 data-check)
 	# Runs right after mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc.
@@ -307,6 +373,22 @@ firmware-import)
 	# nvram_path at its per-phone copy of the checked file.
 	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
 	# and one kernel log line.
+	#
+	# The Adreno user-space driver (fork). An image built with Q20_GPU_DRIVER_IN_IMAGE=false (every standard image)
+	# carries none of its files: their source states no licence that allows passing them on. The installer fetches
+	# them, compresses each with gzip and has BB10 put them into further slots of the same area (adreno-*, after
+	# the four above). Here each is unpacked into $gdst, an exec tmpfs that init.classic.rc makes read-only after
+	# this step, and the driver is kept only when every file of $gpins is there with its sha256 and size;
+	# otherwise $gdst is left empty. The vendor image has a link per file into $gdst (gpu-driver/Android.mk).
+	# vendor.q20.gpu.driver says what was found:
+	#   image       the image carries the files itself (a development build); nothing is unpacked
+	#   ok          all files came from the area and match
+	#   absent      the area has none of them (installed with --without-gpu-driver, or no installer ran)
+	#   incomplete  some are missing or differ; none is kept
+	# The graphics path: androidboot.q20.gfx=adreno needs the driver. Without it (absent or incomplete) the copy
+	# of the switch that init acts on, vendor.q20.gfx, is set to sw here, vendor.q20.gfx.fallback to 1, and the
+	# kernel log says so: the phone then renders with SwiftShader, as an image without the driver always did.
+	# init.classic.rc takes its graphics actions from vendor.q20.gfx after this step (late-fs and later).
 	disk=/dev/block/mmcblk0
 	skip=1
 	where="on the card"
@@ -383,14 +465,158 @@ firmware-import)
 		setprop "vendor.q20.firmware.${slot%-*}_${slot#*-}" "$state"
 		say "$slot $state"
 	done
+	gpins=/vendor/etc/q20-gpu-driver.txt
+	gdst=/mnt/vendor/q20-gpu
+	gpu=absent
+	if [ -f /vendor/lib/egl/libEGL_adreno.so ] && [ ! -L /vendor/lib/egl/libEGL_adreno.so ]; then
+		gpu=image
+	elif [ -d "$gdst" ] && [ -f "$gpins" ]; then
+		got=0
+		bad=0
+		while read -r slot sum size path; do
+			case $slot in adreno-*) ;; *) continue ;; esac
+			name=${path##*/}
+			state=absent
+			line=
+			[ -f "$area" ] &&
+				line=$(head -c 4096 "$area" 2>/dev/null | grep -a -E "^$slot [1-9][0-9]{3,6} [1-9][0-9]{0,6} [0-9a-f]{64}\$" | head -n 1)
+			if [ -n "$line" ]; then
+				set -- $line
+				state=differs
+				if [ $(($2 % 4096)) = 0 ] && [ $(($2 + $3)) -le 3145728 ]; then
+					tail -c +$(($2 + 1)) "$area" 2>/dev/null | head -c "$3" | gzip -d -c > "$gdst/.part" 2>/dev/null
+					if [ "$(wc -c < "$gdst/.part")" = "$size" ] &&
+					   [ "$(sha256sum "$gdst/.part" | cut -d' ' -f1)" = "$sum" ] &&
+					   mv "$gdst/.part" "$gdst/$name"; then
+						state=ok
+					fi
+				fi
+			fi
+			rm -f "$gdst/.part"
+			if [ "$state" = ok ]; then got=$((got + 1)); else bad=$((bad + 1)); say "gpu driver $slot $state"; fi
+		done < "$gpins"
+		if [ $got -gt 0 ] && [ $bad = 0 ]; then
+			gpu=ok
+			for f in "$gdst"/*; do [ -f "$f" ] && chmod 0644 "$f"; done
+		else
+			[ $got -gt 0 ] && gpu=incomplete
+			for f in "$gdst"/*; do [ -f "$f" ] && rm -f "$f"; done
+		fi
+	fi
+	setprop vendor.q20.gpu.driver "$gpu"
+	say "gpu driver $gpu"
+	if [ "$(getprop vendor.q20.gfx)" = adreno ] && [ "$gpu" != ok ] && [ "$gpu" != image ]; then
+		setprop vendor.q20.gfx sw
+		setprop vendor.q20.gfx.fallback 1
+		say "androidboot.q20.gfx=adreno asked, GPU driver $gpu: graphics fall back to sw (SwiftShader)"
+	fi
 	rm -f "$area"
 	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done
 	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+marker)
+	# Fork, installation on the internal storage (bb10/boot-chooser/README.md, "Markers on the internal storage").
+	# BB10's file /var/bb2droid/emmc/marker.img (1 MiB) is mapped by q20-emmc-init as the device-mapper device named
+	# marker, writable: the kernel's write fence lets its sectors through, as it does userdata's. Sector 0 holds the
+	# installer's header, the line "bb2droid-marker 1" and the line "key <K>", K being the boot chooser's secret marker
+	# key (state/marker.key on BB10). A marker is one line at the start of its own sector, zero bytes after it, with a
+	# new nonce each time and the token sha256("<K>:<purpose>:<nonce>"):
+	#   sector 1  b2dok v1 n=<nonce> t=<token of ok>              this start of Android went fine: the chooser sets
+	#             its failure count to 0, so that its automatic start (auto=1) keeps going
+	#   sector 2  b2dnext v1 bbos n=<nonce> t=<token of next-bbos>  the next start of BB10 stays on BB10
+	# The chooser reads them at the next start of BB10 and uses each once (it records the nonce; it never writes the file).
+	#   check      at boot: vendor.q20.marker = ready (the device and a header with a key), none (no such device: the
+	#              card, or an installation from before the marker file) or bad (a header without a key)
+	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok
+	#   ok         write the ok marker; vendor.q20.marker.ok = written or failed
+	#   next-bbos  "Restart to BB10" of the power menu: SystemUI sets sys.q20.bb10next to a request number and restarts
+	#              only after sys.q20.bb10next.result says "<number> ok". Writes the ok marker first when this start has
+	#              none yet and sys.boot_completed=1 (Android is up, so it started fine), then the next-boot marker
+	# Each write is read back (fsync first). The key stays inside this shell: echo is a builtin, so it is in no
+	# process's arguments, and it is never logged.
+	say() { echo "q20-marker: $*" > /dev/kmsg; }
+	dev=
+	for d in /sys/block/dm-*; do
+		[ "$(cat "$d/dm/name" 2>/dev/null)" = marker ] && dev=/dev/block/${d##*/}
+	done
+	# the header: K, or nothing
+	key() {
+		K=
+		[ -n "$dev" ] || return 1
+		[ "$(dd if="$dev" bs=512 count=1 2>/dev/null | tr -d '\000' | sed -n 1p)" = "bb2droid-marker 1" ] || return 1
+		K=$(dd if="$dev" bs=512 count=1 2>/dev/null | tr -d '\000' | sed -n 's/^key \([0-9a-f]*\)$/\1/p' | head -n 1)
+		[ ${#K} = 64 ] || { K=; return 1; }
+	}
+	# one marker: <sector> <purpose> <line prefix>. The sector is made in a file of /dev (tmpfs, root) and written at once.
+	put() {
+		n=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
+		case $n in *[!0-9a-f]*) n= ;; esac
+		[ ${#n} = 64 ] || { say "no nonce"; return 1; }
+		t=$(echo -n "$K:$2:$n" | sha256sum | cut -d' ' -f1)
+		[ ${#t} = 64 ] || { say "no token"; return 1; }
+		line="$3 n=$n t=$t"
+		tmp=/dev/.q20-marker.$$
+		rm -f "$tmp"
+		echo "$line" > "$tmp" || return 1
+		dd if="$tmp" of="$dev" bs=512 seek="$1" count=1 conv=sync,notrunc,fsync 2>/dev/null
+		rm -f "$tmp"
+		[ "$(dd if="$dev" bs=512 skip="$1" count=1 2>/dev/null | tr -d '\000' | sed -n 1p)" = "$line" ] || {
+			say "sector $1 does not read back"; return 1; }
+		say "$2 written"
+	}
+	write_ok() {
+		if key && put 1 ok "b2dok v1"; then setprop vendor.q20.marker.ok written; return 0; fi
+		setprop vendor.q20.marker.ok failed
+		say "started fine: not written"
+		return 1
+	}
+	case "$2" in
+	check)
+		if [ -z "$dev" ]; then state=none; elif key; then state=ready; else state=bad; fi
+		setprop vendor.q20.marker $state
+		say "${dev:-no marker device}: $state"
+		;;
+	ok-later)
+		c0=$(getprop sys.system_server.start_count)
+		sleep 60
+		if [ "$(getprop sys.boot_completed)" != 1 ] || [ "$(getprop sys.system_server.start_count)" != "$c0" ]; then
+			say "started fine: not written (the boot did not hold for 60 s)"
+			exit 0
+		fi
+		write_ok || exit 1
+		;;
+	ok)
+		write_ok || exit 1
+		;;
+	next-bbos)
+		id=$(getprop sys.q20.bb10next)
+		case $id in "" | *[!0-9]*) id=0 ;; esac
+		if ! key; then
+			setprop sys.q20.bb10next.result "$id failed"
+			say "next boot BB10: no marker device or header"
+			exit 1
+		fi
+		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
+			write_ok
+		fi
+		if put 2 next-bbos "b2dnext v1 bbos"; then
+			setprop sys.q20.bb10next.result "$id ok"
+		else
+			setprop sys.q20.bb10next.result "$id failed"
+			exit 1
+		fi
+		;;
+	*)
+		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos" >&2
+		exit 64
+		;;
+	esac
+	exit 0
+	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-grow|data-check|acm-guard|wifi-mac|firmware-import|marker|gsf-id" >&2
 	exit 64
 	;;
 esac

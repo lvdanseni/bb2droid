@@ -267,12 +267,14 @@ def check_prop_and_bp(prop, bp):
 
 # ---------------------------------------------------------------- build switches and boot configurations
 
-CAMERA_DEFAULT = 'ifeq ($(BB2DROID_FLAVOUR),dev)\nQ20_CAMERA_HAL ?= torch\nelse\nQ20_CAMERA_HAL ?= none\nendif\n'
+# The torch HAL for both flavours since the release kernel has the torch (kernel patch 0150); before, dev: torch, else none.
+CAMERA_DEFAULT = '\nQ20_CAMERA_HAL ?= torch\n'
 
 
 def check_build(device_mk, board, flavours):
-    if CAMERA_DEFAULT not in device_mk or CAMERA_DEFAULT not in board:
-        raise Refused('device.mk and BoardConfig.mk must compute the same default (dev: torch, else none)')
+    for name, makefile in (('device.mk', device_mk), ('BoardConfig.mk', board)):
+        if CAMERA_DEFAULT not in makefile or len(re.findall(r'(?m)^Q20_CAMERA_HAL \?=', makefile)) != 1:
+            raise Refused('%s must set the default once, torch for both flavours (the same in device.mk and BoardConfig.mk)' % name)
     start = device_mk.index('ifeq ($(Q20_CAMERA_HAL),torch)\n')
     block = device_mk[start:device_mk.index('\nendif\n', start)]
     for needed in ('android.hardware.camera.provider@2.4-impl', 'android.hardware.camera.provider@2.4-service',
@@ -281,7 +283,13 @@ def check_build(device_mk, board, flavours):
         if needed not in block:
             raise Refused('the torch block of device.mk lacks %s' % needed)
     code = '\n'.join(line for line in device_mk.splitlines() if not line.lstrip().startswith('#'))
-    if re.search(r'camera\.provider|camera\.q20|android\.hardware\.camera[\w.-]*\.xml', code.replace(block, '')):
+    # The block of upstream's camera HAL3 (Q20_CAMERA_HAL=camera, camera/v4l2/, checked by its own host test) has
+    # the provider too: it ends where the donor's block starts.
+    hal3 = device_mk.index('ifeq ($(Q20_CAMERA_HAL),camera)\n')
+    hal3_block = device_mk[hal3:device_mk.index('\nendif\nifeq ($(Q20_CAMERA_HAL),donor)\n', hal3)]
+    hal3_code = '\n'.join(line for line in hal3_block.splitlines() if not line.lstrip().startswith('#'))
+    if re.search(r'camera\.provider|camera\.q20|android\.hardware\.camera[\w.-]*\.xml',
+                 code.replace(block, '').replace(hal3_code, '')):
         raise Refused('device.mk adds camera pieces outside the torch block')
     for needed in ('DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml',
                    'TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop',
@@ -291,8 +299,8 @@ def check_build(device_mk, board, flavours):
                 board.rfind('endif', board.rfind('ifeq ($(Q20_CAMERA_HAL),torch)\n', 0, found), found) >= 0:
             raise Refused('BoardConfig.mk must add %s under Q20_CAMERA_HAL=torch only' % needed)
     data = json.loads(flavours)
-    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'none':
-        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=none (the release kernel has no torch)')
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'torch':
+        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=torch (the release kernel has the torch; never the donor HAL)')
     if 'Q20_CAMERA_HAL' in data['flavours']['dev']['fixed_switches']:
         raise Refused('the dev flavour must not fix Q20_CAMERA_HAL')
 
@@ -300,14 +308,14 @@ def check_build(device_mk, board, flavours):
 def check_boot(development, default):
     dev = json.loads(development)['cmdline'].split()
     std = json.loads(default)['cmdline'].split()
-    if [w for w in dev if w.startswith('q20_torch=')] != ['q20_torch=on']:
-        raise Refused('development.json must switch the torch on once (q20_torch=on)')
-    if any(w.startswith('q20_torch=') for w in std):
-        raise Refused('default.json must not name the torch (release kernels have none)')
-    # The kernel refuses every switch-on without these readings.
-    for prefix in ('q20_batt=on', 'q20_thermal=on', 'q20_tft=pet'):
-        if not any(w == prefix or w.startswith(prefix + ',') for w in dev):
-            raise Refused('development.json lacks %s, without which the kernel refuses the torch' % prefix)
+    # Both: the release kernel has the torch since kernel patch 0150, and the standard flavour carries the HAL.
+    for name, words in (('development.json', dev), ('default.json', std)):
+        if [w for w in words if w.startswith('q20_torch=')] != ['q20_torch=on']:
+            raise Refused('%s must switch the torch on once (q20_torch=on)' % name)
+        # The kernel refuses every switch-on without these readings.
+        for prefix in ('q20_batt=on', 'q20_thermal=on', 'q20_tft=pet'):
+            if not any(w == prefix or w.startswith(prefix + ',') for w in words):
+                raise Refused('%s lacks %s, without which the kernel refuses the torch' % (name, prefix))
 
 
 # ---------------------------------------------------------------- Q20_CAMERA_HAL=donor
@@ -571,12 +579,12 @@ def check_flavours_donor(flavours, mk):
     for path in forbidden + unpublishable:
         if re.search(r'camera\.msm8960\.so|libqc-opt|libshim_q20_', path):
             raise Refused('%s is ours (open source) and may be published' % path)
-    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'none':
-        raise Refused('the standard flavour fixes Q20_CAMERA_HAL=none')
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'torch':
+        raise Refused('the standard flavour fixes Q20_CAMERA_HAL=torch, so never the donor HAL')
 
 
 def check_device_hooks(device_mk, board):
-    for needed, where in (('ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)\n', 'device.mk'),
+    for needed, where in (('ifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)\n', 'device.mk'),
                           ('ifeq ($(Q20_CAMERA_HAL),donor)\ninclude $(LOCAL_PATH)/camera/donor/donor.mk\nendif\n', 'device.mk')):
         if needed not in device_mk:
             raise Refused('%s lacks %r' % (where, needed))
@@ -605,7 +613,8 @@ def check_gralloc(ion_h, priv_h, gralloc):
         if bit in usage:
             raise Refused('the camera heap must not be chosen by %s alone' % bit)
     alloc = function(code, 'gralloc_alloc')
-    if not re.search(r'if \(!scanout && q20_camera_usage\(usage\)\) \{\s*err = ion_alloc_mapped\(size, cached, &fd, &base, '
+    # An image with upstream's camera HAL3 (hal3) keeps its camera buffers on the system heap.
+    if not re.search(r'if \(!scanout && !hal3 && q20_camera_usage\(usage\)\) \{\s*err = ion_alloc_mapped\(size, cached, &fd, &base, '
                      r'Q20_ION_HEAP\(Q20_ION_CAMERA_HEAP_ID\), true\);\s*contiguous = err == 0;', alloc):
         raise Refused('camera buffers must be allocated from Q20_ION_CAMERA_HEAP_ID')
     if 'if (!scanout && !contiguous) flags |= private_handle_t::PRIV_FLAGS_NONCONTIGUOUS_MEM;' not in alloc:
@@ -793,10 +802,13 @@ class Configuration(Base):
     def test_build_switches(self):
         args = [text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk'), text(ROOT, 'devices', 'classic', 'android', 'flavours.json')]
         check_build(*args)
-        self.refused(check_build, args, 0, 'Q20_CAMERA_HAL ?= none\nendif', 'Q20_CAMERA_HAL ?= torch\nendif')
-        self.refused(check_build, args, 1, 'Q20_CAMERA_HAL ?= none\nendif', 'Q20_CAMERA_HAL ?= torch\nendif')
+        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= torch\n', '\nQ20_CAMERA_HAL ?= none\n')
+        self.refused(check_build, args, 1, '\nQ20_CAMERA_HAL ?= torch\n', '\nQ20_CAMERA_HAL ?= none\n')
+        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= torch\n',
+                     '\nifeq ($(BB2DROID_FLAVOUR),dev)\nQ20_CAMERA_HAL ?= torch\nelse\nQ20_CAMERA_HAL ?= none\nendif\n')
         self.refused(check_build, args, 0, '    camera.q20\n', '    camera.default\n')
-        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "none",', '"Q20_CAMERA_HAL": "torch",')
+        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "none",')
+        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "donor",')
         self.refused(check_build, args, 1, 'ifeq ($(Q20_CAMERA_HAL),torch)\nBOARD_VENDOR_SEPOLICY_DIRS',
                      'ifeq ($(Q20_CAMERA_HAL),torch)\nendif\nBOARD_VENDOR_SEPOLICY_DIRS')
 
@@ -911,14 +923,14 @@ class Donor(Base):
     def test_hooks_and_flavours(self):
         device_mk, board = text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk')
         check_device_hooks(device_mk, board)
-        self.refused(check_device_hooks, [device_mk, board], 0, 'filter torch none donor,', 'filter torch none,')
+        self.refused(check_device_hooks, [device_mk, board], 0, 'filter torch camera none donor,', 'filter torch camera none,')
         self.refused(check_device_hooks, [device_mk, board], 1, 'ifeq ($(Q20_CAMERA_HAL),donor)\ninclude',
                      'ifeq ($(Q20_CAMERA_HAL),torch)\ninclude')
         flavours = text(ROOT, 'devices', 'classic', 'android', 'flavours.json')
         check_flavours_donor(flavours, self.mk)
         self.refused(check_flavours_donor, [flavours, self.mk], 0, '{"path": "/vendor/lib/libmmjpeg.so", ',
                      '{"path": "/vendor/lib/x", ', count=2)
-        self.refused(check_flavours_donor, [flavours, self.mk], 0, '"Q20_CAMERA_HAL": "none",', '"Q20_CAMERA_HAL": "donor",')
+        self.refused(check_flavours_donor, [flavours, self.mk], 0, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "donor",')
 
     def test_gralloc(self):
         args = [text(GRALLOC, 'q20_ion.h'), text(GRALLOC, 'gralloc_priv.h'), text(GRALLOC, 'gralloc.cpp')]

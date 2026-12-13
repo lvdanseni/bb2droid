@@ -18,10 +18,13 @@ images leaving the normal mode, the descriptor strings set once before the first
 the card or the eMMC, and no file that turns adb authorisation off.
 
 Checks the hardware test app as the build takes it (tools/hwtest-app): its module, its manifest, that device.mk
-adds it outside any condition, and that its source has no logging, file, process or network calls.
+adds it outside any condition, and that its source has no logging, file, process or network calls. The camera test
+app (tools/camera-test-app) goes into the device tree the same way (its own checks are in its hosttest/).
 
 Runs boot scripts of the device tree on the computer, under every POSIX shell found (sh, dash, ksh, mksh,
-bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, and
+bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, "q20-boot.sh
+data-prep", "data-fstab" and "data-check" against small userdata partition images made here (an ext4
+superblock or a crypto footer of a few made-up fields; nothing is formatted, mounted or encrypted), and
 q20-bt-addr.sh. A copy of each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
@@ -36,9 +39,11 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +54,7 @@ DEVICE = os.path.join(ROOT, 'devices', 'classic', 'android', 'device')
 DEVICE_11 = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device')
 DEVICE_TREES = (DEVICE, DEVICE_11)
 HWTEST_APP = os.path.join(ROOT, 'tools', 'hwtest-app')
+CAMTEST_APP = os.path.join(ROOT, 'tools', 'camera-test-app')
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(ANDROID, 'build'))
 import flavour  # noqa: E402
@@ -160,8 +166,15 @@ class Definition(unittest.TestCase):
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
-        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'none', 'Q20_FIRMWARE_IN_IMAGE': 'false'})
+        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false',
+                                                      'Q20_GPU_DRIVER_IN_IMAGE': 'false', 'Q20_WITH_TELEPHONY': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
+        # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
+        # required, not forbidden: the word is a maximum uptime.
+        self.assertEqual([rule['word'] for rule in standard['required_command_line']],
+                         ['q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet'])
+        self.assertEqual(dev['required_command_line'], [])
+        self.assertFalse([rule for rule in standard['forbidden_command_line'] if 'wdt' in rule['pattern']])
         for name in data['flavours']:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, data['flavours'][name]['boot_config'])), name)
         signing = data['signing']
@@ -177,6 +190,11 @@ class Definition(unittest.TestCase):
             lambda d: d['flavours']['standard'].update(release_kernel='yes'),
             lambda d: d['flavours']['standard'].pop('boot_config'),
             lambda d: d['flavours']['standard']['forbidden_command_line'].append({'pattern': '(', 'why': 'x'}),
+            lambda d: d['flavours']['standard'].pop('required_command_line'),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_wdt_max', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_tz=pet now', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_tz=off', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_new=1'}),
             lambda d: d['flavours']['standard']['forbidden_files'].append({'path': '/x'}),
             lambda d: d['flavours']['standard']['kernel_config'].append({'option': 'CONFIG_X', 'why': 'x'}),
             lambda d: d['flavours']['dev'].update(release_kernel='false'),
@@ -197,22 +215,36 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_CAMERA_HAL': 'none', 'Q20_FIRMWARE_IN_IMAGE': 'false'}
+        fixed = {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
+                 'Q20_WITH_TELEPHONY': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'true'})
-        # The standard flavour has no camera HAL: the torch HAL and the donor's are refused.
-        for hal in ('torch', 'donor'):
+        # Fork: a standard image carries no file of the Adreno user-space driver (the installer fetches them).
+        with self.assertRaises(flavour.Refused):
+            flavour.switches(data, 'standard', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'})
+        self.assertEqual(flavour.switches(data, 'dev', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'}), {})
+        # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL, the
+        # donor's and upstream's HAL3 (camera, which needs the test kernel's capture driver) are refused.
+        for hal in ('none', 'donor', 'camera'):
             with self.assertRaises(flavour.Refused, msg=hal):
                 flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
+        # Nor telephony (as upstream): the RIL needs the test kernel's QMUX devices, which the release kernel has not.
+        with self.assertRaises(flavour.Refused):
+            flavour.switches(data, 'standard', {'Q20_WITH_TELEPHONY': 'true'})
+        self.assertEqual(flavour.switches(data, 'dev', {'Q20_WITH_TELEPHONY': 'true'}), {})
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'beta', {})
 
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=none\nQ20_FIRMWARE_IN_IMAGE=false\n'))
+        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=torch\nQ20_FIRMWARE_IN_IMAGE=false\n'
+                                               'Q20_GPU_DRIVER_IN_IMAGE=false\nQ20_WITH_TELEPHONY=false\n'))
+        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_TELEPHONY': 'true'})
+        self.assertEqual(status, 3, output)
+        self.assertIn('Q20_WITH_TELEPHONY', output)
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'true'})
         self.assertEqual(status, 3, output)
         self.assertIn('Q20_FIRMWARE_IN_IMAGE', output)
@@ -295,6 +327,29 @@ class Keys(unittest.TestCase):
         found = flavour.check_keys(data, 'dev', 'aosp-test', self.root)
         self.assertEqual((found['kind'], found['folder']), ('aosp-test', data['signing']['aosp_test_link_folder']))
 
+    def test_standard_with_the_test_keys_on_request(self):
+        """BB2DROID_TEST_KEYS=1: the one way a flavour signed with own keys takes the public AOSP test keys."""
+        data, hashes = self.aosp_folder()
+        with self.assertRaisesRegex(flavour.Refused, 'your own keys.*BB2DROID_TEST_KEYS=1'):
+            flavour.check_keys(data, 'standard', '', self.root)
+        found = flavour.check_keys(data, 'standard', '', self.root, test_keys=True)
+        self.assertEqual((found['kind'], found['folder'], found['aosp_test'], found['platform_cert_sha256']),
+                         ('build-default', data['signing']['aosp_test_folder'], True, hashes['platform']))
+        # Only the build's default keys: a key folder or the folder of links would make ro.build.tags say dev-keys.
+        key_folder(os.path.join(self.root, 'keys'), self.names)
+        for keys in ('keys', 'aosp-test'):
+            with self.assertRaisesRegex(flavour.Refused, 'give no key folder'):
+                flavour.check_keys(data, 'standard', keys, self.root, test_keys=True)
+        with self.assertRaisesRegex(flavour.Refused, 'dev takes the AOSP test keys as it is'):
+            flavour.check_keys(data, 'dev', '', self.root, test_keys=True)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root, '--test-keys'])
+        self.assertEqual(status, 0, output)
+        self.assertIn('kind=build-default\n', output)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root])
+        self.assertEqual(status, 3, output)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root, '--other'])
+        self.assertEqual(status, 2, output)
+
     def test_links_to_the_aosp_test_keys(self):
         data, hashes = self.aosp_folder()
         folder = flavour.link_aosp_test_keys(data, self.root)
@@ -324,13 +379,14 @@ def installed_copy(target):
     for name in flavour.GRAPHICS_FILES:
         shutil.copyfile(os.path.join(ROOT, 'devices', 'classic', 'android', 'graphics', name),
                         os.path.join(target, 'graphics', name))
-    for name in flavour.HWTEST_APP_FILES:
-        source, copy = os.path.join(HWTEST_APP, name), os.path.join(target, flavour.HWTEST_APP_FOLDER, name)
-        if os.path.isdir(source):
-            shutil.copytree(source, copy)
-        else:
-            os.makedirs(os.path.dirname(copy), exist_ok=True)
-            shutil.copyfile(source, copy)
+    for app, folder in ((HWTEST_APP, flavour.HWTEST_APP_FOLDER), (CAMTEST_APP, flavour.CAMTEST_APP_FOLDER)):
+        for name in flavour.HWTEST_APP_FILES:
+            source, copy = os.path.join(app, name), os.path.join(target, folder, name)
+            if os.path.isdir(source):
+                shutil.copytree(source, copy)
+            else:
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                shutil.copyfile(source, copy)
 
 
 class Record(unittest.TestCase):
@@ -399,6 +455,23 @@ class Record(unittest.TestCase):
         out = self.product(root)
         with self.assertRaises(flavour.Refused):
             flavour.record(flavour.load(), 'standard', root, out, '', 'l', ['systemimage'], {})
+
+    def test_record_of_standard_with_the_test_keys_on_request(self):
+        root = scratch('record-test-keys-asked')
+        out = self.product(root, 'standard')
+        data = flavour.load()
+        stems = sorted(set('testkey' if name == data['signing']['default_key'] else name
+                           for name in data['signing']['key_names']))
+        hashes = key_folder(os.path.join(root, data['signing']['aosp_test_folder']), stems, 'aosp')
+        data = definition_with_test_certificates(hashes)
+        made = flavour.record(data, 'standard', root, out, '', 'l', ['systemimage'],
+                              {'BB2DROID_FLAVOUR': 'standard', 'BB2DROID_TEST_KEYS': '1', 'HOME': '/'})
+        self.assertEqual((made['signing']['kind'], made['signing']['aosp_test'], made['signing']['platform_cert_sha256']),
+                         ('build-default', True, hashes['platform']))
+        self.assertEqual(made['switches'], {'BB2DROID_FLAVOUR': 'standard', 'BB2DROID_TEST_KEYS': '1'})
+        # Only the value 1 is the request.
+        with self.assertRaises(flavour.Refused):
+            flavour.record(data, 'standard', root, out, '', 'l', ['systemimage'], {'BB2DROID_TEST_KEYS': 'yes'})
 
     def test_malformed_records(self):
         folder = scratch('records')
@@ -493,6 +566,20 @@ class Implementation(unittest.TestCase):
         unconditional = blocks['on early-init']
         self.assertFalse([line for line in unconditional if 'debugfs' in line or 'stayon' in line or 'suw' in line])
 
+    def test_release_boot_configurations_leave_the_standard_defaults(self):
+        """default.json and default-emmc.json, the standard flavour's boot configurations: no androidboot.q20.
+        word that gives one of the flavour's init defaults another value. A word of the command line wins over
+        the default: androidboot.q20.stayon=0 in these files put the screen time-out back to 60 s after every
+        boot, where the definition says it is left as the user sets it."""
+        standard = flavour.load()['flavours']['standard']
+        self.assertEqual(standard['boot_config'], 'devices/classic/boot/default.json')
+        for name in ('default.json', 'default-emmc.json'):
+            with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
+                words = json.load(source)['cmdline'].split()
+            for prop, value in standard['init_defaults'].items():
+                word = 'androidboot.%s=' % prop.split('.', 1)[1]
+                self.assertIn([found for found in words if found.startswith(word)], ([], [word + value]), (name, prop))
+
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
         starts = {'q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0}
@@ -507,6 +594,41 @@ class Implementation(unittest.TestCase):
                 self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
         self.assertTrue(all(starts.values()), starts)
 
+    def test_notification_led_nodes(self):
+        # What lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight/lights.c) opens for the RGB LED,
+        # and where the kernel driver (board-q20-led.c) puts each file below /sys/devices.
+        group = ['lock', 'grpfreq', 'grppwm', 'blink']
+        nodes = ['/sys/class/leds/%s/brightness' % colour for colour in ('red', 'green', 'blue')]
+        nodes += ['/sys/class/leds/red/device/%s' % name for name in group]
+        real = ['/devices/platform/q20-led/leds/%s/brightness' % colour for colour in ('red', 'green', 'blue')]
+        real += ['/devices/platform/q20-led/%s' % name for name in group]
+        with open(self.rc, encoding='utf-8') as source:  # every command of the file, whatever its trigger
+            commands = [line.strip() for line in source if not line.strip().startswith('#')]
+        touched = [line for line in commands if re.search(r' /sys/class/leds/(red|green|blue|white)/', line)]
+        self.assertEqual(touched, ['chown system system %s' % node for node in nodes])
+        labels = {}
+        with open(os.path.join(DEVICE, 'sepolicy', 'vendor', 'genfs_contexts'), encoding='utf-8') as source:
+            for line in source:
+                fields = line.split()
+                if fields[:2] == ['genfscon', 'sysfs']:
+                    labels[fields[2]] = fields[3]
+
+        def label(path):  # the kernel takes the longest genfscon path that is a prefix
+            hits = [prefix for prefix in labels if path.startswith(prefix)]
+            return labels[max(hits, key=len)] if hits else None
+        for path in real:
+            self.assertEqual(label(path), 'u:object_r:sysfs_leds:s0', path)
+        for name in ('state', 'regs', 'uevent', 'power/control'):
+            self.assertIsNone(label('/devices/platform/q20-led/' + name), name)
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        for patch in [name for name in os.listdir(patches) if name.startswith('0142-') and 'notification-LED' in name]:
+            with open(os.path.join(patches, patch), encoding='utf-8') as source:
+                driver = source.read()
+            self.assertIn('platform_device_register_simple("q20-led", -1, NULL, 0)', driver)
+            self.assertIn('led_classdev_register(&q20l_pdev->dev, ', driver)
+            for name in group:
+                self.assertIn('__ATTR(%s, S_IRUGO | S_IWUSR, ' % name, driver)
+
     def test_device_makefile(self):
         data = flavour.load()
         for tree in DEVICE_TREES:
@@ -519,6 +641,12 @@ class Implementation(unittest.TestCase):
             with open(os.path.join(tree, 'BoardConfig.mk'), encoding='utf-8') as source:
                 self.assertIn('TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop', source.read(), tree)
             self.assertIn('PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/%s' % data['signing']['default_key'], text, tree)
+            # standard without a key folder stops the build unless BB2DROID_TEST_KEYS is 1, and that with a
+            # key folder stops it too.
+            self.assertRegex(text, r'\nelse ifeq \(\$\(BB2DROID_FLAVOUR\),standard\)\nifneq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
+                                   r'\$\(error [^\n]*\)\nendif\nendif\n', tree)
+            self.assertRegex(text, r'\nifneq \(\$\(BB2DROID_SIGNING_KEYS\),\)\nifeq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
+                                   r'\$\(error [^\n]*\)\nendif\nPRODUCT_DEFAULT_DEV_CERTIFICATE := ', tree)
             self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nPRODUCT_SYSTEM_PROPERTIES \+= \\\n'
                                    r'    ro\.lockscreen\.disable\.default=true\nendif\n', tree)
 
@@ -565,6 +693,16 @@ class Implementation(unittest.TestCase):
         with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
             found = re.search(r'^KEYS_IN_TREE=(\S+)$', source.read(), re.M)
         self.assertEqual(found.group(1), flavour.load()['signing']['folder_in_source_tree'])
+
+    def test_scripts_pass_the_test_keys_request_on(self):
+        with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
+            self.assertIn('args+=(-e BB2DROID_TEST_KEYS="$BB2DROID_TEST_KEYS")', source.read())
+        with open(os.path.join(ANDROID, 'build', 'build.sh'), encoding='utf-8') as source:
+            text = source.read()
+        # build.sh takes 1 or nothing, hands the request to the key check and exports it for device.mk.
+        self.assertIn('  1) TEST_KEYS=(--test-keys) ; export BB2DROID_TEST_KEYS=1 ;;\n', text)
+        self.assertIn('check-keys "$FLAVOUR" "$KEYS" --root "$ROOT" "${TEST_KEYS[@]}")', text)
+        self.assertIn('  *) echo "BB2DROID_TEST_KEYS takes 1 (or nothing)', text)
 
     def test_shell_syntax(self):
         for name in ('build.sh', 'run.sh', 'export.sh', 'sync.sh'):
@@ -724,6 +862,21 @@ SLOT_NAMES = {'wifi-fw': ('bcmdhd_sta.bin', 'bcmdhd_apsta.bin'), 'wifi-cal': ('n
 IMAGE_COPY = {'wifi-fw': 'etc/wifi/bcmdhd_sta.bin', 'wifi-cal': 'etc/wifi/nvram_net.txt',
               'bt-patch': 'firmware/BCM4334B0.hcd', 'gpu-pm4p5': 'firmware/a225p5_pm4.fw'}
 TMPFS = '/mnt/vendor/q20-firmware'
+# Fork: the Adreno user-space driver of an image that does not carry it (Android 11 tree).
+GPU_TMPFS = '/mnt/vendor/q20-gpu'
+GPU_LIST = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device', 'gpu-driver', 'q20-gpu-driver.txt')
+
+
+def gpu_list():
+    """[(slot, sha256, size, path under /vendor)] of the device tree's list."""
+    with open(GPU_LIST, encoding='utf-8') as source:
+        rows = [line.split() for line in source if line.strip() and not line.startswith('#')]
+    return [(slot, value, int(size), path) for slot, value, size, path in rows]
+
+
+def gpu_stand_in(slot):
+    """Made-up bytes in place of a driver file (they compress, as the real ones do)."""
+    return (noise('gpu driver ' + slot, 700) + bytes(900)) * (3 + len(slot) % 4)
 
 
 def sha256(data):
@@ -736,14 +889,14 @@ def stand_in(slot, variant=''):
                  {'wifi-fw': 40000, 'wifi-cal': 1831, 'bt-patch': 5529, 'gpu-pm4p5': 9220}[slot])
 
 
-def firmware_area(files, lines=None, first='bb2droid-firmware-area 1'):
-    """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary."""
+def firmware_area(files, lines=None, first='bb2droid-firmware-area 1', more=()):
+    """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary.
+    more: (slot, bytes) of further slots after the four (the compressed files of the GPU driver)."""
     body, header, at = bytearray(3 << 20), [], 4096
-    for slot in SLOTS:
-        if slot in files:
-            body[at:at + len(files[slot])] = files[slot]
-            header.append('%s %d %d %s' % (slot, at, len(files[slot]), sha256(files[slot])))
-            at += -(-len(files[slot]) // 4096) * 4096
+    for slot, data in [(slot, files[slot]) for slot in SLOTS if slot in files] + list(more):
+        body[at:at + len(data)] = data
+        header.append('%s %d %d %s' % (slot, at, len(data), sha256(data)))
+        at += -(-len(data) // 4096) * 4096
     text = '\n'.join([first] + (header if lines is None else lines) + ['end']) + '\n'
     body[:len(text)] = text.encode()
     return bytes(body)
@@ -767,12 +920,15 @@ class FirmwareImport(unittest.TestCase):
     """q20-boot.sh firmware-import: what lands in the tmpfs, the properties, the driver paths."""
     SCRIPT = BOOT_SH
     NO_AREA = 'no firmware area on the card'
+    GPU = False                 # does this copy of the script also import the GPU driver (the Android 11 one does)
 
     def devices(self, root):
         """Where the firmware area is read from: MiB 1 to 3 of the card."""
         return {'/dev/block/mmcblk0': root + '/card.img'}, bytes(1 << 20)
 
-    def phone(self, card=None, image=None, pins=None, tmpfs=True):
+    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw'):
+        """gpu_pins: the text of /vendor/etc/q20-gpu-driver.txt (None: the image has no such list). gfx: what
+        getprop vendor.q20.gfx answers, the graphics path the command line asked for."""
         root = scratch('fw-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
         devices, before = self.devices(root)
         if card is not None:
@@ -788,12 +944,19 @@ class FirmwareImport(unittest.TestCase):
         for name, value in (('firmware_path', '/vendor/etc/wifi/bcmdhd_sta.bin'), ('nvram_path', '/vendor/etc/wifi/nvram_net.txt')):
             write(os.path.join(root, 'sys', name), value + '\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop', '[ "$1" = vendor.q20.gfx ] && cat %s/gfx\n' % root)
+        write(os.path.join(root, 'gfx'), gfx + '\n')
+        os.makedirs(os.path.join(root, 'gputmpfs'))
+        if gpu_pins is not None:
+            write(os.path.join(root, 'vendor', 'etc', 'q20-gpu-driver.txt'), '# pins\n' + gpu_pins)
         if not shutil.which('sha256sum'):
             tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
         local_copy(self.SCRIPT, root, dict(devices, **{
             # each write to /dev/kmsg is a record of its own; to a file it has to append
             '> /dev/kmsg': '>> ' + root + '/kmsg',
             '/vendor/etc/q20-firmware.txt': root + '/vendor/etc/q20-firmware.txt', TMPFS: root + '/tmpfs',
+            '/vendor/etc/q20-gpu-driver.txt': root + '/vendor/etc/q20-gpu-driver.txt', GPU_TMPFS: root + '/gputmpfs',
+            '/vendor/lib/egl/libEGL_adreno.so': root + '/vendor/lib/egl/libEGL_adreno.so',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
             '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
@@ -817,12 +980,15 @@ class FirmwareImport(unittest.TestCase):
                     placed[name] = (source.read(), os.stat(os.path.join(root, 'tmpfs', name)).st_mode & 0o777)
         return done.returncode, done.stdout.decode('utf-8', 'replace'), props, kmsg, placed
 
-    def expect(self, root, states, files=None):
+    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False):
         """Every shell: exit 0, the property and kernel line of each slot, exactly the files of the slots that are
-        ok (read-only, the given bytes), the driver paths pointing into the tmpfs."""
+        ok (read-only, the given bytes), the driver paths pointing into the tmpfs. For a script that imports the
+        GPU driver: its state, exactly gpu_files ({name: bytes}) in its tmpfs, and whether the graphics path fell
+        back to sw."""
         for shell in SHELLS:
-            for name in os.listdir(os.path.join(root, 'tmpfs')):
-                os.remove(os.path.join(root, 'tmpfs', name))
+            for folder in ('tmpfs', 'gputmpfs'):
+                for name in os.listdir(os.path.join(root, folder)):
+                    os.remove(os.path.join(root, folder, name))
             status, output, props, kmsg, placed = self.run_import(root, shell)
             where = '%s: %s' % (shell, output)
             self.assertEqual(status, 0, where)
@@ -834,6 +1000,19 @@ class FirmwareImport(unittest.TestCase):
                 if state == 'ok':
                     for name in SLOT_NAMES[slot]:
                         want_files[name] = ((files or {}).get(slot, stand_in(slot)), 0o444)
+            if self.GPU:
+                want_props['vendor.q20.gpu.driver'] = gpu
+                self.assertIn('q20-firmware: gpu driver %s\n' % gpu, kmsg, where)
+                if fallback:
+                    want_props.update({'vendor.q20.gfx': 'sw', 'vendor.q20.gfx.fallback': '1'})
+                    self.assertIn('GPU driver %s: graphics fall back to sw' % gpu, kmsg, where)
+                else:
+                    self.assertNotIn('fall back', kmsg, where)
+                found = {}
+                for name in os.listdir(os.path.join(root, 'gputmpfs')):
+                    with open(os.path.join(root, 'gputmpfs', name), 'rb') as source:
+                        found[name] = (source.read(), os.stat(os.path.join(root, 'gputmpfs', name)).st_mode & 0o777)
+                self.assertEqual(found, dict((name, (data, 0o644)) for name, data in (gpu_files or {}).items()), where)
             self.assertEqual(props, want_props, where)
             self.assertEqual(placed, want_files, where)
             for name, value in (('firmware_path', 'bcmdhd_sta.bin'), ('nvram_path', 'nvram_net.txt')):
@@ -960,6 +1139,278 @@ class FirmwareImport(unittest.TestCase):
         self.assertNotIn(dict((slot, digest) for slot, digest, _ in pins)['gpu-pm4p5'], built_in)
 
 
+P4_SECTORS = 2048
+FOOTER = 16384
+
+
+def ext4_head(blocks, log_block_size=2, incompat=0x2c2, blocks_hi=0):
+    """The first 4 KiB of a partition with an ext4 superblock: only the fields q20-boot.sh reads (the block
+    count, the block size, the magic, the incompatible features, the high half of the count)."""
+    superblock = bytearray(1024)
+    superblock[0x04:0x08] = struct.pack('<I', blocks)
+    superblock[0x18:0x1c] = struct.pack('<I', log_block_size)
+    superblock[0x38:0x3a] = b'\x53\xef'
+    superblock[0x60:0x64] = struct.pack('<I', incompat)
+    superblock[0x150:0x154] = struct.pack('<I', blocks_hi)
+    return bytes(1024) + bytes(superblock) + bytes(2048)
+
+
+def crypto_footer(magic=0xD0B5B1C4, major=1, minor=3):
+    """The start of vold's crypt_mnt_ftr (magic, major and minor version, little-endian), then made-up bytes."""
+    return struct.pack('<IHH', magic, major, minor) + noise('footer', 200)
+
+
+def partition(head=b'', footer=b'', sectors=P4_SECTORS, fill=False):
+    """A partition image: head at its start, footer 16 KiB before its end, zeros or made-up bytes between."""
+    body = bytearray(noise('ciphertext', sectors * 512) if fill else bytes(sectors * 512))
+    body[:len(head)] = head
+    if footer:
+        body[len(body) - FOOTER:len(body) - FOOTER + len(footer)] = footer
+    return bytes(body)
+
+
+class UserData(unittest.TestCase):
+    """q20-boot.sh data-prep, data-fstab and data-check against partition images made here: the size given to
+    mke2fs, which fstab the late mount_all gets, and that a partition with a crypto footer never gets the tmpfs
+    fallback. mke2fs, e2fsdroid, mount, restorecon, setprop and getprop are stand-ins that record their arguments."""
+
+    def phone(self, image=None, size='image', mounts='', props='', failing=()):
+        root = scratch('data-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        if image is not None:
+            write(os.path.join(root, 'p4.img'), image)
+        if size == 'image' and image is not None:
+            size = '%d\n' % (len(image) // 512)
+        if size not in (None, 'image'):
+            write(os.path.join(root, 'size'), size)
+        write(os.path.join(root, 'mounts'), mounts.replace('P4', os.path.join(root, 'p4.img')))
+        write(os.path.join(root, 'props'), props)
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props | tail -n 1\n' % root)
+        for name in ('mke2fs', 'e2fsdroid', 'mount', 'restorecon'):
+            tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, name in failing))
+        local_copy(BOOT_SH, root, {
+            '/dev/block/mmcblk0p4': root + '/p4.img', '/sys/class/block/mmcblk0p4/size': root + '/size',
+            '> /dev/kmsg': '>> ' + root + '/kmsg', '/proc/mounts': root + '/mounts',
+            '/system/bin/mke2fs': root + '/bin/mke2fs', '/system/bin/e2fsdroid': root + '/bin/e2fsdroid',
+            # the stand-in for the block device is a file
+            '[ -b "$dev" ]': '[ -f "$dev" ]', '[ ! -b "$Q20_DATA_DEV" ]': '[ ! -f "$Q20_DATA_DEV" ]'},
+            os.path.join(root, 'q20-boot.sh'))
+        with open(os.path.join(root, 'q20-boot.sh'), encoding='utf-8') as source:
+            self.assertNotIn('-b "$', source.read())
+        return root
+
+    def read(self, root, name, binary=False):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return b'' if binary else ''
+        with open(path, 'rb') as source:
+            data = source.read()
+        return data if binary else data.decode()
+
+    def role(self, root, shell, role, image=None, props=''):
+        """One run from the same start: the image, the properties, no calls and no kernel lines."""
+        for name in ('calls', 'kmsg'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        write(os.path.join(root, 'props'), props)
+        if image is not None:
+            write(os.path.join(root, 'p4.img'), image)
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), role], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        where = '%s %s: %s' % (shell, role, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual(done.stdout, b'', where)
+        after = self.read(root, 'props')
+        self.assertTrue(after.startswith(props), where)
+        set_now = after[len(props):].splitlines()
+        self.assertEqual(len(set_now), len(set(set_now)), where)
+        return done.returncode, self.read(root, 'calls').splitlines(), dict(line.split('=', 1) for line in set_now), \
+            self.read(root, 'kmsg'), where
+
+    # ---- data-prep
+
+    def test_prep_formats_a_blank_partition_with_room_for_the_footer(self):
+        for sectors in (P4_SECTORS, P4_SECTORS + 5, 2 * P4_SECTORS + 7):
+            # A footer of an earlier use is in the image: it is zeroed, and nothing else is written.
+            image = partition(footer=crypto_footer(), sectors=sectors)
+            root = self.phone(image)
+            blocks = (sectors * 512 - FOOTER) // 4096
+            for shell in SHELLS:
+                status, calls, props, kmsg, where = self.role(root, shell, 'data-prep', image)
+                self.assertEqual(status, 0, where)
+                self.assertEqual(calls, ['mke2fs -t ext4 -b 4096 -E nodiscard %s/p4.img %d' % (root, blocks),
+                                         'e2fsdroid -e -a /data %s/p4.img' % root], where)
+                self.assertEqual(self.read(root, 'p4.img', True), bytes(sectors * 512), where)
+                self.assertEqual(props, {}, where)
+                self.assertIn('%d blocks of 4 KiB (16 KiB left for a crypto footer)' % blocks, kmsg, where)
+                self.assertLessEqual(blocks * 4096 + FOOTER, sectors * 512)
+                self.assertGreater((blocks + 1) * 4096 + FOOTER, sectors * 512)
+
+    def test_prep_leaves_a_partition_that_is_not_blank(self):
+        full = P4_SECTORS // 8
+        for image in (partition(ext4_head(full)), partition(ext4_head(full - 4)),
+                      partition(noise('head', 4096), crypto_footer(), fill=True),
+                      partition(bytes(4095) + b'\x01'), partition(b'\x01')):
+            root = self.phone(image)
+            for shell in SHELLS:
+                status, calls, props, kmsg, where = self.role(root, shell, 'data-prep')
+                self.assertEqual((status, calls, props, kmsg), (0, [], {}, ''), where)
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+
+    def test_prep_without_a_usable_size_formats_as_before(self):
+        image = partition(footer=crypto_footer())
+        for size in (None, '', 'x\n', '0\n', '64\n', '2140000000\n', '4294967296\n', '08192\n'):
+            root = self.phone(image, size=size)
+            for shell in SHELLS:
+                status, calls, _, kmsg, where = self.role(root, shell, 'data-prep', image)
+                self.assertEqual(status, 0, where)
+                self.assertEqual(calls, ['mke2fs -t ext4 -b 4096 -E nodiscard %s/p4.img' % root,
+                                         'e2fsdroid -e -a /data %s/p4.img' % root], where)
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+                self.assertIn('no room for a crypto footer', kmsg, where)
+
+    def test_prep_failures(self):
+        root = self.phone(partition(), failing=('mke2fs',))
+        for shell in SHELLS:
+            status, calls, _, kmsg, where = self.role(root, shell, 'data-prep')
+            self.assertEqual(status, 1, where)
+            self.assertEqual(len(calls), 1, where)
+            self.assertIn('q20-data-prep: mke2fs failed\n', kmsg, where)
+        root = self.phone(None)
+        for shell in SHELLS:
+            status, calls, props, kmsg, where = self.role(root, shell, 'data-prep')
+            self.assertEqual((status, calls, props, kmsg), (0, [], {}, ''), where)
+
+    # ---- data-fstab
+
+    def fstab(self, image, want, size='image'):
+        root = self.phone(image, size=size)
+        for shell in SHELLS:
+            status, calls, props, kmsg, where = self.role(root, shell, 'data-fstab')
+            self.assertEqual(status, 0, where)
+            self.assertEqual(calls, [], where)
+            self.assertEqual(props, {'vendor.q20.data_fstab': want}, where)
+            self.assertIn('q20-data-fstab: %s (' % want, kmsg, where)
+            if image is not None:
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+
+    def test_fstab_of_a_file_system_that_fills_the_partition(self):
+        """Every install made before data-prep left the room: the fstab without the flag, as before."""
+        full = P4_SECTORS // 8
+        for blocks in (full, full - 1, full - 3):
+            self.fstab(partition(ext4_head(blocks)), 'fstab.classic.plain')
+        self.fstab(partition(ext4_head(full * 4, log_block_size=0)), 'fstab.classic.plain')
+        self.fstab(partition(ext4_head(full * 4 - 15, log_block_size=0)), 'fstab.classic.plain')
+
+    def test_fstab_of_a_file_system_with_room(self):
+        full = P4_SECTORS // 8
+        for blocks in (full - 4, full - 5, 1):
+            self.fstab(partition(ext4_head(blocks)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full * 4 - 16, log_block_size=0)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full * 2 - 8, log_block_size=1)), 'fstab.classic')
+        # the 64bit feature: the high half of the count is read
+        self.fstab(partition(ext4_head(full - 4, incompat=0x2c2 | 0x80)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full - 4, incompat=0x2c2 | 0x80, blocks_hi=1)), 'fstab.classic.plain')
+        # a partition whose size is not a multiple of 4 KiB
+        self.fstab(partition(ext4_head(full - 3), sectors=P4_SECTORS + 8), 'fstab.classic')
+        self.fstab(partition(ext4_head(full - 3), sectors=P4_SECTORS + 7), 'fstab.classic.plain')
+
+    def test_fstab_with_a_crypto_footer_or_a_blank_partition(self):
+        self.fstab(partition(noise('head', 4096), crypto_footer(), fill=True), 'fstab.classic')
+        self.fstab(partition(noise('head', 4096), crypto_footer(minor=0), fill=True), 'fstab.classic')
+        # the footer of an encryption that was asked for and has not run yet: the file system is still plain
+        self.fstab(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'fstab.classic')
+        self.fstab(partition(), 'fstab.classic')
+        self.fstab(partition(footer=b'\x01'), 'fstab.classic')
+
+    def test_fstab_of_anything_else(self):
+        self.fstab(partition(noise('head', 4096), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), crypto_footer(magic=0xD0B5B1C5), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), crypto_footer(major=2), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), bytes(8) + crypto_footer(), fill=True), 'fstab.classic.plain')
+        head = bytearray(ext4_head(P4_SECTORS // 8 - 4))
+        for change in ((0x438, b'\x53\xee'), (0x418, b'\x03'), (0x404, struct.pack('<I', 0)),
+                       (0x404, struct.pack('<I', 0x80000000)), (0x404, struct.pack('<I', 0xffffffff))):
+            damaged = bytearray(head)
+            damaged[change[0]:change[0] + len(change[1])] = change[1]
+            self.fstab(partition(bytes(damaged)), 'fstab.classic.plain')
+        self.fstab(None, 'fstab.classic.plain')
+        # Without a usable size neither the footer nor the room can be told. (A blank partition still gets
+        # the flag: fs_mgr formats it.)
+        for size in (None, 'x\n', '2140000000\n'):
+            self.fstab(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'fstab.classic.plain', size=size)
+            self.fstab(partition(), 'fstab.classic', size=size)
+
+    # ---- data-check
+
+    def check(self, image, mounts, props, want_status, want_props, mounted, size='image', failing=()):
+        root = self.phone(image, size=size, mounts=mounts, failing=failing)
+        tmpfs = 'mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data'
+        for shell in SHELLS:
+            status, calls, set_props, kmsg, where = self.role(root, shell, 'data-check', props=props)
+            self.assertEqual(status, want_status, where)
+            self.assertEqual(set_props, want_props, where)
+            self.assertEqual(calls, ([tmpfs] + ([] if 'mount' in failing else ['restorecon /data'])) if mounted else [], where)
+            self.assertIn('q20-data-check: ', kmsg, where)
+            if image is not None:
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+        return kmsg
+
+    def test_check_card_mounted(self):
+        plain = partition(ext4_head(P4_SECTORS // 8))
+        for state in ('unsupported', 'unencrypted'):
+            self.check(plain, 'tmpfs /dev tmpfs rw 0 0\nP4 /data ext4 rw,nosuid,nodev,noatime 0 0\n',
+                       'ro.crypto.state=%s\n' % state, 0, {'vendor.q20.data_state': 'sd'}, False)
+        # A footer that is there while the plain file system mounts changes nothing.
+        self.check(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'P4 /data ext4 rw,noatime 0 0\n',
+                   'ro.crypto.state=unencrypted\n', 0, {'vendor.q20.data_state': 'sd'}, False)
+
+    def test_check_decrypted_device_mounted(self):
+        encrypted = partition(noise('head', 4096), crypto_footer(), fill=True)
+        for name in ('dm-0', 'dm-12'):
+            kmsg = self.check(encrypted, 'tmpfs /data tmpfs rw 0 0\n/dev/block/%s /data ext4 rw,noatime 0 0\n' % name,
+                              'ro.crypto.state=encrypted\nvendor.q20.data_state=encrypted-pending\n', 0,
+                              {'vendor.q20.data_state': 'sd-encrypted'}, False)
+            self.assertIn('/data = /dev/block/%s ext4 rw (dm-crypt over ' % name, kmsg)
+
+    def test_check_never_covers_an_encrypted_partition(self):
+        encrypted = partition(noise('head', 4096), crypto_footer(), fill=True)
+        pending = {'vendor.q20.data_state': 'encrypted-pending'}
+        # the tmpfs of fs_mgr or vold is on /data while vold maps the device or waits for the password
+        self.check(encrypted, 'tmpfs /data tmpfs rw,nosuid,nodev,noexec,noatime,size=524288k 0 0\n',
+                   'ro.crypto.state=encrypted\nro.crypto.type=block\n', 0, pending, False)
+        # nothing on /data and no state: the boot that encrypts (fs_mgr unmounted /data for vold), or a mount
+        # error on a partition that has a footer
+        self.check(encrypted, '', '', 0, pending, False)
+        self.check(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), '', '', 0, pending, False)
+        # The second run, which vold's request for post-fs-data starts, while the tmpfs is still there (the
+        # boot that encrypts): the value is not written again, so the init action is not woken again.
+        self.check(encrypted, 'tmpfs /data tmpfs rw,noexec 0 0\n',
+                   'ro.crypto.state=encrypted\nvendor.q20.data_state=encrypted-pending\n', 0, {}, False)
+        # mounted read-only, a dm device mounted read-only, another device on /data
+        for mounts in ('P4 /data ext4 ro,noatime 0 0\n', '/dev/block/dm-0 /data ext4 ro,noatime 0 0\n',
+                       '/dev/block/loop0 /data ext4 rw 0 0\n'):
+            self.check(encrypted, mounts, 'ro.crypto.state=unsupported\n', 0, pending, False)
+
+    def test_check_taken_for_encrypted_without_a_footer(self):
+        kmsg = self.check(partition(ext4_head(P4_SECTORS // 8 - 4)), 'tmpfs /data tmpfs rw,noexec 0 0\n',
+                          'ro.crypto.state=encrypted\nro.crypto.type=block\n', 1,
+                          {'vendor.q20.data_state': 'encrypted-no-footer'}, False)
+        self.assertIn('no fallback is possible in this boot', kmsg)
+
+    def test_check_falls_back_to_tmpfs_without_a_footer(self):
+        """The cases the fallback exists for, unchanged: no card mount, and no crypto footer on the partition."""
+        full = partition(ext4_head(P4_SECTORS // 8))
+        trigger = {'ro.crypto.state': 'unsupported', 'vendor.q20.data_state': 'ram-fallback-trigger'}
+        for image, size in ((full, 'image'), (partition(noise('head', 4096), fill=True), 'image'), (None, None),
+                            (partition(noise('head', 4096), crypto_footer(magic=1), fill=True), 'image'),
+                            (full, None)):
+            for mounts in ('', 'P4 /data ext4 ro,noatime 0 0\n', 'tmpfs /dev tmpfs rw 0 0\n'):
+                self.check(image, mounts, '', 0, trigger, True, size=size)
+                self.check(image, mounts, 'ro.crypto.state=unsupported\n', 0, {'vendor.q20.data_state': 'ram-fallback'},
+                           True, size=size)
+        self.check(full, '', '', 1, {}, True, failing=('mount',))
+
+
 def made_up(first, rest='11'):
     """A made-up address of six pairs (put together here, so that the file holds no address-shaped text)."""
     return ':'.join([first] + [rest] * 5)
@@ -971,6 +1422,7 @@ class FirmwareImportEmmc(FirmwareImport):
     on dm-2). Every case of FirmwareImport runs again this way."""
     SCRIPT = BOOT_SH_11
     NO_AREA = 'no firmware area in the eMMC file (dm-3)'
+    GPU = True
 
     def devices(self, root):
         fstab = write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
@@ -978,6 +1430,531 @@ class FirmwareImportEmmc(FirmwareImport):
         return {'/dev/block/dm-3': root + '/card.img', '/vendor/etc/fstab.classic': fstab,
                 # never read on this path: an unchanged path would name the computer's own device
                 '/dev/block/mmcblk0': root + '/not-the-card'}, b''
+
+    # ---- the Adreno user-space driver of an image that does not carry it
+    def driver(self):
+        """Stand-ins for the driver's files, with the slots and names of the device tree's list:
+        (pins text, [(slot, compressed bytes)], {file name: bytes})."""
+        files = [(slot, path, gpu_stand_in(slot)) for slot, _sha256, _size, path in gpu_list()]
+        pins = ''.join('%s %s %d %s\n' % (slot, sha256(data), len(data), path) for slot, path, data in files)
+        packed = [(slot, gzip.compress(data, 9, mtime=0)) for slot, _path, data in files]
+        return pins, packed, dict((os.path.basename(path), data) for _slot, path, data in files)
+
+    def test_gpu_driver_from_the_area(self):
+        pins, packed, files = self.driver()
+        area = firmware_area(self.all_files(), more=packed)
+        for gfx in ('adreno', 'sw'):
+            self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files)
+        # The driver alone, with none of BB10's files before it.
+        self.expect(self.phone(firmware_area({}, more=packed), gpu_pins=pins, gfx='adreno'),
+                    ('absent', 'absent', 'absent', 'absent'), gpu='ok', gpu_files=files)
+
+    def test_gpu_driver_absent_falls_back_to_sw(self):
+        pins, _packed, _files = self.driver()
+        area = firmware_area(self.all_files())
+        # adreno asked, no driver in the area: sw, and the kernel log says why
+        self.expect(self.phone(area, gpu_pins=pins, gfx='adreno'), ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+        # no area at all
+        self.expect(self.phone(None, gpu_pins=pins, gfx='adreno'), ('absent', 'absent', 'absent', 'absent'),
+                    gpu='absent', fallback=True)
+        # an image without the list (the 12L one, or an older build) and adreno asked
+        self.expect(self.phone(area, gfx='adreno'), ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+        # sw or sw-ion asked: nothing to fall back from
+        for gfx in ('sw', 'sw-ion'):
+            self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='absent')
+
+    def test_gpu_driver_incomplete_is_not_kept(self):
+        pins, packed, _files = self.driver()
+        changed = gzip.compress(gpu_stand_in(packed[2][0])[:-1] + b'\x01', 9, mtime=0)
+        cases = {
+            'one file missing': packed[:3] + packed[4:],
+            'only the first': packed[:1],
+            'one file with another content': packed[:2] + [(packed[2][0], changed)] + packed[3:],
+            'one file that is not gzip': packed[:5] + [(packed[5][0], noise('not gzip', 5000))] + packed[6:],
+            'one file cut short': packed[:1] + [(packed[1][0], packed[1][1][:len(packed[1][1]) // 2])] + packed[2:],
+        }
+        for name, slots in cases.items():
+            with self.subTest(name):
+                self.expect(self.phone(firmware_area(self.all_files(), more=slots), gpu_pins=pins, gfx='adreno'),
+                            ('ok', 'ok', 'ok', 'ok'), gpu='incomplete', fallback=True)
+        # every slot is there, with values the image does not list (other files than this image was built for)
+        other = ''.join('%s %s %d %s\n' % (slot, sha256(b'other' + slot.encode()), 5 + len(slot), path)
+                        for slot, _sha256, _size, path in gpu_list())
+        self.expect(self.phone(firmware_area(self.all_files(), more=packed), gpu_pins=other, gfx='adreno'),
+                    ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+
+    def test_gpu_driver_in_the_image(self):
+        """A development image that carries the files: nothing is unpacked, and adreno stays adreno."""
+        pins, packed, _files = self.driver()
+        for area in (firmware_area(self.all_files()), firmware_area(self.all_files(), more=packed)):
+            root = self.phone(area, gpu_pins=pins, gfx='adreno')
+            write(os.path.join(root, 'vendor', 'lib', 'egl', 'libEGL_adreno.so'), b'the driver itself')
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='image')
+
+    def test_gpu_driver_links_of_the_image(self):
+        """An image without the files has links into the tmpfs at their paths: a link is not the driver."""
+        pins, packed, files = self.driver()
+        for more, state in ((packed, 'ok'), ((), 'absent')):
+            root = self.phone(firmware_area(self.all_files(), more=more), gpu_pins=pins, gfx='adreno')
+            os.makedirs(os.path.join(root, 'vendor', 'lib', 'egl'))
+            os.symlink(os.path.join(root, 'gputmpfs', 'libEGL_adreno.so'),
+                       os.path.join(root, 'vendor', 'lib', 'egl', 'libEGL_adreno.so'))
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu=state, gpu_files=files if state == 'ok' else None,
+                        fallback=state != 'ok')
+
+
+class GpuDriverOutsideTheImage(unittest.TestCase):
+    """Fork, Android 11 tree: an image for publication carries no file of the Adreno user-space driver. The
+    list of the files, the links at their paths, the build switch and the order of init's graphics actions."""
+    tree = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device')
+
+    def text(self, *parts):
+        with open(os.path.join(self.tree, *parts), encoding='utf-8') as source:
+            return source.read()
+
+    def test_the_list(self):
+        rows = gpu_list()
+        self.assertEqual(len(rows), 10)
+        for slot, value, size, path in rows:
+            self.assertRegex(slot, r'adreno-[a-z0-9]{1,8}\Z')
+            self.assertRegex(value, r'[0-9a-f]{64}\Z')
+            self.assertTrue(0 < size < 2 << 20, slot)
+            self.assertRegex(path, r'lib/(egl/)?[A-Za-z0-9_-]+\.so\Z')
+        for column in (0, 1, 3):
+            self.assertEqual(len(set(row[column] for row in rows)), len(rows), 'column %d repeats a value' % column)
+        # every file goes flat into the tmpfs: no two with the same name
+        self.assertEqual(len(set(os.path.basename(row[3]) for row in rows)), len(rows))
+
+    def test_the_list_is_the_build_s(self):
+        """The same files with the same values as devices/classic/android/graphics/proprietary-files-graphics.txt,
+        from which install-device-tree.sh checks what a build with the driver copies into its image."""
+        built = {}
+        with open(os.path.join(ROOT, 'devices', 'classic', 'android', 'graphics', 'proprietary-files-graphics.txt'),
+                  encoding='utf-8') as source:
+            for line in source:
+                if '|' in line and not line.startswith('#'):
+                    path, value = line.strip().split('|')
+                    built[path] = value
+        for slot, value, _size, path in gpu_list():
+            self.assertEqual(built.get('vendor/' + path), value, slot)
+        # ...and exactly the files gfx-sw.mk copies with Q20_GPU_DRIVER_IN_IMAGE=true
+        copied = re.findall(r'\$\(Q20_GFX_BLOBS\)/vendor/(lib/\S+\.so):\$\(TARGET_COPY_OUT_VENDOR\)/(lib/\S+\.so)', self.text('gfx-sw.mk'))
+        self.assertEqual(sorted(copied), sorted((path, path) for _slot, _value, _size, path in gpu_list()))
+
+    def test_links_where_the_files_are_not(self):
+        rules = self.text('gpu-driver', 'Android.mk')
+        links = re.search(r'Q20_GPU_DRIVER_LINKS := \$\(addprefix \$\(TARGET_OUT_VENDOR\)/, \\\n((?:    \S+ \\\n)*    \S+)\)', rules)
+        self.assertIsNotNone(links, rules)
+        self.assertEqual(sorted(links.group(1).replace('\\', '').split()), sorted(row[3] for row in gpu_list()))
+        # made only when the image does not get the file itself, as a link into the tmpfs the import fills
+        self.assertIn('ifeq ($(filter %:$(TARGET_COPY_OUT_VENDOR)/lib/egl/libEGL_adreno.so,$(PRODUCT_COPY_FILES)),)\n', rules)
+        self.assertIn('\t$(hide) ln -sf %s/$(notdir $@) $@\n' % GPU_TMPFS, rules)
+        self.assertIn('ALL_DEFAULT_INSTALLED_MODULES += $(Q20_GPU_DRIVER_LINKS)\n', rules)
+
+    def test_build_switch(self):
+        rules = self.text('gfx-sw.mk')
+        # the default follows the flavour: standard never carries the files, dev does
+        self.assertIn('ifeq ($(BB2DROID_FLAVOUR),standard)\nQ20_GPU_DRIVER_IN_IMAGE ?= false\nelse\n'
+                      'Q20_GPU_DRIVER_IN_IMAGE ?= true\nendif\n', rules)
+        self.assertIn('device/blackberry/classic/gpu-driver/q20-gpu-driver.txt:$(TARGET_COPY_OUT_VENDOR)/etc/q20-gpu-driver.txt\n',
+                      rules)
+        # every copy rule of a driver file is inside the switch, and standard stops the build when it is true
+        start = rules.index('ifeq ($(Q20_GPU_DRIVER_IN_IMAGE),true)\n')
+        end = rules.index('else ifneq ($(Q20_GPU_DRIVER_IN_IMAGE),false)\n')
+        self.assertEqual([at for at in (found.start() for found in re.finditer(r'\$\(Q20_GFX_BLOBS\)/vendor/lib/', rules))
+                          if not start < at < end and not rules.rfind('\n', 0, at) < rules.rfind('\n#', 0, at) + 1
+                          and 'wildcard' not in rules[rules.rfind('\n', 0, at):at]], [])
+        self.assertRegex(rules[start:end], r'\Aifeq \(\$\(Q20_GPU_DRIVER_IN_IMAGE\),true\)\n'
+                                           r'ifeq \(\$\(BB2DROID_FLAVOUR\),standard\)\n\$\(error [^\n]*\)\nendif\n')
+        self.assertEqual(flavour.flavour(flavour.load(), 'standard')['fixed_switches']['Q20_GPU_DRIVER_IN_IMAGE'], 'false')
+
+    def test_init_acts_on_the_path_in_use(self):
+        """The import at post-fs decides whether adreno stays adreno; every graphics action comes after it and
+        takes the path from vendor.q20.gfx, never from the command line's ro.boot.q20.gfx."""
+        rc = os.path.join(self.tree, 'rootdir', 'etc', 'init.classic.rc')
+        blocks = rc_blocks(rc)
+        self.assertEqual([trigger for trigger in blocks if 'ro.boot.q20.gfx' in trigger], [])
+        self.assertEqual(sorted(trigger for trigger in blocks if 'vendor.q20.gfx' in trigger), sorted([
+            'on late-fs && property:vendor.q20.gfx=adreno', 'on late-fs && property:vendor.q20.gfx=sw',
+            'on late-fs && property:vendor.q20.gfx=sw-ion', 'on early-boot && property:vendor.q20.gfx=adreno',
+            'on early-boot && property:vendor.q20.gfx=sw-ion', 'on early-boot && property:vendor.q20.gfx.fallback=1']))
+        adreno = blocks['on late-fs && property:vendor.q20.gfx=adreno']
+        self.assertEqual(adreno[0], 'setprop ro.hardware.gralloc q20ion')
+        for name in ('libEGL', 'libGLESv1_CM', 'libGLESv2'):
+            self.assertIn('mount none /vendor/lib/egl/%s_adreno.so /vendor/lib/egl/%s_swiftshader.so bind' % (name, name), adreno)
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.gfx=sw'],
+                         ['setprop ro.config.avoid_gfx_accel true', 'setprop ro.zygote.disable_gl_preload true'])
+        self.assertEqual(blocks['on early-boot && property:vendor.q20.gfx.fallback=1'], ['setprop debug.q20.fb.fps 15'])
+        # the fallback's rate is set after the command line's
+        with open(rc, encoding='utf-8') as source:
+            text = source.read()
+        self.assertLess(text.index('on early-boot && property:ro.boot.q20.fps=*'),
+                        text.index('on early-boot && property:vendor.q20.gfx.fallback=1'))
+        # post-fs: both tmpfs, the import, both read-only; the driver's tmpfs allows execution
+        post = blocks['on post-fs']
+        self.assertEqual(post[:7], [
+            'mkdir %s 0755 root root' % TMPFS,
+            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
+            'mkdir %s 0755 root root' % GPU_TMPFS,
+            'mount tmpfs tmpfs %s nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0' % GPU_TMPFS,
+            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS,
+            'mount tmpfs tmpfs %s remount nosuid nodev ro' % GPU_TMPFS])
+        script = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertIn('\tgdst=%s\n' % GPU_TMPFS, script)
+        self.assertIn('\tgpins=/vendor/etc/q20-gpu-driver.txt\n', script)
+
+
+MARKER_RC_11 = os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc')
+MARKER_HEAD = 'bb2droid-marker 1'
+
+
+class Marker(unittest.TestCase):
+    """Fork, installation on the internal storage: "q20-boot.sh marker" of the Android 11 tree writes the boot chooser's
+    markers into the device-mapper device named marker (BB10's marker.img; bb10/boot-chooser/README.md, "Markers on
+    the internal storage"). Here the device is a 1 MiB file with the installer's header, among dm devices of other
+    names; getprop, setprop and sleep are stand-ins. Every token is checked against sha256("<K>:<purpose>:<nonce>")."""
+
+    KEY = hashlib.sha256(b'made-up marker key').hexdigest()
+
+    def phone(self, header=True, device=True, props=None):
+        root = scratch('marker-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        for n, name in enumerate(('system', 'vendor', 'userdata', 'firmware') + (('marker',) if device else ())):
+            write(os.path.join(root, 'sys', 'block', 'dm-%d' % n, 'dm', 'name'), name + '\n')
+            write(os.path.join(root, 'dev', 'block', 'dm-%d' % n), b'other device' if name != 'marker' else b'')
+        if device:
+            head = (MARKER_HEAD + '\nkey ' + self.KEY + '\n').encode() if header is True else header
+            write(os.path.join(root, 'dev', 'block', 'dm-4'), head + bytes((1 << 20) - len(head)))
+        os.makedirs(os.path.join(root, 'tmp'))
+        write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in (props or {}).items()))
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop',
+             'awk -v k="$1" \'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }\' %s/getprops\n' % root)
+        tool(os.path.join(root, 'bin'), 'sleep', 'echo "$1" >> %s/slept\n' % root)
+        if not shutil.which('sha256sum'):
+            tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
+        # mksh has sleep built in, so the stand-in is called by its path
+        local_copy(BOOT_SH_11, root, {'> /dev/kmsg': '>> ' + root + '/kmsg', '/sys/block/': root + '/sys/block/',
+                                      '/dev/block/': root + '/dev/block/', '/dev/.q20-marker': root + '/tmp/.q20-marker',
+                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root},
+                   os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def run_marker(self, root, shell, action, props=None):
+        if props is not None:
+            write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in props.items()))
+        for name in ('props', 'kmsg', 'slept'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        out = {}
+        for name in ('props', 'kmsg', 'slept'):
+            try:
+                with open(os.path.join(root, name)) as source:
+                    out[name] = source.read()
+            except OSError:
+                out[name] = ''
+        out['props'] = dict(line.split('=', 1) for line in out['props'].splitlines() if line)
+        out['device'] = b''
+        if os.path.exists(os.path.join(root, 'dev', 'block', 'dm-4')):
+            with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'rb') as device:
+                out['device'] = device.read()
+        self.assertEqual(os.listdir(os.path.join(root, 'tmp')), [], 'no sector file is left')
+        self.assertNotIn(self.KEY, out['kmsg'] + done.stdout.decode('utf-8', 'replace'), 'the key is never printed')
+        return done.returncode, done.stdout.decode('utf-8', 'replace'), out
+
+    def sector(self, data, n):
+        return data[n * 512:(n + 1) * 512]
+
+    def assertMarker(self, data, n, prefix, purpose):
+        """Sector n holds one marker line of that prefix with a valid token, zero bytes after it. Returns the nonce."""
+        sector = self.sector(data, n)
+        line, rest = sector.split(b'\n', 1)
+        self.assertEqual(rest, bytes(len(rest)), 'zero bytes after the line')
+        match = re.match(r'%s n=([0-9a-f]{64}) t=([0-9a-f]{64})\Z' % re.escape(prefix), line.decode())
+        self.assertTrue(match, line)
+        nonce, token = match.groups()
+        self.assertEqual(token, hashlib.sha256(('%s:%s:%s' % (self.KEY, purpose, nonce)).encode()).hexdigest())
+        return nonce
+
+    def test_check(self):
+        for shell in SHELLS:
+            for kwargs, state in (({}, 'ready'), ({'device': False}, 'none'),
+                                  ({'header': (MARKER_HEAD + '\n').encode()}, 'bad'),
+                                  ({'header': b'bb2droid-marker 2\nkey ' + self.KEY.encode() + b'\n'}, 'bad'),
+                                  ({'header': (MARKER_HEAD + '\nkey ' + self.KEY[:63] + '\n').encode()}, 'bad')):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'check')
+                self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': state}), (shell, kwargs, output))
+                self.assertIn('q20-marker: ', out['kmsg'])
+
+    def test_ok_writes_sector_1_only(self):
+        for shell in SHELLS:
+            root = self.phone()
+            with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'rb') as device:
+                before = device.read()
+            status, output, out = self.run_marker(root, shell, 'ok')
+            self.assertEqual(status, 0, (shell, output))
+            self.assertEqual(out['props'], {'vendor.q20.marker.ok': 'written'})
+            first = self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertEqual(out['device'][:512], before[:512], 'the header is kept')
+            self.assertEqual(out['device'][1024:], before[1024:], 'nothing past sector 1 is written')
+            status, output, out = self.run_marker(root, shell, 'ok')
+            self.assertNotEqual(self.assertMarker(out['device'], 1, 'b2dok v1', 'ok'), first, 'a new nonce each time')
+            for name in ('dm-0', 'dm-1', 'dm-2', 'dm-3'):
+                with open(os.path.join(root, 'dev', 'block', name), 'rb') as other:
+                    self.assertEqual(other.read(), b'other device', 'only the device named marker is written')
+
+    def test_ok_without_a_header_writes_nothing(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': (MARKER_HEAD + '\n').encode()}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'ok')
+                self.assertEqual((status, out['props']), (1, {'vendor.q20.marker.ok': 'failed'}), (shell, output))
+                if kwargs.get('device', True):
+                    self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
+
+    def test_ok_later(self):
+        for shell in SHELLS:
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '1',
+                                                                             'sys.system_server.start_count': '1'})
+            self.assertEqual((status, out['slept']), (0, '60\n'), (shell, output))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '0'})
+            self.assertEqual((status, out['props']), (0, {}), (shell, output))
+            self.assertIn('not written (the boot did not hold for 60 s)', out['kmsg'])
+            self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
+
+    def test_next_bbos(self):
+        for shell in SHELLS:
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '123456',
+                                                                              'sys.boot_completed': '1'})
+            self.assertEqual(status, 0, (shell, output))
+            self.assertEqual(out['props'], {'vendor.q20.marker.ok': 'written', 'sys.q20.bb10next.result': '123456 ok'})
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+            self.assertEqual(out['device'][1536:], bytes((1 << 20) - 1536))
+            # this start already has its started-fine marker: only the next-boot marker
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '7',
+                                                                              'vendor.q20.marker.ok': 'written',
+                                                                              'sys.boot_completed': '1'})
+            self.assertEqual(out['props'], {'sys.q20.bb10next.result': '7 ok'}, (shell, output))
+            self.assertEqual(self.sector(out['device'], 1), bytes(512))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+
+    def test_next_bbos_without_the_device_answers_failed(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': b'x\n'}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '9x'})
+                self.assertEqual((status, out['props']), (1, {'sys.q20.bb10next.result': '0 failed'}), (shell, output))
+
+    def test_init_and_overlay(self):
+        """init starts the three steps as the script expects them, and SystemUI's item has its key in the list."""
+        blocks = rc_blocks(MARKER_RC_11)
+        self.assertIn('exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check',
+                      blocks['on post-fs'])
+        for service, action, trigger in (
+                ('q20-marker-ok', 'ok-later', 'on property:sys.boot_completed=1 && property:vendor.q20.marker=ready'),
+                ('q20-marker-next', 'next-bbos', 'on property:sys.q20.bb10next=*')):
+            self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh marker %s' % (service, action)],
+                             ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
+            self.assertEqual(blocks[trigger], ['start ' + service])
+        overlay = os.path.join(DEVICE_11, 'overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values',
+                               'config.xml')
+        with open(overlay, encoding='utf-8') as source:
+            self.assertRegex(source.read(), r'(?s)<string-array name="config_restartActionsList">\s*'
+                                            r'<item>restart</item>\s*<item>restart_bb10</item>\s*</string-array>')
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            self.assertIn('| frameworks_base-q20-restart-to-bb10.patch |', source.read())
+        with open(os.path.join(ANDROID, 'patches', 'frameworks_base-q20-restart-to-bb10.patch'), encoding='utf-8') as patch:
+            text = patch.read()
+        for needed in ('static final String KEY = "restart_bb10";', '"vendor.q20.marker"', '"sys.q20.bb10next"',
+                       '"sys.q20.bb10next.result"'):
+            self.assertIn(needed, text)
+
+
+class DataGrow(unittest.TestCase):
+    """Fork, internal storage: "q20-boot.sh data-grow" of the Android 11 tree grows the ext4 file system of dm-2 to the
+    device after the installer has made userdata.img bigger. With e2fsprogs on the computer a real ext4 image is
+    grown and its contents checked; the other cases use stand-ins for e2fsck and resize2fs."""
+
+    TOOLS = ('mke2fs', 'e2fsck', 'resize2fs', 'dumpe2fs', 'debugfs')
+
+    def phone(self, fstab_dev='/dev/block/dm-2', real=False, e2fsck_rc=0, resize_rc=0, no_clock=False):
+        root = scratch('grow-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        # the fstab names the device under the scratch folder, as the script's own paths are
+        write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
+              '%s%s /data ext4 noatime latemount,wait,check,formattable\n' % (root, fstab_dev))
+        os.makedirs(os.path.join(root, 'dev', 'block'))
+        paths = {'> /dev/kmsg': '>> ' + root + '/kmsg', '/vendor/etc/fstab.classic': root + '/fstab.classic',
+                 '/dev/block/': root + '/dev/block/', '/sys/block/': root + '/sys/block/'}
+        if real:
+            for name in ('e2fsck', 'resize2fs'):
+                paths['/system/bin/%s' % name] = shutil.which(name)
+            if no_clock:
+                # e2fsck with a time before 2010 does not record the check (E2F_FLAG_TIME_INSANE): "Last checked"
+                # stays what it was. The computer's clock is right, so the stand-in puts the old value back.
+                tool(os.path.join(root, 'bin'), 'e2fsck', '%s "$@"\nrc=$?\nfor last; do :; done\n'
+                     '%s -w -R "ssv lastcheck 20200101000000" "$last" > /dev/null 2>&1\nexit $rc\n'
+                     % (shutil.which('e2fsck'), shutil.which('debugfs')))
+                paths['/system/bin/e2fsck'] = os.path.join(root, 'bin', 'e2fsck')
+        else:
+            for name, rc in (('e2fsck', e2fsck_rc), ('resize2fs', resize_rc)):
+                tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, rc))
+                paths['/system/bin/%s' % name] = os.path.join(root, 'bin', name)
+        local_copy(BOOT_SH_11, root, paths, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def device(self, root, size, name='dm-2'):
+        """The device's size, as /sys/block/<name>/size gives it in sectors."""
+        write(os.path.join(root, 'sys', 'block', name, 'size'), '%d\n' % (size // 512))
+        return os.path.join(root, 'dev', 'block', name)
+
+    def run_grow(self, root, shell):
+        for name in ('kmsg', 'calls'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'data-grow'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        out = {}
+        for name in ('kmsg', 'calls'):
+            try:
+                with open(os.path.join(root, name)) as source:
+                    out[name] = source.read()
+            except OSError:
+                out[name] = ''
+        return done.returncode, done.stdout.decode('utf-8', 'replace'), out
+
+    def ext4(self, path, blocks):
+        """A made-up ext4 superblock of <blocks> blocks of 4096 bytes: enough for the script's reading of it."""
+        data = bytearray(blocks * 4096 if blocks * 4096 < (1 << 20) else 1 << 20)
+        struct_pack = __import__('struct').pack_into
+        struct_pack('<I', data, 1028, blocks)
+        struct_pack('<I', data, 1048, 2)
+        struct_pack('<H', data, 1080, 0xef53)
+        write(path, bytes(data))
+
+    def test_real_ext4_is_grown_and_keeps_its_files(self):
+        if not all(shutil.which(name) for name in self.TOOLS):
+            self.skipTest('e2fsprogs (%s) not on this computer' % ', '.join(self.TOOLS))
+        for shell in SHELLS:
+            root = self.phone(real=True)
+            image = self.device(root, 96 << 20)
+            content = scratch('grow-content-%d' % len(os.listdir(W['work'])))
+            write(os.path.join(content, 'kept.txt'), 'the user data of Android\n')
+            subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-d', content, image, '16384'],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.truncate(image, 96 << 20)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output, out['kmsg']))
+            self.assertIn('q20-data-grow: %s: 24576 blocks on the device, 16384 in the file system' % image,
+                          out['kmsg'], shell)
+            self.assertIn('grown from 16384 to 24576 blocks', out['kmsg'], shell)
+            info = subprocess.run(['dumpe2fs', '-h', image], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  check=True).stdout.decode()
+            self.assertIn('Block count:              24576', info)
+            kept = subprocess.run(['debugfs', '-R', 'cat /kept.txt', image], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True).stdout
+            self.assertEqual(kept, b'the user data of Android\n')
+            self.assertEqual(subprocess.run(['e2fsck', '-f', '-n', image], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL).returncode, 0, 'clean after the grow')
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output))
+            self.assertIn('the file system fills the device (24576 blocks of 4096 bytes): nothing to do', out['kmsg'])
+
+    def test_real_ext4_is_grown_on_a_phone_without_a_clock(self):
+        """The phone has no clock before the mount: the time starts at zero at every boot. e2fsck does not record
+        a check made at such a time, so "Last checked" stays at the day the file system was made while every boot
+        moves "Last mount time" on, and resize2fs then refuses the file system right after its check ("Please run
+        'e2fsck -f' first"; a phone on 2026-12-11, where userdata stayed at its old size). The file system must
+        grow all the same."""
+        if not all(shutil.which(name) for name in self.TOOLS):
+            self.skipTest('e2fsprogs (%s) not on this computer' % ', '.join(self.TOOLS))
+        for shell in SHELLS:
+            root = self.phone(real=True, no_clock=True)
+            image = self.device(root, 96 << 20)
+            content = scratch('grow-content-%d' % len(os.listdir(W['work'])))
+            write(os.path.join(content, 'kept.txt'), 'the user data of Android\n')
+            subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-d', content, image, '16384'],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.truncate(image, 96 << 20)
+            mounted = time.strftime('%Y%m%d%H%M%S', time.gmtime(time.time() - 60))
+            subprocess.run(['debugfs', '-w', '-R', 'ssv mtime %s' % mounted, image], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # what the phone saw, on a copy: after that check, resize2fs without -f refuses the file system
+            control = image + '.control'
+            shutil.copyfile(image, control)
+            check = subprocess.run([os.path.join(root, 'bin', 'e2fsck'), '-f', '-p', control],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertIn(check.returncode, (0, 1))
+            refused = subprocess.run(['resize2fs', control], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertNotEqual(refused.returncode, 0, 'resize2fs was expected to ask for a check')
+            os.remove(control)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output, out['kmsg']))
+            self.assertIn('grown from 16384 to 24576 blocks', out['kmsg'], shell)
+            kept = subprocess.run(['debugfs', '-R', 'cat /kept.txt', image], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True).stdout
+            self.assertEqual(kept, b'the user data of Android\n')
+            self.assertEqual(subprocess.run(['e2fsck', '-f', '-n', image], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL).returncode, 0, 'clean after the grow')
+
+    def test_nothing_to_do(self):
+        for shell in SHELLS:
+            # the card: data-grow looks at a dm device only
+            root = self.phone(fstab_dev='/dev/block/mmcblk0p4')
+            self.assertEqual(self.run_grow(root, shell)[:1] + (self.run_grow(root, shell)[2]['kmsg'],), (0, ''))
+            # sizes that match, a blank device, superblock values it does not know
+            for blocks, size, said in ((16384, 64 << 20, 'fills the device'), (16384, (64 << 20) + 2048, 'fills'),
+                                       (0, 96 << 20, 'holds no ext4 file system')):
+                root = self.phone()
+                path = self.device(root, size)
+                if blocks:
+                    self.ext4(path, blocks)
+                else:
+                    write(path, bytes(4096))
+                status, output, out = self.run_grow(root, shell)
+                self.assertEqual((status, out['calls']), (0, ''), (shell, output))
+                self.assertIn(said, out['kmsg'], shell)
+            root = self.phone()
+            path = self.device(root, 96 << 20)
+            self.ext4(path, 16384)
+            with open(path, 'r+b') as device:
+                device.seek(1048)
+                device.write(b'\x07\x00\x00\x00')
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual((status, out['calls']), (0, ''), (shell, output))
+            self.assertIn('superblock values not understood', out['kmsg'])
+
+    def test_a_check_that_wants_a_person_grows_nothing(self):
+        for shell in SHELLS:
+            root = self.phone(e2fsck_rc=4)
+            self.ext4(self.device(root, 96 << 20), 16384)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 1, (shell, output))
+            self.assertEqual(out['calls'], 'e2fsck -f -p %s/dev/block/dm-2\n' % root)
+            self.assertIn('e2fsck -f -p ended with 4: not grown, the file system is left as it is', out['kmsg'])
+
+    def test_a_failed_resize_is_checked_again(self):
+        for shell in SHELLS:
+            root = self.phone(resize_rc=1)
+            self.ext4(self.device(root, 96 << 20), 16384)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 1, (shell, output))
+            dev = '%s/dev/block/dm-2' % root
+            self.assertEqual(out['calls'], 'e2fsck -f -p %s\nresize2fs -f %s\ne2fsck -f -p %s\n' % (dev, dev, dev))
+            self.assertIn('resize2fs ended with 1: checking the file system again, it stays at 16384 blocks', out['kmsg'])
+
+    def test_init_runs_it_before_the_mount(self):
+        blocks = rc_blocks(MARKER_RC_11)['on late-fs && property:vendor.q20.data=sd']
+        self.assertEqual(blocks[:2], ['exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-grow',
+                                      'mount_all /vendor/etc/fstab.classic --late'])
 
 
 class BluetoothAddress(unittest.TestCase):
@@ -1092,6 +2069,8 @@ class InstallDeviceTree(unittest.TestCase):
         self.assertEqual(status, 0, output)
         app = os.path.join(root, 'device', 'blackberry', 'classic', flavour.HWTEST_APP_FOLDER)
         self.assertEqual(sorted(os.listdir(app)), sorted(flavour.HWTEST_APP_FILES))
+        camera_app = os.path.join(root, 'device', 'blackberry', 'classic', flavour.CAMTEST_APP_FOLDER)
+        self.assertEqual(sorted(os.listdir(camera_app)), sorted(flavour.HWTEST_APP_FILES))
         self.assertFalse(os.path.exists(os.path.dirname(prebuilt)))
         self.assertIn('removed the prebuilt copy', output)
         self.assertEqual(flavour.tree_state(flavour.installed_tree_entries(os.path.dirname(app))),
@@ -1126,8 +2105,18 @@ class HardwareTestApp(unittest.TestCase):
         self.assertEqual(re.search(r'^HWTEST_FILES="([^"]*)"$', script, re.M).group(1).split(),
                          list(flavour.HWTEST_APP_FILES))
         self.assertEqual(re.search(r'^HWTEST_DIR=(\S+)$', script, re.M).group(1), flavour.HWTEST_APP_FOLDER)
+        self.assertEqual(re.search(r'^CAMTEST_FILES="([^"]*)"$', script, re.M).group(1), '$HWTEST_FILES')
+        self.assertEqual(re.search(r'^CAMTEST_DIR=(\S+)$', script, re.M).group(1), flavour.CAMTEST_APP_FOLDER)
+        self.assertIn('CAMTEST_SRC="$REPO/tools/camera-test-app"\n', script)
         with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
-            self.assertIn('-v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro\n', source.read())
+            run = source.read()
+        self.assertIn('-v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro\n', run)
+        self.assertIn('-v "$REPO/tools/camera-test-app":/bb2droid/tools/camera-test-app:ro\n', run)
+        # Fork: the LineageOS 18.1 runner mounts both apps too, or install-device-tree.sh stops.
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'run.sh'), encoding='utf-8') as source:
+            run18 = source.read()
+        self.assertIn('-v "$repo/tools/hwtest-app:/bb2droid/tools/hwtest-app:ro"', run18)
+        self.assertIn('-v "$repo/tools/camera-test-app:/bb2droid/tools/camera-test-app:ro"', run18)
 
     def test_in_every_image(self):
         """device.mk adds the module outside any condition."""
@@ -1139,9 +2128,9 @@ class HardwareTestApp(unittest.TestCase):
                     depth += 1
                 elif word == 'endif':
                     depth -= 1
-                elif line.strip() == 'Q20HwTest':
-                    found.append(depth)
-        self.assertEqual(found, [0])
+                elif line.strip() in ('Q20HwTest', 'Q20CamTest'):
+                    found.append((line.strip(), depth))
+        self.assertEqual(found, [('Q20HwTest', 0), ('Q20CamTest', 0)])
         self.assertNotIn('Q20_WITH_HWTEST', json.dumps(flavour.load()))
 
     def test_module(self):
@@ -1193,6 +2182,61 @@ class DeviceTree(unittest.TestCase):
         with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
             return source.read()
 
+    def test_telephony_only_when_asked(self):
+        # Upstream's 12L tree (this fork builds the Android 11 one, whose switch telephony/hosttest checks).
+        # Telephony (rild and the QMI RIL) is off unless the environment says Q20_WITH_TELEPHONY=true, and the
+        # standard flavour fixes it off: lineage_classic.mk, device.mk and BoardConfig.mk test the same switch,
+        # and the RIL's files are reached only from inside those tests.
+        data = flavour.load()
+        self.assertEqual(data['flavours']['standard']['fixed_switches']['Q20_WITH_TELEPHONY'], 'false')
+        self.assertNotIn('Q20_WITH_TELEPHONY', data['flavours']['dev']['fixed_switches'])
+        product = self.text('lineage_classic.mk')
+        self.assertIn('Q20_WITH_TELEPHONY ?= false\n', product)
+        before = product.split('ifeq ($(Q20_WITH_TELEPHONY),true)')[0]
+        self.assertFalse([l for l in before.splitlines() if 'telephony' in l and not l.startswith('#')
+                          and 'Q20_WITH_TELEPHONY ?=' not in l])
+        for name, line in (('device.mk', '$(call inherit-product, $(LOCAL_PATH)/modem/ril/telephony.mk)'),
+                           ('BoardConfig.mk', 'include $(DEVICE_PATH)/modem/ril/BoardConfigRil.mk')):
+            text = self.text(name)
+            self.assertIn('ifeq ($(Q20_WITH_TELEPHONY),true)\n%s\nendif\n' % line, text)
+            uses = [l for l in text.splitlines() if 'modem/ril' in l and not l.lstrip().startswith('#')]
+            self.assertEqual(uses, [line], name)
+        for name in os.listdir(DEVICE):
+            if name.endswith('.mk') and name not in ('device.mk', 'BoardConfig.mk'):
+                self.assertNotIn('modem/ril', self.text(name), name)
+
+    def test_ril_sms_and_calls_dev_only(self):
+        # The RIL's SMS and call control switches, config_sms_capable=true and config_voice_capable=true reach the dev
+        # flavour only (and only with telephony, which the standard flavour fixes off); elsewhere all stay off.
+        board = self.text('modem', 'ril', 'BoardConfigRil.mk')
+        self.assertIn('ifeq ($(or $(BB2DROID_FLAVOUR),dev),dev)\nTARGET_VENDOR_PROP += $(DEVICE_PATH)/modem/ril/ril-dev.prop\n'
+                      'endif\n', board)
+        self.assertEqual(board.count('ril-dev.prop'), 2)                       # the comment and the guarded line
+        dev = [l for l in self.text('modem', 'ril', 'ril-dev.prop').splitlines() if l and not l.startswith('#')]
+        self.assertEqual(dev, ['ro.vendor.q20.ril.sms=on', 'ro.vendor.q20.ril.voice=on'])
+        for name in ('ril.prop',):
+            self.assertNotRegex(self.text('modem', 'ril', name), r'(?m)^ro\.vendor\.q20\.ril\.(sms|voice)=')
+        for name in os.listdir(os.path.join(DEVICE, 'flavour')):
+            self.assertNotIn('ro.vendor.q20.ril.', self.text('flavour', name))
+        # Put first by device.mk itself (an inherited makefile's overlays would come after overlay/, which wins).
+        product = self.text('device.mk')
+        self.assertIn('ifeq ($(Q20_WITH_TELEPHONY),true)\nifeq ($(BB2DROID_FLAVOUR),dev)\n'
+                      'DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony-dev $(DEVICE_PACKAGE_OVERLAYS)\n'
+                      'endif\nendif\n', product)
+        self.assertEqual(product.count('overlay-telephony-dev $('), 1)
+        self.assertNotIn('DEVICE_PACKAGE_OVERLAYS', self.text('modem', 'ril', 'telephony.mk'))
+        values = {}
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name.endswith('.xml'):
+                    text = self.text(os.path.relpath(os.path.join(top, name), DEVICE))
+                    for key, value in re.findall(r'<bool name="(config_(?:sms|voice)_capable)">(\w+)</bool>', text):
+                        values[(os.path.relpath(os.path.join(top, name), DEVICE), key)] = value
+        base, dev = ('overlay/frameworks/base/core/res/res/values/config.xml',
+                     'overlay-telephony-dev/frameworks/base/core/res/res/values/config.xml')
+        self.assertEqual(values, {(base, 'config_sms_capable'): 'false', (base, 'config_voice_capable'): 'false',
+                                  (dev, 'config_sms_capable'): 'true', (dev, 'config_voice_capable'): 'true'})
+
     def test_tmpfs_path_everywhere(self):
         self.assertIn('FW_PATCHFILE_LOCATION = "%s/"' % TMPFS, self.text('bluetooth', 'vnd_classic.txt'))
         board = self.text('BoardConfig.mk')
@@ -1203,8 +2247,8 @@ class DeviceTree(unittest.TestCase):
         block = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))['on post-fs']
         self.assertEqual(block[:4], [
             'mkdir %s 0755 root root' % TMPFS,
-            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
-            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:q20_firmware_file:s0' % TMPFS,
+            'exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
             'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS])
 
     def test_firmware_in_the_image_only_with_its_switch(self):
@@ -1265,6 +2309,59 @@ class DeviceTree(unittest.TestCase):
             with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
                 words = [word for word in json.load(source)['cmdline'].split() if word.startswith('q20_bt=')]
             self.assertEqual(words[-1:], ['q20_bt=on'], name)
+
+    def test_userdata_encryption_is_opt_in(self):
+        """fstab.classic offers encryption of /data and forces none; fstab.classic.plain is the same file without
+        the flag; init.classic.rc lets "q20-boot.sh data-fstab" choose between them and never falls back to tmpfs
+        on its own."""
+        def lines(name):
+            return [' '.join(line.split()) for line in self.text('rootdir', 'etc', name).splitlines()
+                    if line.strip() and not line.startswith('# ') and line != '#']
+        flagged, plain = lines('fstab.classic'), lines('fstab.classic.plain')
+        data = [line for line in flagged if ' /data ' in line]
+        self.assertEqual(data, [
+            '/dev/block/mmcblk0p4 /data ext4 noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,'
+            'errors=remount-ro latemount,wait,check,formattable,encryptable=footer',
+            '#/dev/block/mmcblk0p4 /data f2fs rw,nosuid,nodev,noatime,inline_xattr '
+            'latemount,wait,check,formattable,encryptable=footer'])
+        self.assertEqual([line.replace(',encryptable=footer', '') for line in flagged], plain)
+        for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
+            for line in lines(name):
+                for word in ('forceencrypt', 'forcefdeorfbe', 'fileencryption', 'metadata_encryption', 'keydirectory'):
+                    self.assertNotIn(word, line, name)
+        self.assertNotIn('encrypt', ' '.join(plain + lines('fstab.classic.ram')))
+        device = self.text('device.mk')
+        for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
+            self.assertIn('$(LOCAL_PATH)/rootdir/etc/%s:$(TARGET_COPY_OUT_VENDOR)/etc/%s \\\n' % (name, name), device)
+        # vold's defaults are kept: the kernel has neither Adiantum nor the sector-size option of dm-crypt.
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name.endswith(('.mk', '.prop', '.rc')):
+                    text = self.text(os.path.relpath(os.path.join(top, name), DEVICE))
+                    for word in ('ro.crypto.fde_algorithm', 'ro.crypto.fde_sector_size', 'ro.vold.forceencryption'):
+                        self.assertNotIn(word, text, name)
+        helper = 'exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd'], [
+            helper + 'data-fstab',
+            'mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late',
+            helper + 'data-check'])
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'],
+                         [helper + 'data-prep'])
+        order = list(blocks)
+        self.assertLess(order.index('on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'),
+                        order.index('on late-fs && property:vendor.q20.data=sd'))
+        self.assertEqual(blocks['on property:vold.decrypt=trigger_post_fs_data && '
+                                'property:vendor.q20.data_state=encrypted-pending'], [helper + 'data-check'])
+        # vold waits for this value once it has mounted a decrypted /data: the last command of the action.
+        action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', self.text('rootdir', 'etc', 'init.classic.rc')).group(1)
+        commands = [line.strip() for line in action.splitlines() if line.strip() and not line.strip().startswith('#')]
+        self.assertEqual(commands[-1], 'setprop vold.post_fs_data_done 1')
+        self.assertEqual(commands[0], 'mkdir /data/vendor/wifi 0770 wifi wifi')
+        self.assertEqual(blocks['on property:vendor.q20.data_state=ram-fallback-trigger'], ['trigger nonencrypted'])
+        # The names the helper can set are the names of installed files.
+        script = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertEqual(sorted(set(re.findall(r'pick=(\S+)', script))), ['fstab.classic', 'fstab.classic.plain'])
 
     def test_sensor_features(self):
         device = self.text('device.mk')

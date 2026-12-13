@@ -19,7 +19,7 @@ and BB10 stays on.
 
 | File | On the phone | Purpose |
 |---|---|---|
-| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`) |
+| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`, `restart`) |
 | `sha256-file.c`, `build.sh` | `data/sha256-file` | SHA-256 tool (QNX has no `sha256sum`); used to verify tools, bundle and card marker tokens |
 | `start.sh` | `/var/addons/bb2droid/init/start.sh` | Run as root at every boot by AutoRoot's `btool`. Checks folder permissions, starts `hook-confirm` detached, then, unless the off file is there, `serve` and `boot`; exits |
 | `settings.example` | `/var/addons/bb2droid/state/settings` | Settings. Copied only at the first installation (`armed=0`) |
@@ -34,8 +34,10 @@ and BB10 stays on.
    happens. `start.sh` first starts `hook-confirm`: if BB10 is still running ten minutes later, this start was a
    healthy one for the [autostart hook](../autostart-hook/)'s failsafe, and its start count is deleted. That runs
    also when the chooser is turned off: it is about BB10 and the boot chain, not about Android.
-2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`), reads the card marker
-   `B2DNEXT.TXT`, and waits while the phone is locked. If the lock state is unknown it never proceeds automatically.
+2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`, or with `storage=emmc` the
+   started-fine marker of `marker.img`), reads the card marker `B2DNEXT.TXT` (or the next-boot marker of `marker.img`, see
+   [Markers on the internal storage](#markers-on-the-internal-storage)), and waits while the phone is locked (not with `locked_ok=1`, see
+   [Settings for test phones](#settings-for-test-phones)). If the lock state is unknown it never proceeds automatically.
 3. Preflight: sha256 of the tools and the bundle against `data/sums`, trust registration, the SD card's disk
    signature (with `storage=emmc`: the map of the image files, see below), battery level. Then the chooser. Staying on
    BB10 ends the flow.
@@ -45,8 +47,8 @@ and BB10 stays on.
    at least `min_left_export_vh` seconds remain and then launched with `--min-left-s launch_min_left_vh` and, for `VERIFIED-H`,
    `--accept-verified-h`; when that export is not possible, or the dry run or the loader refuses it, the flow goes on as before:
    the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
-   each second for a few seconds: the token check needs the buffer the pet shares with TrustZone before the next TrustZone
-   command reuses it; [docs/boot-time.md](../../docs/boot-time.md)),
+   right after a failed try, six tries in all: the token check needs the buffer that TrustZone commands share before the next
+   TrustZone command reuses it; a cancel is taken between tries; [docs/boot-time.md](../../docs/boot-time.md)),
    `handoff-loader --dry handoff`, waking the screen, `watchdog -d 4`, reading the card, and (only when `armed=1`) `handoff-loader handoff`
    with the boot bundle. The bundle and `handoff-loader` are compared against their sha256 again before the check, the dry run
    and the launch (with `storage=emmc` also `emmc-map` and the installed map, and the map is made and compared again). Just before the launch the autostart hook's start count is deleted: BB10 got as far as a deliberate
@@ -65,14 +67,15 @@ All add-on folders are `0700` root. Nothing trusted is kept under `/var/rootdata
 |---|---|
 | `/var/addons/bb2droid/data/` | `boot-chooser.sh`, `sha256-file`, `handoff-loader`, `pmem-object`, `tzwdt-state`, `physmem-read`, `emmc-map` (only with `storage=emmc`), `sums` (expected sha256, written only by the installer), `trusted`, `trusted.full` |
 | `/var/addons/bb2droid/init/` | `start.sh` |
-| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now` |
+| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now`, `marker.seen` |
 | `/var/addons/bb2droid/stage/` | Upload area of the installer; deleted when the installation ends |
 | `/pps/services/bb2droid/` | `request` (root:<app gid> `0620`) and `status` (root:<app gid> `0640`), created without persistence by `serve` at every boot |
 | `/var/rootdata/bb2droid/chooser-tzwdt.txt` | Output of `tzwdt-state export` (the only folder `tzwdt-state` accepts); copied to `state/tzwdt.txt` and deleted at once |
 | `/var/rootdata/bb2droid-install/bc.<pid>.bar` | The app package while the BB10 installer reads it; deleted afterwards. The path is kept short (at most 47 characters): the stock installer gave no result for a 61-character path |
+| `/pps/system/installer/upd/current/job.boot-chooser.bar` | The install or uninstall job for the stock installer service (`device-install.sh app`, `app-remove`, `device-remove.sh`). Written in one go and mode 0666 from the moment it exists (umask 000): the service takes a job up when it appears, and on a Classic a job that was 0600 at first and chmodded right after got no answer. Deleted once answered |
 | `/var/rootdata/bb2droid-autostart-hook.count` | The [autostart hook](../autostart-hook/)'s start count. Written by the hook; only deleted here (`hook-confirm`, the launch, `reset`), never written or trusted |
 | SD card, partition 1 | Marker files `B2DTRY.TXT` (written), `B2DOK.TXT`, `B2DNEXT.TXT` (read and deleted). Only with `storage=sd` |
-| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img`, placed by the installer. Only mapped here (`emmc-map map`), never opened for writing |
+| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img` and `marker.img`, placed by the installer. Only mapped here (`emmc-map map`) and `marker.img` only read, never opened for writing |
 
 The executables listed in `data/trusted` are registered with `pathtrust` by `btool` at every boot. The boot areas, OS
 slots, `qcnv` and the eMMC are never written, and no stock file is modified.
@@ -88,8 +91,9 @@ root) holds the same map; `data/sums` has `emmc.map=<sha256>:<size>` and `emmc-m
 [map tool](../emmc-map/). QNX6 should never move the files, but that is not relied on. The full check is:
 
 1. `emmc-map` and `state/emmc.map` against their sha256 in `data/sums` (as for the other tools), `emmc-map` trusted;
-2. the four image files in `/var/bb2droid/emmc/` exist;
-3. `emmc-map --offset 2883584 map system.img vendor.img userdata.img firmware.img` (full paths, in this order) exits 0,
+2. the files the installed map lists exist in `/var/bb2droid/emmc/`: the four image files, and `marker.img` when the
+   installation has the marker file (a map that lists anything else is refused);
+3. `emmc-map --offset 2883584 map system.img vendor.img userdata.img firmware.img [marker.img]` (full paths, in this order) exits 0,
    its last line is `EMMCMAP RESULT rc=0 ...`, and the lines strictly between its only `MAP BEGIN` and `MAP END` are byte
    for byte `state/emmc.map` (their sha256 and size against `emmc.map=` in `data/sums`). `map` reads only file-system
    metadata and never writes to a device; the image contents are not read again.
@@ -113,9 +117,11 @@ and the app and `status` show the reason:
 After a mismatch the new map is kept in `state/emmc.map.now` and the tool's output in `state/out.emmc-map`. Each full
 check writes its verdict (`ok`, `changed`, `failed`) with the installed map's sums value to `state/emmc.check`.
 
-There is no card in this mode: no card markers are read or written and the card is not read before the launch. The
-attempt record still counts failures, but nothing marks a success: the failure count goes back to 0 only with Reset in the
-app or `boot-chooser.sh ok`.
+There is no card in this mode: no card markers are read or written and the card is not read before the launch. With the
+marker file, Android's markers come from `marker.img` instead
+([Markers on the internal storage](#markers-on-the-internal-storage)). Without it (an installation made before it existed)
+nothing marks a success: the failure count goes back to 0 only with Reset in the app or `boot-chooser.sh ok`, and the next
+`install` of the installer adds the file.
 
 `status` prints `storage:` and `map:` (the full check, unless a flow is running) instead of the card. The app's info line
 gets `card=none` (the current app shows it as "not found") and `;storage=emmc;map=<state>` at the end, which the app
@@ -138,6 +144,40 @@ new for every attempt and is written to the card as `B2DTRY.TXT` (`b2dtry v1 n=<
 The card's first partition is writable by BB10 apps, which is why a marker without a valid token is ignored (except
 `bbos`, which can only keep the phone on BB10).
 
+## Markers on the internal storage
+
+Only with `storage=emmc`, when the installed map lists `marker.img` (installations from 2026-12-11 on).
+
+`/var/bb2droid/emmc/marker.img` is 1 MiB, made and mapped by the installer like the image files and listed in the map, so
+it is in the boot bundle's ramdisk too. [q20-emmc-init](../../android/emmc-init/) lets its extents through the kernel's
+write fence, like those of userdata, and maps it as the writable device-mapper device `marker`. Each line below starts a
+512-byte sector, with zero bytes after it:
+
+| Sector | Line | Written by |
+|---|---|---|
+| 0 | `bb2droid-marker 1`, then `key <K>` (K = `state/marker.key`) | the installer, on the phone (`installer/phone/emmc.sh marker write`) |
+| 1 | `b2dok v1 n=<nonce> t=<sha256(K:ok:nonce)>` | Android, once `sys.boot_completed=1` has held for 60 s without a restart of system_server, and before "Restart to BB10" when that start has none yet |
+| 2 | `b2dnext v1 bbos n=<nonce> t=<sha256(K:next-bbos:nonce)>` | Android's "Restart to BB10" in the power menu, before the restart |
+
+Android makes a new nonce for every marker (`q20-boot.sh marker` of the Android 11 device tree). At the next start of
+BB10 the boot flow reads both:
+
+- the started-fine marker counts as success when the previous attempt reached the launch: the failure count goes to 0, so
+  automatic start (`auto=1`) keeps going after `max_fails` starts;
+- the next-boot marker keeps that start on BB10: no chooser, a toast, `last` says `bbos: chosen in Android (Restart to BB10
+  in Android, marker on the internal storage)`. A plain restart in Android leaves no such marker, so with `auto=1` Android
+  comes back after the countdown.
+
+The chooser never writes `marker.img`. Each marker is used once: its nonce goes to `state/marker.seen` (`ok=`, `next=`), and
+a marker whose nonce is recorded there is an old one ("already used" in the log). A marker without a valid token is ignored
+and its nonce recorded. Writing nothing keeps the file's place on the eMMC and its contents as the installer left them, and
+nothing has to reach the eMMC before a handoff. Only root on BB10 can write the file (`/var/bb2droid` is `0700` root), and on
+Android only root through the device, so the token mainly keeps a marker made without the key from counting.
+
+`status` prints the marker key's state and one line: the header against `state/marker.key`, and each marker as `none`,
+`new` (not used yet), `old` or `bad (<reason>)`. `go` judges the previous attempt the same way but leaves the next-boot
+marker for the boot flow. Host tests S80 to S84.
+
 ## Turning off and removal
 
 - Off: `boot-chooser.sh disable` creates `state/disable`, reduces `data/trusted` to `boot-chooser.sh` alone and stops `serve`.
@@ -148,6 +188,66 @@ The card's first partition is writable by BB10 apps, which is why a marker witho
   deletes `data/`, `init/` and `stage/`. `state/` (settings, logs, bundle, key) is kept unless the argument `all` is
   given, which deletes all of `/var/addons/bb2droid`.
 - Trust registrations live in kernel memory and disappear at the next reboot.
+
+## `go` over SSH
+
+`go` started from a root shell (by hand or from a computer) ends with a toast instead of a notice that waits for OK. The
+result is in `boot.log` and `state/last`. The process and its flow lock end within seconds of the result, so a computer can
+start the next run at once, for example `set armed 1` and an armed `go` right after a rehearsal passed. The boot flow and the
+app keep their notices as before. Host tests S76 and S76b.
+
+`boot-chooser.sh cancel` also ends the wait of any flow's final notice, and takes the cancel file with it. With no flow running
+it leaves no file. A file from before is deleted when the next flow starts, so it never stops that flow (S78 to S78c).
+
+## Restarting BB10
+
+```sh
+sh /var/addons/bb2droid/data/boot-chooser.sh restart
+```
+
+This asks BB10 for a clean restart, the same one the power menu's Restart does. It writes one `shutdown` command (`reason`,
+`shutdownType` 0 = reboot) to coreServices2's shutdown service, `/pps/services/power/shutdown/control`. That service runs
+`/base/scripts/shutdown.sh`. The value 1 would power the phone off, and 2 is a warm restart (both read from coreServices2).
+While an Android flow runs the command is refused, since the PMIC watchdog may be paused. Cancel the flow first. After
+the restart, AutoRoot's root chain comes back 2 min 20 s to 2 min 40 s after BB10's boot time, and then the boot flow
+starts. With `devmode_on=1` Development Mode is then on again, but `blackberry-connect` must be run again on the computer.
+Host test S77. Read from the phone's binaries; not yet run on a phone.
+
+## Settings for test phones
+
+These settings are off by default. They lower the phone's protections so that a computer can restart the phone and get back in
+without anyone touching it. Turn them on only on a test phone that holds no personal data. You change them from a root shell
+(`sh /var/addons/bb2droid/data/boot-chooser.sh set <key> 1`), never from the app. Each one stands alone.
+
+- `locked_ok=1`: the boot flow does not wait for the unlock. Its automatic start goes on behind the lock screen, and a lock
+  that comes during the countdown does not stop it. An unknown lock state still never starts Android by itself. `go` over
+  SSH never looked at the lock and is unchanged. The app's Start Android is still refused while the phone is locked.
+
+  Why the lock stops the flow by default: upstream's history (imported in one commit) and its issues give no reason of their
+  own, so the reasons below come from the code and its comments. First, a phone in someone else's hands must not be
+  switchable to Android from its lock screen. A `dev` image has no Android lock screen after installation and a root shell on
+  the USB serial port ([docs/security.md](../../docs/security.md)). Second, a countdown on a locked phone may have nobody
+  watching it, and the person who walked away cannot see the dialog or hold the key that stops it. Upstream also notes
+  ([#10](https://github.com/meowingwhitey/bb2droid/issues/10)) that on a phone with a passcode the root chain starts only
+  after the first unlock. In that case this setting changes nothing at boot.
+
+  The handover needs a lit screen: the panel register `0x00801614` must read `0x3`. With the panel off, Android's picture
+  stays dark ([docs/status.md](../../docs/status.md)). The wake that comes before the switch also lights the panel on the lock
+  screen, but that is not yet checked on a phone. The lock screen may turn the screen off sooner than BB10's screen timeout,
+  and the recheck after the wake takes several seconds (with `storage=emmc`, a new map). So with `locked_ok=1` the panel is
+  read once more right before the switch, and the screen is woken up to three times. If the panel stays off, the switch is
+  stopped and BB10 stays on. Host tests S74 to S74f.
+- `devmode_on=1`: Development Mode comes back on at every boot, right after the boot flow's first lines. BB10 switches it
+  off at each restart, and before this someone had to switch it on again in Settings. The switch belongs to coreServices2's
+  devmode service (`/base/lib/dll/csdevmode.so`). It serves the PPS object `/pps/system/development/control`, which is
+  owned by root (`0660` plus ACLs). Its `enable` command takes no parameters, and the state shows in
+  `/pps/system/development/devmode` (`dev_mode_enabled`). Settings asks for the device password before it sends that
+  command, but the service itself does not, so the boot flow sends `msg::enable` as root without the password. Then
+  `qconnDoor` opens SSH on the USB network as it does after the Settings switch, and the service's own 10-day timer runs.
+  `blackberry-connect` on the computer still needs the device password to send its SSH key. A command that does not take
+  effect within 5 s is only logged. The boot flow runs only when the chooser is on, so after `disable` Development Mode
+  stays off at the next boot. Host tests S75 to S75e. Mechanism read from the phone's binaries on a Classic with
+  10.3.3.3216; switching it this way is not yet run on a phone.
 
 ## Build
 
@@ -177,14 +277,18 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
 `loksh`, `mksh` and `procps`). It runs:
 
 - `hosttest/sum-test.sh`: `sha256-file.c` built for the host, compared with `shasum -a 256`;
-- `hosttest/install-test.sh`: `device-install.sh` with the phone's paths inside the container, once per shell;
+- `hosttest/install-test.sh`: `device-install.sh` with the phone's paths inside the container, once per shell (its stand-in
+  for the stock installer service answers a job object only when it was 0666 from the moment it existed);
 - `hosttest/start-test.sh`: `start.sh` with the phone's paths inside the container and a stand-in `boot-chooser.sh`,
   once per shell: what it starts with the chooser on, turned off, with folders that are not root-only;
 - `hosttest/run.sh`: a syntax check of the scripts, then `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
   once per shell. S60 to S67 and S69 cover `storage=emmc` with an `emmc-map` stand-in that prints a canned map: a rehearsal and a
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
-  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`).
+  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
+  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice,
+  S80 to S84 the markers on the internal storage (five files mapped, the started-fine marker, used once, forged ones refused,
+  the next-boot marker, a missing `marker.img`, `status` and the app's info line).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

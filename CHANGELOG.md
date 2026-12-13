@@ -11,6 +11,79 @@ are in UTC.
 
 ## [Unreleased]
 
+Upstream's work of 2026-12-11 and 12-12 (meowingwhitey/bb2droid, its `main` up to 3c89f06 and its branch `next/1213`
+up to 23ad43d, by meowingwhitey), taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
+upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. The kernels were built and checked on the
+computer; none of it has run on this fork's phone.
+
+### Added
+
+- Kernel, both Android configurations: upstream's notification LED driver (patch 0186, upstream 0142 of `next/1213`)
+  in place of the fork's of patch 0094: LPG banks 5, 4 and 3 with the gates in PMIC 0x12D, taken from BB10's own
+  driver, levels and blinking. Still off unless the command line has `q20_led=probe` or `q20_led=on`; no boot
+  configuration has it. ARM assembler AES for dm-crypt (patch 0187, upstream 0144).
+- Q20 Camera Test (`tools/camera-test-app`, upstream aa98ee8): preview of each camera with a rotation override, JPEG
+  stills and what the camera service reports. Built into `dev` images with the camera HAL3 (`Q20_CAMERA_HAL=camera`),
+  with a minimum SDK of 30 here.
+- Tools: `ims-call` (one voice call over IMS) and `imsd` (stays registered, places and takes calls) with the AMR and
+  AMR-WB codecs of opencore-amr and vo-amrwbenc (THIRD-PARTY-NOTICES.md A9), more `ims-reg` options, both IP families
+  in `qmi-query data`, and `tools/selinux/denials.sh`, the denial list of a running phone.
+- The Android 12L tree the fork keeps: upstream's device SELinux policy and its optional, untried encryption of
+  `/data`. The Android 11 images do not have either: their `q20-boot.sh` has more steps for the policy to cover, and
+  their `data-grow` step fills the partition the encryption footer needs.
+
+### Changed
+
+- Camera HAL3 (`dev` images with the test kernel): both cameras report sensor orientation 0, so previews are upright
+  (upstream measured 90 and 270 turning them).
+- Boot chooser: the button, the key and the cancel file are read between the export tries at the TrustZone pet
+  (upstream cfbfbff). `handoff.sh` says at its start that the screen must stay on and reports an unreadable display
+  register as such (upstream 625ccb9). `serial-push.sh` stops when the computer gives no MD5 sum (upstream f9b3cea).
+  `tools/perf` reads the chooser's export-at-the-pet log line.
+- Android 11: the lights HAL's seven LED files are given to the system user through `/sys/class/leds/red/device`, and
+  only the LED class devices and the four blink files get the label `sysfs_leds` (upstream 69d1467).
+
+### Fixed
+
+- Kernel, release and test configurations: the capture copy keeps a read within the room of the DSP buffer (patch
+  0184, upstream 0139, a fix on patch 0114): a length the DSP reported past the buffer made the copy read beyond it
+  into user space. The FunctionFS closed callback takes the mutex of the device it was bound to (0183, upstream 0137,
+  on 0092). A touch lights the keyboard from boot, not only after the first five minutes, and the touch thread takes
+  no keypad lock (0185, upstream 0141, on 0115). `free_one_page()` reads the pageblock type again under the zone lock
+  (0182, upstream 0135, whose bounded CMA allocations for the camera capture are in the test configuration only).
+
+## [0.2.1-testkeys] - 2026-12-11
+
+The Quick Settings and the notifications in the look of Mora 10 Launcher, the default home, and a shade lighter than the
+stock one on this phone, which renders in software. Like 0.2.0, the `standard` flavour for the internal storage, signed
+with the public AOSP test keys; the kernel and the BB10-side tools are those of 0.2.0, the system and vendor images are
+new. It ran on one phone, installed over the 0.2.0 installation whose user data was kept
+([README.md](README.md), Status).
+
+### Added
+
+- Fork, SystemUI patch `frameworks_base-q20-qs-key-tiles.patch` and the device overlay: the Quick Settings and the
+  notifications in the look of Mora 10 Launcher. A panel floating under the status bar (28 dp from the top instead of
+  48), tiles drawn as keys with their name inside, a collapsed row of six keys over a brightness key, Wi-Fi and
+  Bluetooth as wide keys showing the network or the device, a brightness key that goes under, over, left or right of
+  the tiles, a row with the next alarm and the ringer modes, notifications as separate rounded cards without the
+  section titles and the Manage button. The editor picks the brightness position and makes a key wide or narrow with a
+  touch (settings `q20_qs_brightness_position`, `q20_qs_wide_tiles`). Lit keys take the system's accent colour; the
+  framework overlay makes the launcher's azure the default accent in place of LineageOS's teal. Everything is off
+  unless the overlay sets `config_q20KeyTiles`. The shade is also lighter than the stock one on this phone, which renders in software: no
+  shadows, no ripples, no icon tint animations, no slow brightness glide, no shared notification background. On the
+  phone, five pull-downs a run: frame time median 36 ms stock, 22-23 ms with the patch (90th percentile 48 against
+  34-36 ms, 99th percentile 750 ms against 42-93 ms). Tried by putting each built SystemUI over the running system, then
+  in this release, installed over 0.2.0 with the user data kept (median 22-23 ms, 99th percentile 46-48 ms).
+
+## [0.2.0-testkeys] - 2026-12-11
+
+The internal storage and the Wi-Fi move their data by DMA (the BAM of their controllers) instead of through the CPU,
+which removes the lag of app installations: the first two entries below. Like 0.1.0, the `standard` flavour for the
+internal storage, signed with the public AOSP test keys; it ran on one phone, installed over a development installation
+whose user data was kept ([README.md](README.md), Status). Upstream's newer work that this release carries is in the test
+kernel and the `dev` flavour only, and off here.
+
 ### Added
 
 - Fork: boot chooser setting `unconf_ok_s` (default 0 = off). With storage=emmc there is no
@@ -22,6 +95,179 @@ are in UTC.
   yet run on a phone.
 - Fork: the background map's wait at boot and the full map's timeout raised from 30 s to 120 s
   (the map of the real eMMC images takes about 45 s; the test and the docs now match the code).
+- Fork, kernel 0180: the eMMC's data through the controller's BAM (`q20_emmc_dma=on`, off by default). The kernel moved
+  every byte of the internal storage through the SDCC FIFO with interrupts off on CPU0, which is what made app
+  installations lag. SDCC1 now takes the BAM path that the microSD has had since patch 0051: the BAM is read once at the
+  handoff and checked, the SPS core is registered (or the microSD's is used), SDCC1 gets its DML and BAM, a failure among
+  the first 64 transfers or the fourth in all puts it back to PIO, and a probe that fails with the BAM registers SDCC1 again
+  for PIO before the ramdisk opens it. The write fence is unchanged and still decides on every request before the
+  controller sees it. On the phone on 2026-12-11 (test kernel, `dev` image, same boot, cache dropped): 64 MiB read from
+  `/system` in 3.2 and 4.9 s against 19.7 s in PIO, 64 MiB written to `/data` and synced in 3.4 s against 19.2 s, more than
+  30000 BAM transfers with no failure, system and vendor read back with the SHA-256 of the release, a random file written
+  and read back from the disk unchanged, `sys.boot_completed` at 61 s of uptime against about 100. The switch is on in
+  `default-emmc.json` and `development-emmc.json`; the release kernel ran with it too (64 MiB read in 1.6 s, written and
+  synced in 3.1 s). `make-atags.py` knows the switch and refuses it for a
+  kernel without `CONFIG_MMC_MSM_SPS_SUPPORT`; `check-image.py` has the new mappings and symbols.
+- Fork, kernel 0181: the Wi-Fi chip's SDIO data through the BAM of SDCC4 (`q20_wifi_dma=on`, off by default). Like the
+  eMMC, the Wi-Fi bus moved every byte through the FIFO with interrupts off on that core. SDCC4 is registered with its DML
+  and BAM, the SPS core of the microSD or the eMMC is used when one is up (otherwise one is registered), a probe that
+  fails with the BAM is followed by SDCC4 again for PIO, and the same watch as the eMMC's puts the host back to PIO after a
+  failure among the first 64 transfers or the fourth in all. Transfers of 64 bytes or less stay PIO. On the phone on
+  2026-12-11 (test kernel, `dev` image, 5 GHz at 150 Mbit/s, switching between PIO and BAM in the same boot): uploads
+  to a computer on the same network 5.0-6.2 MB/s against 3.0-3.4 in PIO with the CPU busy 21-28 % against 51-79 %;
+  downloads from the internet 6.5-7.9 MB/s against 5.1-6.4 with the softirq time down from about 40 % to 15 %;
+  more than 900000 BAM transfers with no failure, eight switches between the modes. The limit of a download is no
+  longer the CPU (bcmdhd's `dhd_dpc` thread works 41 % of a core and waits on the bus for the rest). The switch is on in
+  `default-emmc.json` and `development-emmc.json` (the microSD files keep the Wi-Fi in PIO: that pairing has not run); the
+  release kernel ran with it too, with no failed transfer in more than 240000.
+
+None of the entries that follow has run on this fork's phone. They are upstream's work
+(meowingwhitey/bb2droid, commits of 2026-12-08 to 2026-12-11, by meowingwhitey), taken into `main`
+on 2026-12-11 and adapted where the fork differs; upstream ran most of it on its own phone.
+
+- Test kernel (`q20_android_test_defconfig` only; each part off without its boot word): kernel
+  patches 0154-0178. Standby while blanked (`q20_standby=`, upstream 0108, 0115); camera capture
+  through CSI, ISPIF and the VFE with V4L2 nodes (`q20_cam=v4l2`, `v4l2,pll2`; upstream 0111-0113,
+  0122), its power hold in `board-q20-campower.c`; the modem BB10 left running: QMUX control
+  channels as `/dev/smdcntl0-9` behind a QMI allow-list, packet data over the A2 BAM-DMUX as
+  `rmnet0` and `rmnet1`, SMS, call control and IMS messages behind `q20_modem_allow=`
+  (`q20_modem=`, upstream 0116-0121, 0123, 0124, 0129-0134); the voice of circuit-switched calls
+  through the audio DSP (`q20_audio_voice=on`, upstream 0125-0128). `check-image.py`,
+  `check-android-config.py` and `make-atags.py` carry upstream's rules for all of it.
+- Android 11, `dev` flavour only: upstream's QMI RIL as `libril-q20` behind `Q20_WITH_TELEPHONY=true`
+  (data held until `setprop vendor.q20.ril.data on`; SMS and calls with the kernel's
+  `q20_modem_allow=wms,voice`), the call voice of the CAF audio HAL (upstream's two patches, the
+  earpiece and voice-call paths) behind the same switch, and upstream's camera HAL3 as
+  `Q20_CAMERA_HAL=camera` (`camera.q20v4l2`, with upstream's YUV buffers in gralloc.q20ion for such
+  an image). All need the test kernel. The `standard` flavour refuses telephony, the voice and the
+  HAL3.
+- Tools: `tools/camera-probe` (camera finder for BB10, frame tools), `tools/ims-probe`, the data
+  call and NAS reads of `tools/modem-sim` (`modem-data.sh`), the wakeup measurement of `tools/perf`,
+  a serial watcher that reopens a port that stopped delivering.
+- The Android 12L tree the fork keeps is upstream's of 2026-12-11.
+
+### Changed
+
+- Fork: kernel patch 0179 keeps the voice gate of patch 0169 out of a kernel without the voice
+  driver, so the release kernel, which has sound here, has the audio code it had: built from
+  patches 0001-0179 it has the symbols of the one of 0001-0153, and differs only in an argument of
+  two log messages.
+- The standard flavour fixes `Q20_WITH_TELEPHONY=false` and refuses `CONFIG_SND_SOC_VOICE` and
+  `q20_audio_voice=` on the command line (as upstream).
+
+- README: a step-by-step guide at the top, from rooting the phone to starting Android. Its first
+  step names where the AutoRoot autoloader comes from, the AutoRoot authors' Telegram channel
+  (<https://t.me/bb10root>), which is their work and not this project's; `docs/install.md` and the
+  credits name it too.
+
+## [0.1.0-testkeys] - 2026-12-11
+
+The fork's first release: Android 11 (LineageOS 18.1) on the BlackBerry Classic, on its internal storage, as the `standard`
+flavour signed with the public AOSP test keys. It holds everything below, upstream's work that was never released on its own
+included. It ran on one phone ([README.md](README.md), Status).
+
+### Added
+
+- Fork: a release for the internal storage says how many entries the write fence of its kernel
+  takes. `tools/release/assemble.py` writes `emmc_fence_entries` into `release.json` (and
+  `release-info.txt`), read from the patch series the kernel was built from: the last value a
+  patch gives `Q20_EMMC_MAX_EXTENTS`, 64 today. `installer/lib/release.py` takes the key as an
+  optional one (a number from 1 to 4096; anything else refuses the release) and offers it as
+  `Release.emmc_fence_entries`. The installer's own count of a user data's pieces still uses 64,
+  the smallest table of the series; reading the release's number comes with the kernel patch
+  that makes the table larger. A release for the card alone does not carry the key.
+- Fork: the Adreno user-space driver is out of the images that are published, and the installer
+  brings it. Its ten files come from a repository that states no licence for them, so a `standard`
+  image is now built without them (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for the flavour;
+  `assemble.py` refuses a `standard` vendor image that holds one, told by the SHA-256 values of
+  the image's files in the build record). Not run on a phone yet in either state.
+  - The installer (`lib/gpudriver.py`) fetches the files for the `standard` flavour from the
+    source and commits the build uses, takes each only with the size and SHA-256 of
+    `lib/profile.py`, keeps them in `cache/gpu-driver/`, and has BB10 write them, compressed, into
+    the firmware area after its own Wi-Fi and Bluetooth files (3 MiB as before; the driver takes
+    1.9 MB of the 2.6 MB that were free). `--gpu-driver FOLDER` takes them from a folder,
+    `--without-gpu-driver` takes none. A file that cannot be had refuses the run before the phone
+    is changed; a dry run fetches nothing; `uninstall` clears the area and the driver with it.
+  - Android 11 tree: the vendor image has a link at each file's path into a tmpfs;
+    `q20-boot.sh firmware-import` unpacks the files there at boot and keeps them only when all ten
+    match `/vendor/etc/q20-gpu-driver.txt`. Without a complete driver
+    `androidboot.q20.gfx=adreno` falls back to `sw` (SwiftShader) with the software path's
+    settings, and the kernel log says so. init's graphics actions moved from early-init, init and
+    post-fs to late-fs and act on `vendor.q20.gfx`, the path in use.
+  - One set of values in three places, compared by host tests: `installer/lib/profile.py`, the
+    device tree's `gpu-driver/q20-gpu-driver.txt`, and the build's
+    `proprietary-files-graphics.txt`. `docs/install.md` ("The GPU driver") says what is fetched
+    and from where; `THIRD-PARTY-NOTICES.md` (D1) says where the files end up.
+- Fork: upstream's `tools/modem-sim` (BB10's SIM and network status with identifiers masked, a
+  read-only list of the modem's QMUX channels, a status client that writes only when approved),
+  with its host test in CI. Developer tools for the telephony plan in
+  `docs/hardware/telephony.md`; nothing in the images uses them. `serial-query.py --dir` copies
+  `qmi-query` elsewhere than `/tmp`, for the root shell of a dev Android image.
+- Fork: `tools/cal-check`, check C of the telephony plan: hashes of everything below `user0`
+  (calibration, per-phone data, BB10's OS and the modem firmware) taken twice within one Linux
+  run and compared on the phone, read-only, printing `same` or the names of the changed areas and
+  never a hash. Not yet run on a phone.
+- Fork: the Android 11 tree's telephony switch (`Q20_WITH_TELEPHONY`, off) is wired for the port of
+  upstream's QMI RIL: the RIL module `libril-q20` and its library path, the QMUX device nodes for
+  the radio user only with `androidboot.q20.modem=on`, their SELinux label, the radio HAL in the
+  VINTF manifest without the OEM hook, mobile data and roaming off by default. A build with the
+  switch stops until the RIL is ported. Images without it do not change.
+- Fork, kernel 0153: the write fence of the internal storage takes 256 allow entries instead of 64
+  (`Q20_EMMC_MAX_EXTENTS`, 2 KiB of bss), one per extent of userdata and the marker file, so a
+  userdata up to the 12 GiB the installer offers fits. Nothing else in the fence changes: the same
+  checks, the same seal, the same user0 bounds. The installer believes a larger table only when the
+  release says so (`emmc_fence_entries` in `release.json`); otherwise it assumes 64. Not yet run on
+  a phone.
+- Fork: Android's user data on the internal storage can be made bigger without losing it:
+  `install --storage emmc --userdata-gib N` with a larger N grows `userdata.img` in place
+  (`emmc-map grow`, `DCMD_FSYS_PREGROW_FILE` on the existing file, in-place mode), proves the new map
+  and puts it into the boot bundle; at its next start Android checks its ext4 file system and grows
+  it to the new size before `/data` is mounted (`q20-boot.sh data-grow`: `e2fsck -f -p`, then
+  `resize2fs`). A smaller N is refused, an interrupted run continues. The installer now counts the
+  entries the kernel's write fence needs (one per extent of userdata and the marker file; the fence
+  takes 64): it refuses a plan over that before writing anything, and a proved map over it is not
+  recorded. Before, a userdata above about 7 GiB, which the installer accepted up to 12 GiB, needed
+  more entries than the fence takes, so Android could not start (read from the code, not seen on a
+  phone). Host-tested; not yet run on a phone.
+- Fork: "Android first" on the internal storage. A fifth file, `marker.img` (1 MiB), made and mapped
+  by the installer, carries the boot chooser's markers: its header holds the chooser's secret marker
+  key, written on the phone. `q20-emmc-init` lets its extents through the write fence next to
+  userdata's (the fence's rules are unchanged) and maps it as the writable dm device `marker`.
+  Android writes a started-fine marker 60 s after `sys.boot_completed=1`, so the chooser's failure
+  count goes back to 0 and its automatic start keeps going, and "Restart to BB10" in the power
+  menu's restart submenu (a SystemUI patch of the Android 11 series) writes a marker that keeps the
+  next start of BB10 on BB10. The chooser reads both at the next start of BB10, uses each once by
+  recording its nonce, and never writes the file. An installation from before gets the file at the
+  next `install`. Host-tested (chooser S80-S84, installer, android `Marker`, emmc-init); not yet run
+  on a phone.
+- Fork: a `standard` release can be signed with the public AOSP test keys when it says so, by the
+  maintainer's decision of 2026-12-10 for the project's public releases. It takes two requests:
+  `BB2DROID_TEST_KEYS=1` for the Android build (no key folder with it; the images then say
+  `ro.build.tags=test-keys`) and `--test-keys` for `tools/release/assemble.py`, which then requires
+  the AOSP test platform certificate, that tag, a build record of the build's default keys, a
+  version ending in `-testkeys` and a folder name containing `test-keys`, and writes
+  `signing=aosp-test-keys` into `release-info.txt`. Without both, the AOSP test keys stay refused
+  for `standard`, and every other rule of the flavour is unchanged. `docs/security.md` (item 1 of
+  the minimum bar) says what such a signature is worth: anyone can make it.
+- Fork: upstream's kernel fixes and charging by meowingwhitey (upstream commits fb71b43 and
+  73728bb), as kernel patches 0142-0147, not yet run on this fork's phone. Both kernels get the
+  USB serial fix (a shell on ttyGS0 no longer hangs after two quick USB re-plugs) and the CMA fix
+  (cma_mutex unlocked once per allocation). The test configuration gets the torch without the
+  chip timer (no stop at 23 s, the chip's supply off at a panic) and charging the way BB10 does
+  (`q20_charge=on`: 425/1075 mA by temperature, end of charge in software, 8 hours at most, off
+  until reboot on any surprise). 0145 is upstream's 0109 without the standby option. The
+  development boot configurations carry `q20_batt=on,rt,adc q20_charge=on`. `check-image.py`,
+  `check-android-config.py` and `make-atags.py` check them as upstream's do; `check-image.py`
+  also takes a value of the SDCC1 range inside `kallsyms_names` for name bytes, as its IMEM item
+  already did. The boot bundle host test checks `development.json` against a stand-in test
+  kernel (upstream's b5b22c1).
+- Fork: upstream's WebView change (upstream commit 2a59e11) in the Android 11 tree
+  (`devices/classic/android-11/device/webview/`), not yet run on a phone. The system WebView's
+  GPU context may fall back to OpenGL ES 2.0 on the Adreno 225, WebGL and WebGPU stay off for
+  web pages, and an overlay keeps the system WebView the only provider. Upstream wrote it for
+  Chromium 158. The four instructions were found again in LineageOS 18.1's Chromium 156, with
+  the same bytes and checked by the strings of their functions. The script also takes the zeros
+  that put the 156 APK's signing block on a page.
 - Fork: `Q20_CAMERA_HAL := donor` in the Android 11 tree (dev flavour only, not built yet,
   `docs/hardware/camera.md` section 7b). Motorola's HAL1 camera stack (Moto X 2013) is fetched
   at build time and checked by sha256, never published. It comes with shims for its old symbols,
@@ -127,6 +373,23 @@ are in UTC.
     in its name in the manifest, the boot chooser's run folder created, a folder of older tools
     alone no longer taken for an older installation; `finish` starts the boot chooser's
     service; a lock that cannot be released is reported with the option that breaks it.
+- Fork: upstream's release zip and guided installer by meowingwhitey (upstream commit cd6b5d5),
+  in this fork run against the fake phone only. `tools/release/package.py` packs a release
+  folder, the installer, the licence texts, `README.txt`, `SHA256SUMS` and a macOS launcher,
+  `Install bb2droid.command`, under one folder, with the same bytes from the same inputs, and a
+  `.sha256` file next to it. A `dev` release is packed only with `--allow-dev`. The launcher
+  checks for `python3` and runs the new `installer/bb2droid guided`, which asks once for the path
+  of the SSH key, shows `status` and a dry run, lists the phrases to type, installs after `yes`,
+  waits for the phone to be unlocked before the app, and ends with what to do next.
+  `install --release` also takes the zip: it is checked before anything is unpacked and before
+  the phone is contacted. What the fork changes: the zip carries the installer's files for the
+  internal storage, and `install --release <zip> --storage emmc` works as with a folder;
+  `guided` and the launcher install on the microSD card only and refuse `--storage emmc`; a
+  `standard` release that says it is signed with the public AOSP test keys
+  (`signing=aosp-test-keys`) is packed for publication, with `-test-keys` at the end of its top
+  folder, a zip name that must contain `test-keys`, and a `README.txt` that says what the
+  signature is worth; `README.txt` names the fork's repository and the Android version of the
+  release.
 - `tools/release/assemble.py` makes the release folder the installer takes from finished build
   outputs. It builds nothing: it checks the kernel, the ramdisk and the images against their
   build records and the flavour's rules, makes the ramdisk and the boot bundle, writes
@@ -186,6 +449,74 @@ are in UTC.
 
 ### Changed
 
+- Fork: item 11 of the minimum bar for a `standard` image is rewritten, and `assemble.py` now
+  requires what it refused. The item asked for "a finite watchdog deadline so that a hung Android
+  returns to BB10", and `assemble.py` refused `q20_wdt_max=0`. But `q20_wdt_max` is a maximum
+  uptime: with a number N the kernel stops petting N seconds after boot and the phone is reset
+  within 45 s, healthy or not, and a command line without the word gets the kernel's default of
+  240 s. So the old wording asked for a setting that resets every healthy phone, and accepted a
+  command line that resets it after five minutes. Now a `standard` command line must have
+  `q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet`, each exactly once
+  (`required_command_line` in `flavours.json`): the kernel pets its three watchdogs itself and for
+  ever, and a kernel that stops (panic, oops, soft lockup, stopped timers or work items) returns
+  the phone to BB10 within about a minute. `default.json` and `default-emmc.json` already had the
+  four words, so a `standard` release now assembles from them. What the item does not give is
+  said in `docs/security.md` in plain words: a hung Android with a live kernel is reset by
+  nothing, and the way out is the power key held for about 15 seconds. A watchdog that Android
+  has to renew is on the roadmap in `FORK.md`.
+
+- Fork: `default.json` and `default-emmc.json` name the copy of logcat into the kernel log as off
+  (`androidboot.q20.logkmsg=0`). A `standard` image never started it, but `assemble.py` refuses the
+  word `=1` for `standard`, so no release could be assembled from the two files. A host test
+  checks that neither has a word of item 5 of the minimum bar. `q20_wdt_max=0` is still refused.
+
+- Fork, kernel 0150 and 0151: the torch and charging are in the release kernel and the `standard`
+  flavour, after both ran on the fork's phone with the test kernel on 2026-12-10.
+  - Torch (without the chip timer, kernel 0143): the Quick Settings tile switched it, and through
+    sysfs it stayed on for 35 s and went off on request, with no fault, bus error or failed
+    read-back. Before, the chip ended it at 23 s.
+  - Charging (`q20_charge=on`, kernel 0144-0146): at 100 % with the cable in, 4334 mV, 75 mA going
+    in, 25.2 °C from the ADC; 40 writes, no error, no refusal, no fail-safe.
+  - **Known, the next fix:** on a full battery the supervisor starts a charge again about every
+    40 s (10 starts and 10 end-of-charge stops in 405 s). Its start threshold, VDD_MAX - 60 mV =
+    4290 mV, is above the voltage the full cell rests at (about 4278 mV). Every write is one of
+    BB10's values, but the cell is held near 4.33 V and Android's charging state flips with it. A
+    rest after an end of charge is to follow.
+  - `q20_android_defconfig` builds `CONFIG_Q20_TORCH` and `CONFIG_Q20_CHARGE`, with no code change;
+    `default.json` and `default-emmc.json` carry `q20_batt=on,rt,adc q20_charge=on q20_torch=on`
+    and now differ from the development ones by the USB shell word alone.
+  - The torch-only camera HAL is the default of both flavours. One more release rule changes with
+    it: `flavours.json` fixes `Q20_CAMERA_HAL=torch` for `standard` (it was `none`); the donor HAL
+    stays refused for it.
+  - `check-image.py` and `check-android-config.py` apply every torch and charge rule to both
+    Android profiles. One rule is written per profile: the charge hook of the screen-off polls
+    must be called by the screen-off code in the test kernel, and by nothing in the release
+    kernel, where that code stays a test aid.
+  - The boot bundle host test expects the release kernel to take `development.json`, which has no
+    test-only kernel word left, and checks the refusal with `q20_screenoff=on` added to a copy.
+  - Not tried on the phone: a charge from a low battery to its end, the temperature rows outside
+    18-42 °C, the torch's 300 s limit and its supply cut at a panic. The release kernel and a
+    `standard` image have not been booted on a phone.
+- Fork, kernel 0148: the speaker and the microphone are in the release kernel and the `standard`
+  flavour. They ran on the fork's phone with the test kernel and `dev` images (2026-12-08 and
+  since). `q20_android_defconfig` now builds the same sound code (SLIMbus, the WCD9310 core, the
+  card `q20-classic-snd`), with no code change; `default.json` and `default-emmc.json` carry
+  `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`; the CAF audio HAL is the
+  default of both flavours (`Q20_AUDIO_HAL=stub` still builds the silent one).
+  `check-image.py` and `check-android-config.py` apply every sound rule to both Android
+  profiles: no voice path, no DSP loader, no ADSP RPC, the reviewed PMIC, FIFO, IPC, SLIMbus and
+  amplifier writes. One release rule is removed: `flavours.json` no longer makes the `standard`
+  flavour refuse a kernel with `CONFIG_Q20_AUDIO_PROBE` ("codec probe over SLIMbus, a test aid").
+  The sound card needs that option (`CONFIG_Q20_AUDIO_PLAY` depends on it), so it cannot stay off
+  in a kernel that has sound; no other rule of the flavour changes. The release kernel and a
+  `standard` image have not been booted on a phone.
+- Fork: the development boot configurations no longer carry `q20_cam=stack`. The unfinished
+  camera stack took 64 MiB for a heap nothing used and registered a camera server whose probe
+  failed, and a query of its media device then panicked the kernel. The kernel code is unchanged
+  and still starts with that word. "Without a `q20_cam=` word no camera code runs" was wrong: the
+  camera core's gesture initcall runs in every test kernel, and without the camera server it
+  panicked 0.29 s into the boot (see "Fixed", kernel 0149). The torch (`q20_torch=on`) and the
+  torch-only camera HAL are not affected.
 - Fork, kernel 0131: WFI after the SPM check (`CONFIG_Q20_IDLE`, patch 0092) is built in the release
   kernel too, and `q20_idle=wfi` is on the release command lines (`default.json`,
   `default-emmc.json`) and the development eMMC one. Tried live on a phone: the cores idle in WFI
@@ -272,6 +603,67 @@ are in UTC.
   fuel gauge over USB the screen-off current (154-263 mA) moved with the CPU frequency inside
   a round but not between screen on and off, so a clean comparison waits for the phone on
   battery alone.
+- Fork: a run of the installer that goes on after an interrupted one puts the chooser back to
+  rehearsal mode when it places tools or a boot bundle, as an update does. Such a run finds the
+  manifest state `installing`, did not count as an update, and left an armed chooser armed with a
+  boot bundle that had not run on the phone (a phone on 2026-12-11, after a growth of the user
+  data whose first run lost its connection: a start meant as a rehearsal was the handoff). The
+  last lines of `install` now say rehearsal mode only for a first installation or when this run
+  made it so, and otherwise that the armed setting was left as it was; before, they said
+  `armed=0` after every run.
+- Fork: a grown user data stayed at its old size on the phone. `q20-boot.sh data-grow` checked the
+  file system and then `resize2fs` refused it with "Please run 'e2fsck -f' first" (a phone on
+  2026-12-11, userdata grown from 6 to 8 GiB: the file system stayed at 1572864 blocks, was
+  checked again and mounted, with its files). The phone has no clock before `/data` is mounted, and
+  `e2fsck` does not record a check made at a time before 2010, so the last check always looked
+  older than the last mount. `resize2fs` now runs with `-f`, right after the check has passed.
+  `android/hosttest` has the case with real e2fsprogs: a check that is not recorded, a refusal
+  without `-f`, and the grown file system with its files.
+- Fork: through Development Mode and a root helper, a command that failed before it had read its
+  data left the data to the helper's root shell, which would read on and take it for commands: up
+  to 64 MiB of an image after a refused `emmc.sh put`, an uploaded file whose target could not be
+  made, the rest of a script. The line the installer sends now ends with `exit`
+  (`installer/lib/transport.py`), and so does the line of `tools/host-run/devmode-root.py`. Root
+  SSH was not affected: there the unread data goes with the connection. Found by reading the code;
+  no run on a phone showed it. The installer's host test shows it with a real shell, with the word
+  and without it. Not run on a phone.
+- Fork: the release boot configurations, `default.json` and `default-emmc.json`, no longer carry
+  `androidboot.q20.stayon=0`. The word, in these files since upstream's import, put the screen
+  time-out back to 60 s and staying awake while powered back to off after every boot, so a time-out
+  chosen in Settings lasted only until the next start, where the `standard` flavour's definition
+  says the time-out is left as the user sets it. Without the word a `standard` image takes its
+  default, `keep`. The development configurations keep the word. Of a release only the boot
+  bundles change, not the images. `android/hosttest` now checks that the release configurations
+  give none of the flavour's init defaults another value. Not run on a phone.
+- Fork, kernel 0152: the charge supervisor rests after an end of charge. On the phone on
+  2026-12-11 (test kernel, battery full, USB connected the whole time) that gave 1 start and 1 end
+  of charge in 1919 s, `rest_starts 0`, resting for 1878 s with the cell at 4286 mV, above VBATDET;
+  not tested: that taking the cable out and putting it back ends the rest.
+  Before, it had started a charge on a full battery about every 40 s, because its start
+  threshold (the cell below 4290 mV) is above the voltage a full cell rests at. The threshold now
+  counts once per source, as a stand-in for BB10's "a source appears". After a charge has ended
+  by itself a new one starts only on VBATDET_LOW, BB10's own trigger, no sooner than 30 minutes
+  later, or with the cell below 4220 mV, until USB is removed. The 30 minutes are the fork's own
+  guard. No new register write. `kernel/msm8960/charge-rest-test.py` checks the decision on the
+  host (53 items) and runs in CI; `/proc/q20_charge` shows the rest and counts `rest_starts`.
+- Fork: the Boot Chooser app could not be installed on the Classic of the eMMC installation.
+  `device-install.sh` now writes the stock installer's job object with umask 000, so it is mode 0666
+  from the moment it exists. Made 0600 and chmodded right after, it got no answer from the installer
+  service on that phone (180 s, twice), which is why `--without-app` was used there; the same phone
+  had answered a job made with umask 000. `device-remove.sh` does the same for its uninstall job.
+  The installer's fake phone now plays that behaviour. Not yet run on the phone.
+- Fork, kernel 0149: the test kernel panicked 0.29 s into every boot whose command line had no
+  `q20_cam=stack` (a phone on 2026-12-10, the first boot after that word left the development
+  configurations). The camera core's gesture subdevice registers from a plain initcall; since
+  0130 the camera server refuses it while it has no device, and the initcall then read through a
+  NULL pointer (`msm_gesture_init_module+0x100`, address 0x1f4, "Attempted to kill init"). The
+  initcall now takes the refusal, frees its subdevice and returns 0. The release kernel does not
+  build the camera core and is unchanged. `kernel/msm8960/gesture-initcall-test.py` runs the
+  initcall's machine code from a built test kernel under the Unicorn emulator, with no camera
+  server: the kernel before the patch fails it at the same instruction as the phone, the one
+  after passes. On the phone the same evening (release-final2: the same images, only the boot
+  bundle with the patched kernel): the rehearsal passed, the armed start switched to Linux and the
+  USB serial shell was up and stayed up, with no `q20_cam=` word on the command line.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).
@@ -307,4 +699,7 @@ are in UTC.
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.1-testkeys...main
+[0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
+[0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
+[0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys

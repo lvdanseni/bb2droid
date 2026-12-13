@@ -7,33 +7,41 @@ import re
 import sys
 import time
 
-from . import VERSION, b2dlog, emmc as emmclib, install, release as releaselib, transport, uninstall
+from . import VERSION, b2dlog, emmc as emmclib, install, package, release as releaselib, transport, uninstall
 from .transport import Refusal, StepFailed
 
 USAGE = """\
-bb2droid install   --release FOLDER [--flavour standard|dev] [--with-autostart] [--dry-run]
+bb2droid install   --release FOLDER|ZIP [--flavour standard|dev] [--with-autostart] [--dry-run]
                    [--wipe-android-data | --wipe-data] [--storage sd|emmc] [--userdata-gib N] [--without-app]
+                   [--gpu-driver FOLDER | --without-gpu-driver]
+bb2droid guided    --release FOLDER|ZIP [--flavour standard|dev]
 bb2droid uninstall [--keep-hook] [--blank-card] [--dry-run]
 bb2droid status
 bb2droid logs      [--collect]
 
 Installs bb2droid on a BlackBerry Classic (SQC100-1, BB10 10.3.3.3216) that is rooted with AutoRoot and
-connected by USB, from a release folder, and removes it again. The microSD card stays in the phone and
-is written through it.
+connected by USB, from a release folder or a release zip, and removes it again. The microSD card stays in
+the phone and is written through it.
 
   install     checks the release files against release.json, looks at the phone (read-only) and refuses
               what it does not know, then places the boot chooser, its tools and the boot bundle, writes
               the card (after you type a phrase that says what is erased), and installs the Boot Chooser
               app. Run again, it changes nothing; after an interruption it continues. A card that already
               has the layout is updated: only the Android system and vendor partitions are replaced.
+  guided      the same installation with explanations, as the macOS launcher of a release zip runs it:
+              asks once for the path of your SSH key and remembers it, shows `status` and a dry run, asks
+              before it starts, runs `install`, and when the app step finds the phone locked, waits for you
+              to unlock it and continues. Ends with what to do next.
   uninstall   removes what the manifest on the phone lists, and nothing else.
   status      read-only summary of what is on the phone.
   logs        shows the last log of this program; --collect also copies the boot chooser's logs from the
               phone into a file, filtered, for you to read before you attach it to an issue.
 
 Options
-  --release FOLDER      folder with release.json and the files it names
-  --flavour NAME        standard (default) or dev; dev asks for a typed confirmation
+  --release FOLDER|ZIP  folder with release.json and the files it names, or a release zip (it is checked,
+                        and its release folder unpacked into cache/releases/ of the configuration folder)
+  --flavour NAME        standard (default; for guided, the release's only flavour) or dev; dev asks for a
+                        typed confirmation
   --with-autostart      place the autostart hook when the phone has none (default: do not place one)
   --wipe-android-data   on a card that already has this layout: erase the Android user data (apps, their
                         data, accounts, settings) and nothing else. The partition table and the BB10
@@ -45,10 +53,22 @@ Options
                         docs/emmc-install.md). BB10 and its data stay untouched; no card is needed. With
                         emmc, --wipe-android-data and --wipe-data both erase only Android's user data
   --userdata-gib N      internal storage: GiB for Android's user data (1 to 12, default 4), taken from
-                        BB10's free space; fixed once made
+                        BB10's free space. A larger N on an installation makes it bigger in place,
+                        keeping Android's files (Android grows its file system at its next start); a
+                        smaller one is refused. The kernel's write fence limits it to about 6 GiB,
+                        unless the release says its kernel takes more (kernel patch 0153)
   --without-app         leave the Boot Chooser app out: for a phone whose app installer does not take the
                         unsigned app. The chooser then asks with its own dialog at every start of BB10 and
                         is started from a root shell (boot-chooser.sh go)
+  --gpu-driver FOLDER   take the Adreno GPU driver's files from FOLDER instead of fetching them (by name, or
+                        in the source's layout vendor/lib/...; each is checked against the installer's
+                        SHA-256 values). No release image carries the driver: for the standard flavour the
+                        installer fetches its ten files from github.com/AdrianDC/proprietary_vendor_sony, at
+                        the commits the build uses, keeps them in cache/gpu-driver/ of the configuration
+                        folder, and has BB10 put them into the firmware area. A file that cannot be had
+                        refuses the installation before the phone is changed. For the dev flavour, whose
+                        images usually carry the driver, nothing is fetched unless this option is given
+  --without-gpu-driver  take no GPU driver: Android then renders in software (slow)
   --keep-hook           uninstall: leave an autostart hook the installer placed
   --blank-card          uninstall: overwrite the partition table of the card (typed confirmation)
   --dry-run             look and report what would be done; change nothing
@@ -71,6 +91,7 @@ Configuration file (`config` in the configuration folder, key=value lines)
 
 Environment
   BB2DROID_CONFIG_DIR   configuration folder (default ~/.config/bb2droid): config, known_hosts, logs/, cache/
+                        (unpacked images, and the release folder of the last release zip given)
   BB2DROID_SSH          a program used in place of ssh: called with one argument, a command for the phone's
                         root shell; standard input and output pass through
 
@@ -117,13 +138,15 @@ def _parser():
     parser = argparse.ArgumentParser(prog='bb2droid', add_help=False, usage=argparse.SUPPRESS)
     parser.add_argument('command', nargs='?')
     parser.add_argument('--release')
-    parser.add_argument('--flavour', choices=releaselib.FLAVOURS, default='standard')
+    parser.add_argument('--flavour', choices=releaselib.FLAVOURS)
     parser.add_argument('--with-autostart', action='store_true')
     parser.add_argument('--wipe-data', action='store_true')
     parser.add_argument('--wipe-android-data', action='store_true')
     parser.add_argument('--storage', choices=('sd', 'emmc'), default='sd')
     parser.add_argument('--userdata-gib', type=int)
     parser.add_argument('--without-app', action='store_true')
+    parser.add_argument('--gpu-driver')
+    parser.add_argument('--without-gpu-driver', action='store_true')
     parser.add_argument('--keep-hook', action='store_true')
     parser.add_argument('--blank-card', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
@@ -165,8 +188,16 @@ def _logs(config_dir, options, ui, here):
     return 0
 
 
-def main(arguments=None, ui=None):
-    """The command line. `ui` (say and ask, as Ui) lets the desktop installer show the same run in its window."""
+def config_folder():
+    return os.environ.get('BB2DROID_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.config', 'bb2droid')
+
+
+def main(arguments=None, ui=None, outcome=None):
+    """Run one command. Returns the exit status. `ui` (say and ask, as Ui) lets the desktop installer show the
+    same run in its window. `outcome`, a dict when given (the guided installation passes one), receives `why`
+    (the word of a refusal or failure) and, for install, `acted` (the steps that acted or would act), `restart`
+    (the card was written: BB10 has to be restarted) and `phrase` (the phrase the card step asks for, when
+    known)."""
     parser = _parser()
     try:
         options = parser.parse_args(arguments)
@@ -179,11 +210,11 @@ def main(arguments=None, ui=None):
     if options.version:
         print('bb2droid installer %s' % VERSION)
         return 0
-    if options.command not in ('install', 'uninstall', 'status', 'logs'):
+    if options.command not in ('install', 'guided', 'uninstall', 'status', 'logs'):
         sys.stderr.write(USAGE)
         return 2
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    config_dir = os.environ.get('BB2DROID_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.config', 'bb2droid')
+    config_dir = config_folder()
     ui = ui or Ui()
     if options.command == 'logs':
         try:
@@ -191,8 +222,12 @@ def main(arguments=None, ui=None):
         except (Refusal, StepFailed) as problem:
             ui.say(str(problem))
             return 3
-    if options.command == 'install' and not options.release:
-        sys.stderr.write('install needs --release FOLDER\n\n' + USAGE)
+    if options.command in ('install', 'guided') and not options.release:
+        sys.stderr.write('%s needs --release FOLDER or --release ZIP\n\n' % options.command + USAGE)
+        return 2
+    if options.gpu_driver and options.without_gpu_driver:
+        sys.stderr.write('--gpu-driver FOLDER (take the driver from there) and --without-gpu-driver (take none) '
+                         'exclude each other\n\n' + USAGE)
         return 2
     if options.wipe_data and options.wipe_android_data:
         sys.stderr.write('--wipe-android-data (only the Android user data) and --wipe-data (the whole card) '
@@ -203,20 +238,30 @@ def main(arguments=None, ui=None):
         sys.stderr.write('--userdata-gib goes with --storage emmc and takes %d to %d\n\n'
                          % (emmclib.MIN_USERDATA_GIB, emmclib.MAX_USERDATA_GIB) + USAGE)
         return 2
+    if options.command == 'guided':
+        from . import guide
+        return guide.run(options, config_dir, here, ui)
+    options.flavour = options.flavour or 'standard'
+    outcome = {} if outcome is None else outcome
     log = b2dlog.Log(os.path.join(config_dir, 'logs'), options.command)
     log.record('run', command=options.command, version=VERSION, dry=int(options.dry_run), flavour=options.flavour,
                storage=options.storage)
+    installer = None
     try:
         if options.command == 'install':
             ui.say('Checking the release files ...')
-            chosen = releaselib.Release(options.release, options.flavour)
+            folder = options.release
+            if os.path.isfile(folder):
+                folder = package.unpack(folder, os.path.join(config_dir, 'cache'), ui.say)
+            chosen = releaselib.Release(folder, options.flavour)
             count = chosen.verify(ui.say)
             log.record('release', result='ok', release=chosen.id, flavour=chosen.flavour, assets=count)
         argv, kind = transport.ssh_command(config_dir, options.ssh_key)
         log.record('transport', usb=kind)
         phone = transport.Phone(argv, log, here, options.show_phone_output, transport.root_helper(config_dir))
         if options.command == 'install':
-            install.Installer(phone, log, ui, chosen, options, os.path.join(config_dir, 'cache')).run()
+            installer = install.Installer(phone, log, ui, chosen, options, os.path.join(config_dir, 'cache'))
+            installer.run()
         elif options.command == 'uninstall':
             uninstall.Uninstaller(phone, log, ui, options).run()
         else:
@@ -227,6 +272,7 @@ def main(arguments=None, ui=None):
         ui.say('')
         ui.say('REFUSED: %s' % problem)
         log.record('end', result='refused', why=problem.why)
+        outcome['why'] = problem.why
         status = 3
     except StepFailed as problem:
         ui.say('')
@@ -234,7 +280,10 @@ def main(arguments=None, ui=None):
         ui.say('What was done so far is recorded on the phone. `bb2droid install` continues from there; '
                '`bb2droid uninstall` removes it.')
         log.record('end', result='failed', why=problem.why)
+        outcome['why'] = problem.why
         status = 4
+    if installer is not None:
+        outcome.update(acted=list(installer.acted), restart=installer.unmounted, phrase=installer.card_phrase)
     if log.path:
         ui.say('Log: %s' % log.path)
     log.close()

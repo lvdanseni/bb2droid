@@ -3,11 +3,20 @@
 
 # Audio: speaker, microphones, earpiece, headset
 
-State on 2026-12-08, for the fork (Android 11). Upstream issues
+State on 2026-12-08, for the fork (Android 11); the promotion to the release kernel is of
+2026-12-10 (next paragraph). Upstream issues
 [#40](https://github.com/meowingwhitey/bb2droid/issues/40),
 [#41](https://github.com/meowingwhitey/bb2droid/issues/41),
 [#63](https://github.com/meowingwhitey/bb2droid/issues/63). Nothing in this page was run on a
 phone by the fork; what ran on a phone ran upstream, as noted.
+
+> **In the release kernel and the `standard` flavour** (2026-12-10, kernel patch 0148): after the
+> speaker and the handset microphone ran on the fork's phone with the test kernel and a `dev` image
+> (step 4 of the phone test below, 2026-12-08, and the builds since), `q20_android_defconfig` builds
+> the same sound code, `default.json` and `default-emmc.json` carry
+> `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, and the CAF HAL is the default
+> of both flavours. No code changed. The release kernel and a `standard` image have not been booted
+> on a phone. Where this page says "test kernel" or "`dev` only" below, read it as the state before.
 
 ## Most of it comes from upstream
 
@@ -208,6 +217,27 @@ upstream found PM GPIO 18 and confirmed it on a phone.
 6. Headset with stage B's kernel: repeat stage A, steps 2-4. Headset playback and microphone are not
    tested yet: they need the chip switched on (a later step).
 7. Back to BB10 as in stage A, step 5.
+
+## Call voice
+
+Upstream ran calls with audio both ways through the earpiece on 2026-12-11 (its commit ba0e3d7);
+this fork took the work in the same day and has not run it on its phone:
+
+- Kernel, test configuration only: patches 0169-0172 (upstream 0125-0128), the voice of
+  circuit-switched calls through the audio DSP BB10 left running, acting only with
+  `q20_audio_voice=on` next to `q20_audio=play`; the card then has a fourth PCM device, 3
+  (`CS-Voice`). Patch 0179 keeps the voice gate out of the release kernel, which has sound here
+  ([kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Speaker playback").
+- Android 11 tree: the earpiece path (`handset`), the `voice-call` use-case path and PCM device 3 in
+  `audio/`, the policy with the earpiece (`primary_audio_policy_configuration_voice.xml`), and
+  upstream's two patches of the CAF audio HAL after this fork's build switch
+  (`android/lineage-18.1/series.txt`): voice only with `ro.vendor.q20.audio.voice=true`, the call
+  volume as the codec's digital gain.
+- The voice gate is the dev flavour **with telephony** (`Q20_WITH_TELEPHONY=true`), where upstream
+  has the dev flavour alone: only such an image gets `audio/voice.prop` and the policy with the
+  earpiece, and every other image (the standard one included) keeps the HAL built without voice
+  calls, as before. It needs the test kernel and a boot configuration with `q20_audio_voice=on`;
+  [telephony.md](telephony.md#ported-on-2026-12-11) has the rest of a telephony image.
 
 ## Credits
 

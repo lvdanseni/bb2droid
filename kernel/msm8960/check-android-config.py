@@ -30,11 +30,16 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     codec probe over SLIMbus, the torch on GSBI8 (q20_torch=), the
-     camera power and ID probe (q20_cam=), the Krait clock switch (q20_cpufreq=), slower polls while
-     blanked (q20_screenoff=); and
+     camera power and ID probe and the camera capture (q20_cam=), the Krait clock switch (q20_cpufreq=),
+     slower polls and standby while blanked (q20_screenoff=, q20_standby=), the modem (q20_modem=) and
+     the call voice (q20_audio_voice=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
+
+Sound (the codec probe over SLIMbus and the speaker and microphone card, q20_audio=) was a test aid
+until fork patch 0148; since it ran on a phone it is required in both configurations (item A).
+The torch (q20_torch=, fork patch 0150) and the charge supervisor (q20_charge=, fork patch 0151) were test
+aids too and are required in both configurations in the same way.
 
 The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
 check-image.py --android. Both must pass.
@@ -181,6 +186,32 @@ REQUIRED = [
                                   'the SPMs of both cores are off or start at clock gating and the L2 SPM is off; the default, spin, reads '
                                   'nothing. Run on a phone on 2026-12-09 (docs/performance-research.md)'),
     (REQ, 'sym', 'q20_idle_judge', None, 'the SPM check that decides whether WFI may run'),
+    ('## sound: the speaker and the microphone through the audio DSP BB10 left running (fork patch 0148)'),
+    (REQ, 'cfg', 'Q20_AUDIO_PROBE', 'y', 'finding the WCD9310 codec over SLIMbus (q20_audio=, board-q20-audio.c): with q20_audio=probe or '
+                                         'play it writes the SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34; '
+                                         'nothing without the word'),
+    (REQ, 'cfg', 'SLIMBUS', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'),
+    (REQ, 'cfg', 'WCD9310_CODEC', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE'),
+    (REQ, 'cfg', 'SND_SOC', 'y', 'ASoC, for the speaker card of CONFIG_Q20_AUDIO_PLAY'),
+    (REQ, 'cfg', 'Q20_AUDIO_PLAY', 'y', 'playback and capture through the audio DSP BB10 left running (q20_audio=play): writes the '
+                                        'shared-memory channel apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec '
+                                        'through the sound card; the speaker amplifier only through its own switch, which refuses until its '
+                                        'pin is given. Run on a phone with the test kernel on 2026-12-08 and since (docs/hardware/audio.md)'),
+    (REQ, 'cfg', 'SND_SOC_Q20_CLASSIC', 'y', 'the card q20-classic-snd of CONFIG_Q20_AUDIO_PLAY: speaker, handset and second microphone'),
+    (REQ, 'sym', 'q20_snd_probe', None, 'the card of q20-classic.c'),
+    ('## the torch (fork patch 0150)'),
+    (REQ, 'cfg', 'Q20_TORCH', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120, 0143): with q20_torch=on, LED class device '
+                                   '"torch" for the MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA; 0x0E = 0x80, no chip '
+                                   'timer), off by the software limit, the checks, suspend, reboot and power off; LVS4 read over SSBI and '
+                                   'switched off at a panic'),
+    (REQ, 'cfg', 'Q20_GSBI8_I2C', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0117), selected by Q20_TORCH: registered only for the torch, '
+                                       'after its pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
+    (REQ, 'sym', 'q20_torch_wr', None, 'the one checked register write of the torch'),
+    ('## charging the way BB10 does (fork patch 0151)'),
+    (REQ, 'cfg', 'Q20_CHARGE', 'y', 'the charge supervisor (q20_charge=, end of board-q20-batt.c, patches 0144-0146): with q20_charge=on, '
+                                    'starts and stops a charge as BB10 does (PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 4340/4280 mV, 0x216 bit 7 '
+                                    'only), BB10\'s 6-53 C rows, software end of charge, 480 min timeout, off until reboot on any error'),
+    (REQ, 'sym', 'q20k_wr', None, 'the one checked PMIC write of the charge supervisor'),
     ('## PMIC TFT watchdog'),
     (REC, 'cfg', 'MSM_SSBI', 'y', 'PMIC arbiter SSBI. The only slave is q20-tft-wdt'),
     (REC, 'cfg', 'Q20_TFT_WDT', 'y', 'SSBI 0x2B1 (board-q20-tft.c). With the default q20_tft=leave it writes nothing'),
@@ -206,7 +237,7 @@ REQUIRED = [
     (REQ, 'cfg', 'Q20_SD', 'y', 'microSD on SDCC3 (board-q20-sd.c): system, vendor and data are on the card'),
     (REQ, 'cfg', 'MMC_BLOCK', 'y', '/dev/block/mmcblk0'),
     (REQ, 'sym', 'q20_sdc3_device', None, ''),
-    (REC, 'cfg', 'MMC_MSM_SPS_SUPPORT', 'y', 'BAM/DML transfers of the microSD (q20_sd_dma=on)'),
+    (REC, 'cfg', 'MMC_MSM_SPS_SUPPORT', 'y', 'BAM/DML transfers of the microSD (q20_sd_dma=on) and, in the fork, of the eMMC (q20_emmc_dma=on) and the Wi-Fi SDIO bus (q20_wifi_dma=on)'),
     (REC, 'cfg', 'SPS', 'y', ''),
     (REQ, 'cfg', 'FB', 'y', '/dev/graphics/fb0'),
     (REQ, 'cfg', 'Q20_FB', 'y', 'the panel as BB10 left it (board-q20-display.c, q20_fb=takeover)'),
@@ -219,10 +250,17 @@ REQUIRED = [
     (REC, 'cfg', 'Q20_CLK_MEASURE', 'y', 'q20_mmfab=: the multimedia fabric clock the display and the GPU need'),
     (REC, 'cfg', 'Q20_BATT', 'y', 'battery gauge, charger state, thermal shutdown (board-q20-batt.c)'),
     (REC, 'cfg', 'Q20_VIB', 'y', 'vibrator (board-q20-vib.c)'),
-    (REC, 'cfg', 'Q20_LED', 'y', 'notification LED (board-q20-led.c, q20_led=probe or on)'),
+    (REC, 'cfg', 'Q20_LED', 'y', 'notification LED (board-q20-led.c, q20_led=probe|on)'),
     (REC, 'cfg', 'Q20_SENSORS', 'y', 'accelerometer, gyroscope, magnetometer, light, proximity, holster (board-q20-sensors.c)'),
     (REC, 'cfg', 'Q20_BT', 'y', 'Bluetooth UART and BT_EN rfkill (board-q20-bt.c)'),
     (REC, 'cfg', 'Q20_USB_WATCH', 'y', 'plugs the USB device in again after a bus suspend without end (board-q20-usbwatch.c)'),
+    ('## encryption of /data: dm-crypt as vold sets it up for the fstab flag encryptable=footer (opt-in)'),
+    (REC, 'cfg', 'DM_CRYPT', 'y', 'the crypt target (1.11.0: knows allow_discards, which vold always passes)'),
+    (REC, 'cfg', 'CRYPTO_CBC', 'y', 'aes-cbc-essiv:sha256, the cipher of vold when ro.crypto.fde_algorithm is unset'),
+    (REC, 'cfg', 'CRYPTO_SHA256', 'y', 'the hash of ESSIV'),
+    (REC, 'cfg', 'CRYPTO_AES_ARM', 'y', 'AES in ARM assembler (aes-asm) in place of the generic C code'),
+    (REC, 'sym', 'AES_encrypt', None, 'arch/arm/crypto/aes-armv4.S'),
+    (REC, 'sym', 'crypt_iv_essiv_gen', None, 'drivers/md/dm-crypt.c'),
     ('## recommended security values (android-base)'),
     (REC, 'cfg', 'DEVKMEM', 'n', '/dev/kmem'),
     (REC, 'cfg', 'SECURITY_SELINUX_DISABLE', 'n', ''),
@@ -255,7 +293,6 @@ FORBIDDEN_CFG = [
     ('USB_MSM_ACA', ''),
     ('USB_OTG', 'OTG role switching'),
     ('KEXEC', ''),
-    ('SND_SOC_VOICE', 'q6voice.c: voice paths through the audio DSP and the modem'),
     ('SND_SOC_MSM8960', 'the Sony machine driver (PMIC GPIO amplifiers, headset detection, AUX PCM GPIOs) does not fit the Classic'),
     ('MSM_PIL_QDSP6V4', 'loading audio DSP firmware: the DSP is the one BB10 loaded'),
     ('MSM_RESET_MODEM', '/dev/reset_modem resets the modem through SMSM or proc_comm: BB10 owns the modem (patch 0096)'),
@@ -269,28 +306,21 @@ TEST_AIDS = [
     ('Q20_INPUT_LOG', 'n', 'y', 'input events (typed text, touch positions) in the kernel log, the RAM console and /proc/q20_input_trace'),
     ('Q20_TMPFS_USER_XATTR', 'n', 'y', 'user.* attributes on tmpfs, kept in kernel memory without a limit (androidboot.q20.data=ram)'),
     ('SECURITY_DMESG_RESTRICT', 'y', 'n', 'the kernel log only for readers with CAP_SYSLOG'),
-    ('Q20_AUDIO_PROBE', 'n', 'y', 'finding the WCD9310 codec over SLIMbus (q20_audio=, board-q20-audio.c): with q20_audio=probe it writes the '
-                                  'SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34'),
-    ('SLIMBUS', 'n', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE only'),
-    ('WCD9310_CODEC', 'n', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE only'),
-    ('SND_SOC', 'n', 'y', 'ASoC, for the speaker card of CONFIG_Q20_AUDIO_PLAY only (no ASoC sound card in the release configuration)'),
-    ('Q20_AUDIO_PLAY', 'n', 'y', 'playback through the audio DSP BB10 left running (q20_audio=dsp or play): writes the shared-memory channel '
-                                 'apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec through the sound card; '
-                                 'the speaker amplifier only through its own switch, which refuses until its pin is given'),
-    ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
     ('Q20_CHG_SIM', 'n', 'y', 'a simulated battery temperature for q20_chg=limit through /proc/q20_batt (chg_sim=); it can only stop '
                               'or reduce charging, but it is a test of the charge control, not for daily use'),
     ('Q20_SUSPEND_TEST', 'n', 'y', 'bounded test suspend (q20_suspend=test, board-q20-sleep-test.c): the CPU polls with interrupts off for at most '
                                    'a few minutes while the AP and PMIC watchdogs are petted from the loop; no sleep state of the SoC'),
     ('PM_DEBUG', 'n', 'y', '/sys/power/pm_test (a suspend that stops after the devices, platform, processors or core step) and pr_debug in kernel/power'),
+    ('SND_SOC_VOICE', 'n', 'y', 'q6voice.c and msm-pcm-voice.c, the CS voice of the modem through the audio DSP (patches 0169-0172, upstream '
+                                '0125-0128): nothing acts without q20_audio_voice=on; with it the APR transport lets the listed MVM, CVS and '
+                                'CVP commands through, q6voice.c refuses every AFE port but 0x4000 and 0x4001, and the card gets the '
+                                'CS-Voice front end. No VoIP, no calibration memory, nothing to the modem. Not run on this fork\'s phone'),
+    ('Q20_MODEM', 'n', 'y', 'the modem BB10 left running (q20_modem=, patches 0160-0168, 0173-0178, upstream 0116-0134): the QMUX control '
+                            'channels as /dev/smdcntl0-9 behind an allow-list of QMI messages, packet data over the A2 BAM-DMUX (rmnet0, '
+                            'rmnet1), SMS, calls and IMS messages only behind q20_modem_allow=. Not run on this fork\'s phone'),
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
 
-    ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120): with q20_torch=on, LED class device "torch" for the '
-                            'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA) plus its one-shot torch timer (0x0E = 0x7C, 22.5 s, '
-                            're-triggered every 10 s after STATUS2 DONE while lit); LVS4 read over SSBI. The re-trigger of patch 0120 is not run on a phone yet'),
-    ('Q20_GSBI8_I2C', 'n', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0117), selected by Q20_TORCH: registered only for the torch, after its '
-                                'pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
     ('Q20_CAMERA_POWER', 'n', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121): with q20_cam=on, GSBI4 as I2C '
                                    'adapter 4 and /proc/q20_cam; "echo probe rear|front" powers one camera as BB10 does (TLMM 22, 25, 1, 4, 5, '
                                    'CAMCLK0/1, RPM requests for L16 and L12 with BB10\'s words), reads the sensor ID and powers down. Run on a phone on 2026-12-09: '
@@ -301,12 +331,20 @@ TEST_AIDS = [
     ('OV8835', 'n', 'y', 'the OV8835 sensor driver (patch 0128), ported from Motorola\'s MSM8960DT kernel, for the camera stack'),
     ('MSM_CAMERA', 'n', 'y', 'the MSM camera core with V4L2 and videobuf2 (patch 0129), for the camera stack; its CSI, ISPIF and VFE drivers '
                              'are built but get no device'),
+    ('Q20_CAMERA_CAPTURE', 'n', 'y', 'camera capture (q20_cam=v4l2, board-q20-camera-capture.c, patches 0156-0158 and 0166, upstream 0111-0113 '
+                                     'and 0122): two V4L2 capture nodes (q20-rear, q20-front) with raw 10-bit Bayer frames through CSIPHY, CSID, '
+                                     'ISPIF and the VFE; sensor writes only from BB10\'s tables and runtime ranges; /proc/q20_cam_cap grabs single '
+                                     'frames. Power through the hold of board-q20-campower.c. Not run on this fork\'s phone'),
+    ('MEDIA_SUPPORT', 'n', 'y', 'the V4L2 core and videobuf2, for the camera stack and the camera capture nodes'),
     ('Q20_CPUFREQ_MUX', 'n', 'y', 'the Krait clock switch (q20_cpufreq=, board-q20-cpufreq.c, patch 0123): with q20_cpufreq=on, "echo 384|756|1512" '
                                   'to /proc/q20_cpufreq moves every core between PLL8, HFPLL/2 and the HFPLL with its L2CPMR mux fields alone '
                                   '(no voltage, PLL, RPM or SPM write). Not run on a phone yet'),
     ('Q20_SCREENOFF', 'n', 'y', 'slower polls while the backlight is at 0 (q20_screenoff=, board-q20-screenoff.c, patch 0124): keypad 40 ms with '
                                 'the matrix every 200 ms, no display refresh frame, holster 500 ms, USB watch and TSENS 10 s, gauge 60 s; '
                                 'the watchdog pets unchanged. Not run on a phone yet'),
+    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115): '
+                              'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
+                              'Not run on this fork\'s phone'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '
@@ -326,8 +364,13 @@ FORBIDDEN_SYM = [
     (r'^(ehci_msm_.*|msm_hsic_.*)$', 'USB host drivers'),
     (r'^_fw_a225p5_pm4_fw_bin$', 'a225p5_pm4.fw built in: no licence allows passing it on (kgsl asks the file system for it '
                                  'when the chip id says patch level 5)'),
-    (r'^(voc_start_voice_call|voice_apr_register|dsp_open|dsp_write|apr_smd_probe|apr_tal_notify)$',
-     'q6voice.c (voice), dsp_debug.c (writes the DSP\'s NMI) or apr_tal.c (sets up smd.c channels, the modem\'s included)'),
+    (r'^(dsp_open|dsp_write|apr_smd_probe|apr_tal_notify)$',
+     'dsp_debug.c (writes the DSP\'s NMI) or apr_tal.c (sets up smd.c channels, the modem\'s included)'),
+]
+# Forbidden in the release configuration only: the test configuration has them (patches 0169-0172, q20_audio_voice=on).
+FORBIDDEN_SYM_RELEASE = [
+    (r'^(voc_start_voice_call|voice_apr_register|q20_voc_start_ok|q20_apr_voice_ops|q20_audio_voice)$',
+     'q6voice.c (voice through the audio DSP) or the voice gate of the APR transport'),
 ]
 
 
@@ -380,7 +423,7 @@ def main():
     for name, note in FORBIDDEN_CFG:
         val = cfg.get('CONFIG_' + name, 'n')
         row(FORBID, 'OK' if val == 'n' else 'enabled', 'CONFIG_%s=%s' % (name, val), note)
-    for pat, note in FORBIDDEN_SYM:
+    for pat, note in FORBIDDEN_SYM + ([] if test else FORBIDDEN_SYM_RELEASE):
         found = sorted(s for s in syms if re.match(pat, s))
         row(FORBID, 'OK' if not found else 'present', note, 'no symbol' if not found else ', '.join(found[:6]))
     # CXO vote: msm_xo.c is built in because other drivers need it (MSM_XO=y), but USB must not call it.

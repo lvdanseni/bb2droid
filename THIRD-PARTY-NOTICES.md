@@ -237,6 +237,104 @@ list of framework HALs); that file carries no copyright or licence line.
 for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`). No text
 was taken; the mapping was written for this file.
 
+### A8. Android Open Source Project: RIL interface headers
+
+- **Purpose here:** the host test of the QMI RIL library builds it on a computer against the
+  interface rild and libril define:
+  `devices/classic/android/device/modem/ril/hosttest/include/telephony/ril.h`, `ril_cdma_sms.h`,
+  `ril_nv_items.h`, `ril_msim.h`. The Android build uses the tree's own headers (`ril_headers`), not
+  these copies.
+- **Upstream:** `include/telephony/` of `hardware/ril`,
+  <https://github.com/LineageOS-UL/android_hardware_ril>, commit
+  `f455917c22a10dfc4c79b1881bfc5b96560e5204` (the LineageOS 19.1 tree of C1/C2).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Required notice** (file headers, kept):
+
+  > Copyright (C) 2006 The Android Open Source Project
+
+  > Copyright (C) 2014 The Android Open Source Project
+
+- **Modified by bb2droid:** no; byte-identical to upstream.
+- **Where it ends up:** in this repository only (host tests of the 12L tree's copy of the RIL); not
+  in images. The Android 11 tree builds the same RIL (`devices/classic/android-11/device/ril/`)
+  against LineageOS 18.1's own `ril_headers`.
+
+They remain under their original licence.
+
+### A9. opencore-amr and vo-amrwbenc: AMR and AMR-WB speech codecs
+
+- **Purpose here:** `ims-call` and `imsd` of `tools/ims-probe` encode and decode the speech of
+  a call with them: the AMR encoder and decoder and the AMR-WB decoder of opencore-amr, the
+  AMR-WB encoder of vo-amrwbenc. The sources are in `tools/ims-probe/third_party/opencore-amr/`
+  and `tools/ims-probe/third_party/vo-amrwbenc/`; `tools/ims-probe/third_party/README.md` lists
+  which files of each archive were taken (C sources and headers, the licence and notice files;
+  no build scripts, no assembly, no test programs).
+- **Upstream:** <https://sourceforge.net/projects/opencore-amr/>: `opencore-amr-0.1.6.tar.gz`
+  (SHA-256 `483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1`), PacketVideo's
+  OpenCORE codecs from the Android Open Source Project with wrappers by Martin Storsjo; and
+  `vo-amrwbenc-0.1.3.tar.gz` (SHA-256
+  `5652b391e0f0e296417b841b02987d3fd33e6c0af342c69542cbb016a71d9d4e`), VisualOn's encoder from
+  the Android Open Source Project with a wrapper by Martin Storsjo.
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>
+  ([`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt); the archives' own copies are kept as
+  `opencore-amr/LICENSE` and `vo-amrwbenc/COPYING`).
+- **Required notice** (file headers, kept in every file; the upstream notice files are kept
+  whole as `opencore-amr/opencore/NOTICE`, `vo-amrwbenc/NOTICE`, `vo-amrwbenc/amrwbenc/NOTICE`
+  and `vo-amrwbenc/common/NOTICE`):
+
+  > Copyright (C) 1998-2009 PacketVideo
+  >
+  > Licensed under the Apache License, Version 2.0 (the "License"); you may not use this
+  > file except in compliance with the License. You may obtain a copy of the License at
+  > http://www.apache.org/licenses/LICENSE-2.0
+
+  > Copyright (C) 1998-2010 PacketVideo
+
+  > Portions of this file are derived from the following 3GPP standard: 3GPP TS 26.073, ANSI-C
+  > code for the Adaptive Multi-Rate (AMR) speech codec. Available from http://www.3gpp.org
+  >
+  > (C) 2004, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TTA, TTC)
+  > Permission to distribute, modify and use this file under the standard license terms
+  > listed above has been obtained from the copyright holder.
+
+  > Portions of this file are derived from the following 3GPP standard: 3GPP TS 26.173, ANSI-C
+  > code for the Adaptive Multi-Rate - Wideband (AMR-WB) speech codec. Available from
+  > http://www.3gpp.org
+  >
+  > (C) 2007, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TTA, TTC)
+  > Permission to distribute, modify and use this file under the standard license terms
+  > listed above has been obtained from the copyright holder.
+
+  > Copyright (C) 2009 Martin Storsjo
+
+  > Copyright 2003-2010, VisualOn, Inc.
+
+  > Copyright (C) 2010 Martin Storsjo
+
+  > Additional Codecs
+  > These files are Copyright 2003-2010 VisualOn, but released under the Apache2 License.
+
+  Both archives also carry a `patent_disclaimer.txt`, kept beside the sources:
+
+  > THIS IS NOT A GRANT OF PATENT RIGHTS.
+  >
+  > Google makes no representation or warranty that the codecs for which source code is made
+  > available hereunder are unencumbered by third-party patents. Those intending to use this
+  > source code in hardware or software products are advised that implementations of these
+  > codecs, including in open source software or shareware, may require patent licenses from
+  > the relevant patent holders.
+
+- **Modified by bb2droid:** one file,
+  `opencore-amr/opencore/codecs_v2/audio/gsm_amr/amr_wb/dec/src/dec_gain2_amr_wb.cpp`: the loop
+  that moves the decoder's history of past gains down by one place moves all of its elements
+  (upstream's copied one, so a lost frame was decoded as silence). The change is marked in the
+  file as made by The bb2droid Authors. Every other file is byte-identical to the archive. The
+  `.cpp` files are compiled as C, as upstream's `--enable-compile-c` does.
+- **Where it ends up:** in this repository, and linked into the developer tools `ims-call` and
+  `imsd` when somebody builds them (`tools/ims-probe/build.sh`); not in images.
+
+They remain under their original licence.
+
 ---
 
 ## B. Patched by this repository
@@ -394,6 +492,40 @@ It remains under its original licence.
 
 It remains under its original licence.
 
+### B7. Qualcomm MSM8960 audio HAL (followmsi fork of the CAF audio HAL)
+
+- **Purpose here:** three patches in `android/patches/`, listed in both series:
+  `hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`, written for this project (upstream's
+  and this fork's): a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the HAL starts no
+  voice call, never loads the CSD client and writes no voice mixer control;
+  `...-q20-voice-call-property.patch`, written by upstream (meowingwhitey/bb2droid, commit ba0e3d7):
+  the same refusals at run time unless the vendor property `ro.vendor.q20.audio.voice` is `true`, and
+  voice PCM periods the msm8960 kernel accepts; `...-q20-voice-call-codec-volume.patch`, written by
+  upstream (the same commit): the call volume as the codec's digital gain. The Android 11 tree keeps
+  the build switch set except behind its voice gate (the `dev` flavour with telephony), where
+  `audio/voice.prop` sets the property.
+- **Upstream:** <https://github.com/followmsi/android_hardware_qcom_audio>, branch
+  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4), the project
+  the LineageOS 18.1 tree of this fork carries at `hardware/qcom-caf/msm8960/audio`.
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>, per the headers of
+  the source files the patches change (`hal/voice.c`, `hal/voice.h`, `hal/msm8960/platform.c`);
+  `hal/Android.mk` has no header. The project has no top-level licence file (C4).
+- **Required notice** (the headers of the changed files):
+
+  > Copyright (c) 2013-2015, The Linux Foundation. All rights reserved.
+  > Not a Contribution.
+  >
+  > Copyright (C) 2013 The Android Open Source Project
+
+  (`hal/voice.c` and `hal/voice.h` say 2013-2014 for The Linux Foundation.) The patches keep the
+  headers unchanged.
+- **Modified by bb2droid:** yes, by those three patches.
+- **Where it ends up:** patch files in this repository; the patched HAL
+  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` and `standard` images of the Android 11
+  tree (`Q20_AUDIO_HAL=caf`), built without voice calls everywhere but behind the voice gate.
+
+It remains under its original licence.
+
 ---
 
 ## C. Fetched at build or install time
@@ -512,7 +644,8 @@ They remain under their original licences.
   Linux Foundation. All rights reserved." (BSD-3-Clause); `audio/hal/audio_hw.c`,
   "Copyright (c) 2013-2016, The Linux Foundation. All rights reserved." and "Copyright (C)
   2013 The Android Open Source Project" (Apache-2.0).
-- **Modified by bb2droid:** no (A2 reuses part of `display/libgralloc` in the device tree).
+- **Modified by bb2droid:** `audio` by the patches of B7; `display` and `media` no (A2 reuses
+  part of `display/libgralloc` in the device tree).
 - **Where it ends up:** fetched at build time; the modules the product selects are built
   into release images.
 
@@ -669,8 +802,21 @@ there, not because the LineageOS build does. None of them is committed to this r
 - **Modified by bb2droid:** **yes, one file.** The build overwrites one 21-byte string in
   `eglsubAndroid.so` (`EGL_KHR_gl_colorspace` becomes `DIS_ABL_ED_colorspace`,
   `patch-blobs.sh`), so the file in an image is not the file its vendor shipped. The other
-  nine are unmodified.
-- **Where it ends up:** fetched at build time; inside the vendor image of a release.
+  nine are unmodified. The installer does not modify anything: it takes `eglsubAndroid.so` from
+  the third commit above, where the vendor repository itself publishes it with that string
+  changed (the same bytes).
+- **Where it ends up (fork):** in no image the project publishes, and in no release folder or
+  zip. A `standard` image is built without the files (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for
+  that flavour; `tools/release/assemble.py` refuses a `standard` vendor image that holds one of
+  them). The installer fetches the ten files on the user's computer, from the repository and
+  commits above, checks each against the SHA-256 values of `installer/lib/profile.py` (the
+  build's values), keeps them in its cache folder, and has BB10 write them, compressed with
+  gzip, into the firmware area of the card or of the internal storage; Android unpacks them
+  into memory at every boot. `installer/bb2droid uninstall` clears that area. With
+  `--without-gpu-driver` nothing is fetched and Android renders in software. A `dev` image
+  built with the default `Q20_GPU_DRIVER_IN_IMAGE=true` carries the files, fetched at build
+  time; such an image is for the builder's own phone and is not for publication
+  (`release-info.txt` says so).
 
 These files remain the property of their vendors. bb2droid grants no right to them.
 

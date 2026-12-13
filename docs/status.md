@@ -83,6 +83,8 @@ data) has been tried.
 | Page flipping at 60 Hz | working | device | |
 | Backlight | working | device | Through the lights HAL, built from the device tree's `lights/` folder (`lights.msm8960`, the QCOM liblight sources; this tree has no hardware/qcom-caf/msm8960/display). A screen off — the power key or the timeout — writes 0, and with kernel patch 0140 the backlight really goes off. Before the HAL library shipped, the 0 request was refused ("Light requested not available on this device") and the backlight burned behind a black picture |
 | GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel). The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz |
+| Backlight | working | device | Through the lights HAL |
+| GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel, the driver inside a `dev` image). Fork: a `standard` image carries no driver file; the installer fetches the driver and Android unpacks it from the firmware area at boot, falling back to software rendering without it. That path is checked on the computer only, not on a phone. The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz |
 | Software rendering | working | device | The fallback without the driver. Slow |
 | Display and GPU IOMMU | not working | device | Switched off; the GPU uses its own MMU |
 | Display interrupt masks | partly | not verified | Written without a lock on SMP. Found by review; no failure observed |
@@ -111,7 +113,7 @@ data) has been tried.
 | USB serial shell | working | device | Development boot configuration and `dev` images only; a `standard` image never starts it (not verified on a phone). Root, no authentication |
 | adb, MTP | untested | not verified | The init rules exist. Never used with the USB serial switch off |
 | USB host | not working | not verified | |
-| Mobile network: calls, SMS, data | not working | | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it yet. No telephony in the build. Emergency calls are not possible. The test phone has no SIM card, so none of this has been tried. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
+| Mobile network: calls, SMS, data | untested | host test | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11: on upstream's phone data, SMS and calls with audio worked that day, on this fork's phone nothing of it has run. The release kernel and the `standard` flavour have none of it ([telephony.md](hardware/telephony.md)). Before: BB10 starts the modem and it keeps running after the handoff, but Linux did not talk to it. Emergency calls are not possible. The test phone has no SIM card, so none of this has been tried. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
 | GPS | not working | | Depends on the modem |
 | NFC, FM radio, video out | untested | | No support written |
 
@@ -126,13 +128,14 @@ data) has been tried.
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
 | CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz |
 | Suspend | not working | | The kernel holds a wakelock and refuses suspend ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). The power key turns the screen off and locks; with the lights HAL in place, kernel patch 0140 turns the backlight off, 0141 puts the panel to sleep (Display Off 28h, Sleep In 10h) and 0142 drops the cores to 384 MHz; patch 0124's screen-off polls run on the dev cmdlines (q20_screenoff=on, q20_cpufreq=on), what is left of #23 is suspend itself |
+| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks. Upstream's standby while blanked (test kernel 0154, 0159, `q20_standby=`) came in on 2026-12-11, not run on this fork's phone |
 
 ## Storage
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
 | microSD: system, vendor, user data | working | device | DMA transfers with a fallback to programmed I/O. User data persists across boots |
-| Encryption of user data | not working | | Plain ext4. The kernel has no support for file-based encryption |
+| Encryption of user data | untested | not verified | 12L tree only (upstream's; the Android 11 images of this fork do not have it, their `data-grow` step fills the partition the footer would need). Plain ext4 unless the user starts encryption. Prepared and checked on the computer only: Android's full-disk encryption (dm-crypt, `encryptable=footer`), offered in Settings on a card formatted by an image that leaves the 16 KiB footer room; a card formatted earlier is left as it is and behaves as before. Nothing has been encrypted on a phone. [data-encryption.md](data-encryption.md) has the limits, the maintainer procedure and the open questions ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)). The kernel has no support for file-based encryption |
 | Internal eMMC | not used | | By design, not a defect. The controller is never registered |
 | Card written by the installer, through the phone | partly | device, host test | One phone, once: an update that replaced system and vendor on a card that already had the layout. A first installation that erases a whole card has run only against the fake phone of the host test. Cards are not written through a card reader on the computer |
 | TRIM / discard | untested | not verified | |
@@ -151,15 +154,15 @@ data) has been tried.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| Speaker, earpiece, microphone | not working | | A stub audio HAL is installed so that the system starts. The test kernel can look for the codec over SLIMbus (`q20_audio=probe`); not yet run on a phone. No sound path |
+| Speaker, earpiece, microphone | not working | | Out of date for the speaker and the microphone, which work: see the README. Upstream's earpiece and call voice (test kernel 0169-0172, the CAF HAL's voice patches, `dev` images with telephony) came in on 2026-12-11, not run on this fork's phone. Before: a stub audio HAL is installed so that the system starts. The test kernel can look for the codec over SLIMbus (`q20_audio=probe`); not yet run on a phone. No sound path |
 | Headset jack and detection | not working | | |
-| Camera, flash | not working | | |
+| Camera, flash | not working | host test | Upstream's capture driver (test kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3 (`Q20_CAMERA_HAL=camera`, `dev` only) came in on 2026-12-11, not run on this fork's phone ([camera.md](hardware/camera.md)). The torch works (README) |
 
 ## Android system
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| SELinux | not working | device | Permissive. The build ignores neverallow checks |
+| SELinux | not working | device | Permissive. A device policy with domains for the project's helpers is written and builds, but has not run on a phone ([security.md](security.md), "Moving to enforcing"). The build ignores neverallow checks |
 | Verified boot | not working | | None. The boot state is reported as `orange` |
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |
@@ -175,7 +178,7 @@ data) has been tried.
 | Kernel builds, three configurations | working | Building twice, in separate build folders, gave identical output for each of the three, on one host |
 | Host tests | working | All pass on the maintainer's host. The `tzwdt-state` test needs three stock files from your own phone and is skipped without them |
 | Android build from this tree | partly | Incremental builds only, on a source checkout made before the rename. Images from such a build booted to the setup wizard on one phone. Later `dev` builds with the flavour definition, signed through the key-folder path with the public AOSP test keys (`BB2DROID_SIGNING_KEYS=aosp-test`), wrote their build record; their images have not been booted. A fresh sync and a clean build have not been run |
-| `standard` image (own keys, plain ramdisk, no USB root shell, no logcat copy, stock lock screen and setup wizard) | untested | Not built yet. Its rules are enforced by the build and by `tools/release/assemble.py` and checked by host tests only. `default.json` still has two switches that `assemble.py` refuses for it (`androidboot.q20.logkmsg=1`, `q20_wdt_max=0`) |
+| `standard` image (own keys, plain ramdisk, no USB root shell, no logcat copy, stock lock screen and setup wizard) | untested | Not built yet. Its rules are enforced by the build and by `tools/release/assemble.py` and checked by host tests only. `default.json` and `default-emmc.json` meet its rules for the command line since 2026-12-11. It can be signed with own keys or, as a release that says so, with the public AOSP test keys ([security.md](security.md), item 1 of the minimum bar) |
 | Docker images from the Dockerfiles in this tree | untested | |
 | Installer | partly | `installer/bb2droid`. On one phone, once: an installation as an update of an existing card (`dev` flavour), then a handoff and an Android boot to the setup wizard. Uninstalling has run once on that phone (an earlier installer version); a first installation has run only against a fake phone in the host test |
 | Release assembly | working | `tools/release/assemble.py` makes the installer's release folder from build outputs; host test. With today's inputs only a `dev` folder can be made: a `standard` one needs a `standard` image with its build record and a boot configuration without the refused switches |

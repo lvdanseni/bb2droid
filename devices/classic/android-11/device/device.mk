@@ -104,12 +104,19 @@ endif
 # folder must be inside the source tree: Soong refuses a path outside it. android/build/run.sh
 # mounts a folder of the computer read-only at vendor/bb2droid-keys for this.
 # Without it the build signs with the public AOSP test keys of build/make/target/product/security,
-# which the standard flavour refuses. ro.build.tags reads dev-keys with a key folder (the build
-# system's word for any keys other than the AOSP test keys), test-keys without.
+# which the standard flavour refuses unless BB2DROID_TEST_KEYS is 1: that is for a release which
+# says it is signed with them (tools/release/assemble.py --test-keys; docs/security.md, item 1 of
+# the minimum bar). ro.build.tags reads dev-keys with a key folder (the build system's word for
+# any keys other than the AOSP test keys), test-keys without.
 ifneq ($(BB2DROID_SIGNING_KEYS),)
+ifeq ($(BB2DROID_TEST_KEYS),1)
+$(error Q20: BB2DROID_TEST_KEYS=1 signs with the build's default keys; give no key folder with it (BB2DROID_SIGNING_KEYS))
+endif
 PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/releasekey
 else ifeq ($(BB2DROID_FLAVOUR),standard)
-$(error Q20: the standard flavour is signed with your own keys; set BB2DROID_SIGNING_KEYS (android/README.md))
+ifneq ($(BB2DROID_TEST_KEYS),1)
+$(error Q20: the standard flavour is signed with your own keys; set BB2DROID_SIGNING_KEYS, or BB2DROID_TEST_KEYS=1 for a release that says it is signed with the public AOSP test keys (android/README.md))
+endif
 endif
 
 # ---------------------------------------------------------------------------
@@ -222,7 +229,8 @@ PRODUCT_COPY_FILES += \
 # Add these only once the hardware works (declared early, apps try to use a feature that is absent):
 #   android.hardware.wifi.direct.xml
 #   android.hardware.usb.host.xml                                       (after OTG is confirmed)
-#   android.hardware.telephony.gsm.xml, android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet)
+#   android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet); android.hardware.telephony.gsm.xml
+#   comes with Q20_WITH_TELEPHONY ("Telephony" below)
 
 # ---------------------------------------------------------------------------
 # Graphics
@@ -239,6 +247,18 @@ PRODUCT_COPY_FILES += \
 # VINTF fragment: BoardConfig.mk adds manifest_graphics_sw.xml.
 Q20_GFX ?= sw
 $(call inherit-product, $(LOCAL_PATH)/gfx-sw.mk)
+
+# WebView (both flavours; from meowingwhitey/bb2droid 2a59e11, ported to Chromium 156)
+#   Q20WebView (webview/Android.mk): the stock system WebView, com.android.webview, changed by
+#     webview/patch-webview.py during the build: Chromium's GPU information context may fall back
+#     to OpenGL ES 2.0 (without it every WebView on the Adreno 225 draws in software and shows no
+#     video), and WebGL, WebGL 2 and WebGPU are off for web pages. Replaces the module webview of
+#     external/chromium-webview.
+#   Q20WebViewProviders (webview/providers/): overlay that makes com.android.webview the only
+#     WebView provider, so that Google's WebView, which lacks the change, is never chosen.
+PRODUCT_PACKAGES += \
+    Q20WebView \
+    Q20WebViewProviders
 
 # ---------------------------------------------------------------------------
 # Health: the AOSP default 2.1 implementation
@@ -390,34 +410,43 @@ endif
 # ---------------------------------------------------------------------------
 # Audio
 # ---------------------------------------------------------------------------
-# Q20_AUDIO_HAL picks the primary audio HAL. Opt-in in this tree: stub unless the build asks for caf.
+# Q20_AUDIO_HAL picks the primary audio HAL. caf for both flavours since the release kernel has the
+# sound card (kernel patch 0148); before, it was opt-in and the standard flavour fixed the stub.
 # caf  : audio.primary.msm8960, the CAF HAL of hardware/qcom-caf/msm8960/audio (hal/ with the
-#        msm8960 platform), for the test kernel's sound card q20-classic-snd. The speaker and the
-#        handset microphone, 48 kHz, fixed codec gains; no voice calls, no calibration library.
+#        msm8960 platform), for the kernel's sound card q20-classic-snd. The speaker, the earpiece
+#        and the handset microphone, 48 kHz, fixed codec gains, no calibration library. Voice of
+#        circuit-switched calls only behind the voice gate: the dev flavour with telephony
+#        (Q20_WITH_TELEPHONY=true; upstream's gate is the dev flavour alone), which adds
+#        ro.vendor.q20.audio.voice=true (audio/voice.prop, BoardConfig.mk "Audio") and needs a
+#        test kernel booted with q20_audio_voice=on (kernel patches 0169-0172).
 #        Files in audio/:
-#          mixer_paths.xml                      codec and DSP settings of the speaker and microphone paths
-#          audio_platform_info.xml              only the primary output and input may open the card
+#          mixer_paths.xml                      codec and DSP settings of the speaker, earpiece
+#                                               ("handset"), microphone and use-case paths
+#                                               ("voice-call" among them)
+#          audio_platform_info.xml              only the primary output and input may open the card,
+#                                               and the voice-call use case PCM device 3
 #          primary_audio_policy_configuration.xml  the policy's primary module (speaker, built-in mic)
-#        Build switches in BoardConfig.mk ("Audio"); the voice-call switch comes from a patch of
-#        android/lineage-18.1/series.txt (apply it first). Host test: audio/hosttest/.
-#        The files are copies of upstream's 12L ones (commits c141f21, c236e73). Needs a test kernel
-#        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the fork's series)
-#        and a command line with q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18
-#        (docs/hardware/audio.md); without the sound card the HAL waits about 40 s for it and the
-#        policy has no primary output.
-#        Build with: export Q20_AUDIO_HAL=caf (dev flavour only: standard fixes stub).
+#          primary_audio_policy_configuration_voice.xml  the same plus the earpiece; installed in
+#                                               its place behind the voice gate (below)
+#          voice.prop                           ro.vendor.q20.audio.voice=true (voice gate only)
+#        Build switches in BoardConfig.mk ("Audio"); the voice-call switches come from patches of
+#        android/lineage-18.1/series.txt (apply them first). Host test: audio/hosttest/.
+#        The files are copies of upstream's 12L ones (commits c141f21, c236e73, ba0e3d7). Needs a kernel
+#        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the
+#        fork's series; in both Android configurations since 0148) and a command line with
+#        q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18, which the four boot
+#        configurations carry (docs/hardware/audio.md); without the sound card the HAL waits about
+#        40 s for it and the policy has no primary output.
+#        Run on a phone with the test kernel and the dev flavour (2026-12-08 and since); the standard
+#        flavour and the release kernel have not been booted on a phone.
 # stub : AOSP's audio.primary.default (no sound). Enough for audioserver and the system UI to come
-#        up. Default, and the only choice of the standard flavour (flavours.json): the release kernel
-#        has no sound card.
+#        up. For a kernel or a command line without the sound card: export Q20_AUDIO_HAL=stub.
 # audio.primary.default is in /vendor/lib/hw with either choice (handheld_vendor.mk adds it).
 # libhardware takes audio.primary.msm8960 before it when that file exists: ro.board.platform
 # (msm8960) names it.
-Q20_AUDIO_HAL ?= stub
+Q20_AUDIO_HAL ?= caf
 ifeq ($(filter caf stub,$(Q20_AUDIO_HAL)),)
 $(error Q20: Q20_AUDIO_HAL must be caf or stub, not '$(Q20_AUDIO_HAL)')
-endif
-ifeq ($(BB2DROID_FLAVOUR)-$(Q20_AUDIO_HAL),standard-caf)
-$(error Q20: the standard flavour builds with Q20_AUDIO_HAL=stub: the release kernel has no sound card)
 endif
 
 PRODUCT_PACKAGES += \
@@ -431,10 +460,19 @@ PRODUCT_PACKAGES += \
 ifeq ($(Q20_AUDIO_HAL),caf)
 PRODUCT_PACKAGES += \
     audio.primary.msm8960
+# The earpiece is in the policy only behind the voice gate: calls and apps in communication mode then
+# play to it. The condition is the one under which BoardConfig.mk ("Audio") adds audio/voice.prop
+# (ro.vendor.q20.audio.voice=true); keep the two the same (audio/hosttest checks it). Without the
+# gate the policy is the speaker and the built-in microphone only, as before voice existed.
+ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)
+Q20_AUDIO_POLICY := primary_audio_policy_configuration_voice.xml
+else
+Q20_AUDIO_POLICY := primary_audio_policy_configuration.xml
+endif
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/audio/mixer_paths.xml:$(TARGET_COPY_OUT_VENDOR)/etc/mixer_paths.xml \
     $(LOCAL_PATH)/audio/audio_platform_info.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_platform_info.xml \
-    $(LOCAL_PATH)/audio/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+    $(LOCAL_PATH)/audio/$(Q20_AUDIO_POLICY):$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
 else
 PRODUCT_PACKAGES += \
     audio.primary.default
@@ -483,10 +521,11 @@ PRODUCT_COPY_FILES += \
 #           Feature  camera/q20-camera-flash.xml: android.hardware.camera.flash alone, which the tile
 #                    needs; no android.hardware.camera, since nothing takes pictures
 #         Without the node (another kernel, q20_torch=off) the HAL offers no camera and the tile stays
-#         unavailable. Camera apps see a camera that does not open. Default of the dev flavour, whose
-#         boot configuration carries q20_torch=on. Host test: camera/hosttest/.
+#         unavailable. Camera apps see a camera that does not open. Default of both flavours since the
+#         release kernel has the torch (kernel patch 0150) and the four boot configurations carry
+#         q20_torch=on; the standard flavour fixes it (flavours.json). Host test: camera/hosttest/.
 # none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
-#         Default of the standard flavour, which fixes it: the release kernel has no torch.
+#         For a dev build for a kernel without the torch: export Q20_CAMERA_HAL=none.
 # donor : dev flavour only, never a default. Qualcomm's HAL1 with the mm-camera daemon, 3A, JPEG and tuning
 #         libraries of the Motorola Moto X 2013 (Android 5.1), fetched at build time and never in this repository
 #         or in a published image: camera/donor/ (README.md there; donor.mk has the chain, fetch-donor.sh the files
@@ -494,13 +533,27 @@ PRODUCT_COPY_FILES += \
 #         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
 #         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
 # BoardConfig.mk computes the same default (product and board configuration must agree).
-ifeq ($(BB2DROID_FLAVOUR),dev)
+# camera: dev flavour only, never a default. Upstream's camera HAL3 (meowingwhitey/bb2droid, the 12L
+#         tree's camera/, taken on 2026-12-11; not run on this fork's phone), as camera.q20v4l2 in
+#         camera/v4l2/: rear (S5K3H7 or OV8835, lens) and front (A2030) cameras through the test
+#         kernel's V4L2 capture nodes (kernel patches 0156-0158, 0166, q20_cam=v4l2), raw Bayer
+#         turned into preview, YUV and JPEG on the CPU, a small 3A; the torch as the rear camera's
+#         flash unit and the flashlight tile's torch. Without capture nodes (the release kernel) it
+#         offers the torch-only camera of before. What it brings in:
+#           HAL      camera.q20v4l2 (ro.hardware.camera=q20v4l2, camera/v4l2/camera.prop, added by
+#                    BoardConfig.mk; gralloc.q20ion gives such an image upstream's YUV buffers)
+#           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl
+#           Nodes    camera/v4l2/init.q20.camera.rc (the torch node's owner); the capture nodes' owner
+#                    in rootdir/etc/ueventd.classic.rc; camera/v4l2/sepolicy/ (added by BoardConfig.mk)
+#           VINTF    manifest_camera.xml, added by BoardConfig.mk
+#           Features camera/v4l2/q20-camera.xml: camera, camera.any, camera.autofocus, camera.flash,
+#                    camera.front
+#           Media    camera/v4l2/media_profiles_V1_0.xml: camcorder profiles up to 720x480
+#         For a dev build for the test kernel with q20_cam=v4l2: export Q20_CAMERA_HAL=camera.
+#         Host test: camera/v4l2/hosttest/.
 Q20_CAMERA_HAL ?= torch
-else
-Q20_CAMERA_HAL ?= none
-endif
-ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)
-$(error Q20: Q20_CAMERA_HAL must be torch, none or donor, not '$(Q20_CAMERA_HAL)')
+ifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)
+$(error Q20: Q20_CAMERA_HAL must be torch, camera, none or donor, not '$(Q20_CAMERA_HAL)')
 endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 PRODUCT_PACKAGES += \
@@ -511,8 +564,30 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/camera/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
     $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
 endif
+ifeq ($(Q20_CAMERA_HAL),camera)
+ifneq ($(or $(BB2DROID_FLAVOUR),dev),dev)
+$(error Q20: Q20_CAMERA_HAL=camera is for the dev flavour only: the release kernel has no camera driver)
+endif
+PRODUCT_PACKAGES += \
+    android.hardware.camera.provider@2.4-impl \
+    android.hardware.camera.provider@2.4-service \
+    camera.q20v4l2
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/camera/v4l2/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
+    $(LOCAL_PATH)/camera/v4l2/q20-camera.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera.xml \
+    $(LOCAL_PATH)/camera/v4l2/media_profiles_V1_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_V1_0.xml
+endif
 ifeq ($(Q20_CAMERA_HAL),donor)
 include $(LOCAL_PATH)/camera/donor/donor.mk
+endif
+# Q20 Camera Test (org.bb2droid.camtest, upstream's): preview of each camera with a rotation
+#   override, stills, the reported orientation, as /vendor/app/Q20CamTest. Its source is
+#   tools/camera-test-app; install-device-tree.sh copies it to camera-test-app/ of this tree and the
+#   build compiles it there, as for Q20HwTest. Only with the HAL3 (Q20_CAMERA_HAL=camera, dev): the
+#   torch-only HAL has no camera for it to show. It asks for its one runtime permission (camera) itself.
+ifeq ($(Q20_CAMERA_HAL),camera)
+PRODUCT_PACKAGES += \
+    Q20CamTest
 endif
 # Camera app: LineageOS's Snap from the 18.1 tree (packages/apps/Snap, package org.lineageos.snap),
 #   the app that the LineageOS 18.1 HAL1 precedents ship (docs/hardware/camera-sources.md). It
@@ -578,6 +653,54 @@ ifeq ($(Q20_WITH_DIALER),true)
 ifneq ($(Q20_WITH_TELEPHONY),true)
 PRODUCT_PACKAGES += \
     Dialer
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# Telephony: off (Q20_WITH_TELEPHONY in lineage_classic.mk, which then makes a telephony product
+# with the Dialer, TeleService and rild of telephony_vendor.mk). Upstream's QMI RIL, ported on
+# 2026-12-11 (steps T3 and T4 of docs/hardware/telephony.md); it ran on upstream's phone (data, SMS,
+# calls), not on this fork's. A build with it on needs the RIL module libril-q20 in Q20_RIL_DIR
+# (default ril/ next to this file) and stops without it: a module missing from PRODUCT_PACKAGES is
+# otherwise left out without a word (build/make/core/main.mk checks only with
+# PRODUCT_ENFORCE_PACKAGES_EXIST), and rild would then restart over and over on a failed dlopen.
+#   RIL       rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
+#             (rild.libpath and rild.libargs in telephony/telephony.prop), ril/: upstream's
+#             libq20-ril under this fork's name. It needs a test kernel booted with q20_modem=data
+#             (and q20_modem_allow=wms,voice for SMS and calls); without /dev/smdcntl0 the radio
+#             stays unavailable
+#   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9 to the radio user,
+#             only when the command line has androidboot.q20.modem=on; telephony/sepolicy/
+#             (added by BoardConfig.mk)
+#   VINTF     manifest_telephony.xml (IRadio 1.1 slot1), added by BoardConfig.mk
+#   Feature   android.hardware.telephony.gsm.xml
+#   Defaults  mobile data and data roaming off after a fresh installation, LTE/GSM/WCDMA as the
+#             network preference the modem already has, one CALL_RING per incoming call, no
+#             lock-screen prompt without a SIM (system properties: vendor_init may not write
+#             default_prop; upstream's ril.prop)
+#   Dev       SMS and calls (as upstream): config_voice_capable and config_sms_capable true in
+#             overlay-telephony-dev/, put first below, and the RIL's subsets on in
+#             telephony/ril-dev.prop (BoardConfig.mk). The standard flavour has no telephony
+#             (flavours.json fixes Q20_WITH_TELEPHONY=false)
+# ---------------------------------------------------------------------------
+ifeq ($(Q20_WITH_TELEPHONY),true)
+Q20_RIL_DIR ?= $(LOCAL_PATH)/ril
+ifeq ($(wildcard $(Q20_RIL_DIR)/Android.bp $(Q20_RIL_DIR)/Android.mk),)
+$(error Q20: Q20_WITH_TELEPHONY=true needs the RIL module libril-q20 in $(Q20_RIL_DIR) (not ported yet, docs/hardware/telephony.md step T4))
+endif
+PRODUCT_PACKAGES += \
+    libril-q20
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
+    $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc
+PRODUCT_SYSTEM_PROPERTIES += \
+    ro.com.android.mobiledata=false \
+    ro.com.android.dataroaming=false \
+    ro.telephony.default_network=9 \
+    ro.telephony.call_ring.multiple=false \
+    keyguard.no_require_sim=true
+ifeq ($(BB2DROID_FLAVOUR),dev)
+DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony-dev $(DEVICE_PACKAGE_OVERLAYS)
 endif
 endif
 

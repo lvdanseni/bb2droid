@@ -6,9 +6,19 @@
     patch-webview.py check <webview.apk>
     patch-webview.py patch <webview.apk> <result.apk>
 
-The input is LineageOS's prebuilt system WebView, external/chromium-webview/prebuilt/arm/webview.apk
+The input is LineageOS 18.1's prebuilt system WebView, external/chromium-webview/prebuilt/arm/webview.apk
 (Chromium 156.0.8078.47). webview/Android.mk runs `patch` during the Android build; the build then
 signs the result with the key it signs the stock WebView with ($(DEFAULT_SYSTEM_DEV_CERTIFICATE)).
+
+From meowingwhitey/bb2droid (commit 2a59e11, written for the Chromium 158 WebView of LineageOS
+19.1), with the four places found again in 156. Their instruction bytes are the same as in 158;
+only the offsets of the calls (bl) in the windows differ. Each window, with the call offsets left
+open, matches once in the 156 library, and each lies in the function the strings below mark: the
+first in the one that references "gl::init::CreateGLContext failed", "Could not create context
+for info collection." and "gpu_info_collector::InitializeGLContext"; the other three in the one
+that references "gpu_blocklist" and "gpu_util::ComputeGpuFeatureInfo", with no other function
+start between them. The GLContextAttribs constructor of 156 (0x3042ace) stores 1 at +0x14, the
+byte the first change keeps.
 
 Why: since Chromium 151, gpu/config/gpu_info_collector.cc (InitializeGLContext) asks for an
 OpenGL ES 3.0 context with GLContextAttribs::allow_es_version_fallback = false. The Adreno 225
@@ -21,19 +31,19 @@ The changes, in lib/armeabi-v7a/libwebviewchromium.so (Thumb-2):
   1. GPU information context (gpu_info_collector.cc, InitializeGLContext):
        0x30416ea  f88d 0040  strb.w r0, [sp, #0x40]   attribs.allow_es_version_fallback = false
                -> f3af 8000  nop.w
-     The GLContextAttribs constructor called just before it has already stored true
+     The GLContextAttribs constructor called just before it (0x3042ace) has already stored true
      there, so the context may fall back to ES 2.0 as in Chromium 145. Only this context is
      affected: other contexts of WebView's (validating) decoder keep the fallback anyway, and the
      flag is read only when the surface's config has no ES 3 bit or eglCreateContext fails, so a
      GPU with ES 3 takes the same path as before.
   2-4. WebGL, WebGL 2 and WebGPU off for web pages (gpu_util.cc, ComputeGpuFeatureInfo, the
-     only place that sets these statuses for a GPU; the software-GL branch needs a
+     only place that sets these statuses for a GPU; the software-GL branch at 0x304a40c needs a
      command-line switch that selects SwiftShader, which Android builds of Chromium lack):
        0x304a5a8  bf18 2001  it ne; movne r0, #1      status ACCELERATED_WEBGL  = blocklisted ? 1 : 0
                -> bf00 2001  nop;   movs r0, #1       always 1 (kGpuFeatureStatusBlocklisted)
        0x304a5c4  bf18 2001  the same for ACCELERATED_WEBGL2
        0x304a5d8  bf18 2003 07c9 9207 d108            ACCELERATED_WEBGPU: 2 or 3, else from the list
-               -> bf00 bf00 07c9 9207 08e0            always 2 (kGpuFeatureStatusDisabled)
+               -> bf00 bf00 07c9 9207 e008            always 2 (kGpuFeatureStatusDisabled)
      The GPU service then refuses every WebGL context (gpu/command_buffer/service/context_group.cc,
      "WebGL1 blocklisted", "WebGL2 blocklisted"), so getContext('webgl') returns null. The
      compositor, video and hwui do not read these three statuses. WebGPU cannot start on this GPU
@@ -47,7 +57,8 @@ What the script does, and refuses otherwise:
     recorded SHA-256; the bytes around each change must be the recorded ones;
   - the result is the input with the changed bytes, the library's CRC-32 corrected in both zip
     headers, and the APK Signing Block removed (the signature no longer matches; the build signs
-    again). Every entry keeps its offset, so the library stays stored and page-aligned;
+    again), together with the zeros in front of it that put it on a page (the 156 WebView has
+    2988; any other byte there is refused). Every entry keeps its offset, so the library stays stored and page-aligned;
   - the result is read back and checked (entries, alignment, CRC-32 of every entry, the changed
     bytes, the library's and the whole file's SHA-256) before it replaces <result.apk>.
 A WebView update changes the SHA-256 and the build stops here. The changes have to be found again
@@ -71,7 +82,7 @@ PAGE = 4096
 # The input and the change. Offsets are file offsets in the library (equal to its virtual
 # addresses: the first LOAD segment maps file offset 0 at address 0).
 WEBVIEW = {
-    'name': 'LineageOS prebuilt WebView 156.0.8078.47 (android_external_chromium-webview_prebuilt_arm, LineageOS 18.1)',
+    'name': 'LineageOS 18.1 prebuilt WebView 156.0.8078.47 (android_external_chromium-webview_prebuilt_arm 472d0ac)',
     'apk_sha256': '0dc261c3f37e9ac16a4f593ef316a097fc59815bb2082a8e38c519647bbcb3cc',
     'apk_size': 98126751,
     'library': 'lib/armeabi-v7a/libwebviewchromium.so',
@@ -101,10 +112,11 @@ WEBVIEW = {
         },
         {
             'what': 'gpu_util.cc ComputeGpuFeatureInfo: ACCELERATED_WEBGL2 status -> always blocklisted',
-            # ldr r5, [sp, #0x28]; bl std::set::count; ldrb.w r1, [r5, #0x61]; cmp r0, #0;
-            # it ne; movne r0, #1; mov r2, r10; cmp r1, #0; orn r1, r9, r1  (then str r0, [r2, #20]!)
-            'window': 0x304a5b6,
-            'before': '20460a9d02f00cfb95f86110002818bf012052460029',
+            # movs r0, #5; add r1, sp, #0x94; str r0, [sp, #0x94]; mov r0, r4; ldr r5, [sp, #0x28];
+            # bl std::set::count; ldrb.w r1, [r5, #0x61]; cmp r0, #0; it ne; movne r0, #1; mov r2, r10;
+            # cmp r1, #0; orn r1, r9, r1  (then str r0, [r2, #20]!)
+            'window': 0x304a5b0,
+            'before': '052025a9259020460a9d02f00cfb95f86110002818bf01205246002969ea0101',
             'offset': 0x304a5c4,
             'old': '18bf',
             'new': '00bf',
@@ -112,7 +124,7 @@ WEBVIEW = {
         {
             'what': 'gpu_util.cc ComputeGpuFeatureInfo: ACCELERATED_WEBGPU status -> always disabled',
             # str r0, [r2, #20]!; mov.w r0, #2; it ne; movne r0, #3; lsls r1, r1, #31; str r2, [sp, #0x1c];
-            # bne ...; movs r0, #8; ... bl std::set::count; ...; ldr r1, [r5, #40]!; str.w r0, [r10, #0x20]
+            # bne 0x304a5f4; movs r0, #8; ... bl std::set::count; ...; ldr r1, [r5, #40]!; str.w r0, [r10, #0x20]
             'window': 0x304a5d0,
             'before': '42f8140f4ff0020018bf0320c907079208d1082025a925901fa802f0f4fa002818bf032055f8281fcaf82000',
             'offset': 0x304a5d8,
@@ -174,11 +186,14 @@ def layout(data):
     signing = None
     if cd_offset - end >= 32 and data[cd_offset - 16:cd_offset] == b'APK Sig Block 42':
         size = struct.unpack_from('<Q', data, cd_offset - 24)[0]
-        # The block may be preceded by alignment padding (the LineageOS 18.1 CI prebuilt
-        # page-aligns the signing block); everything between the last entry and the central
-        # directory belongs to it and is removed together.
-        if cd_offset - size - 8 < end or struct.unpack_from('<Q', data, cd_offset - size - 8)[0] != size:
+        block = cd_offset - size - 8
+        if block < end or struct.unpack_from('<Q', data, block)[0] != size:
             raise Refused('damaged APK Signing Block')
+        # The 156 WebView has zeros between its last entry and the block, which starts on a page.
+        # Nothing else is accepted there; the zeros go with the block.
+        if block != end and (block % PAGE or block - end >= PAGE or data[end:block].strip(b'\0')):
+            raise Refused('%d bytes between the last entry and the APK Signing Block are not the zeros that '
+                          'put the block on a page' % (block - end))
         signing = (end, cd_offset)
     elif cd_offset != end:
         raise Refused('%d unknown bytes between the last entry and the central directory' % (cd_offset - end))

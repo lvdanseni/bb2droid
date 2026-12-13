@@ -77,8 +77,10 @@ What it places on the phone is listed in [removal.md](removal.md).
 
 ### A rooted phone
 
-The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Follow its own instructions.
-bb2droid does not include AutoRoot or anything made with it.
+The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Its authors publish the
+autoloader that roots the phone in their Telegram channel, <https://t.me/bb10root>; follow their
+instructions. bb2droid does not include AutoRoot or anything made with it, and neither the
+autoloader nor the channel is this project's.
 
 Notes from rooting the one phone this project was developed on. They are taken from the records
 made at the time. **As performed once, not re-verified**: an already rooted phone cannot be
@@ -152,7 +154,8 @@ the tool's own help and add them here once checked.
   Linux should work and is not tested. The same installer also runs in a window, on Linux,
   Windows and macOS: [installer/gui/README.md](../installer/gui/README.md).
 - **A release folder**: the files to install and a `release.json` that lists each with its size
-  and SHA-256. See [Step 1](#step-1-get-a-release-folder).
+  and SHA-256. See [Step 1](#step-1-get-a-release-folder). A release zip holds one, with the
+  installer: see [From a release zip](#from-a-release-zip-macos).
 - **A microSD card.** The layout takes 256 MiB for BB10, the size of the `system` and `vendor`
   images (3 GiB and 256 MiB in the current build) and at least 1 GiB for user data; the
   installer refuses a card that is too small. Writing through the phone is slow, about 1 MiB
@@ -161,6 +164,9 @@ the tool's own help and add them here once checked.
   The card stays in the phone the whole time: it is written through the phone, never in a card
   reader.
 - **A USB cable** that carries data.
+- **A network connection on the computer, the first time**, for the `standard` flavour: the
+  installer fetches the GPU driver, which no release contains
+  ([The GPU driver](#the-gpu-driver) says from where, and how to install without one).
 - **Your SSH key for the phone's root account**, the one you put on the phone when you rooted
   it. The installer never reads the key file; it passes its path to `ssh`. It never asks for the
   device passcode.
@@ -172,6 +178,74 @@ the tool's own help and add them here once checked.
   backs nothing up.
 - After installation BB10 will see a small, empty partition on the card. If BB10 offers to
   format the card, decline.
+
+## From a release zip (macOS)
+
+*Fork: the zip and the guided installation are upstream's (meowingwhitey, upstream commit
+cd6b5d5). The launcher and `guided` install on the microSD card only; for the internal storage
+use `installer/bb2droid install --release <zip> --storage emmc` or the desktop installer
+([emmc-install-guide.md](emmc-install-guide.md)). The zip of a release signed with the public
+AOSP test keys is named `bb2droid-<release>-standard-test-keys.zip` and unpacks to a folder of
+that name ([security.md](security.md), item 1 of the minimum bar).*
+
+*Not yet run from a published release: there is none yet. The zip, its checks and the launcher
+have run only against the fake phone on a computer. What the launcher runs is the installer of
+the [steps](#steps) below, which has run on one phone.*
+
+A release is to be published as one zip, `bb2droid-<release>-standard.zip`, with a `.sha256`
+file next to it. The zip holds the release folder, the installer and a launcher for macOS
+([`tools/release/README.md`](../tools/release/README.md), "Release zip", says what is in it). On
+a Mac:
+
+1. **Check the download.** In Terminal, in the folder that holds both files:
+   `shasum -a 256 -c bb2droid-<release>-standard.zip.sha256`. It must print `OK`.
+2. **Unzip it**: double-click the zip. Finder makes a folder `bb2droid-<release>-standard`.
+3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs it. If macOS
+   does not open it because it cannot check it (the launcher is not signed): System Settings →
+   Privacy & Security → **Open Anyway**; or type `sh` and a blank in Terminal, drag the file into
+   the window and press Return. *Not verified for this page:* what macOS shows for the launcher
+   of a downloaded zip.
+4. **Python.** The launcher needs `python3` (3.8 or later) and says so when it is missing. On a
+   Mac without the command line developer tools, macOS then offers to install them; they include
+   `python3`. Install them and double-click the launcher again.
+5. **Your key**, asked once: the path of the SSH key for the phone's root account (type it, or
+   drag the key file into the window). It is remembered as `ssh_key=` in
+   `~/.config/bb2droid/config` ([Step 2](#step-2-tell-the-installer-where-your-key-is)); the key
+   file is never opened.
+6. **The phone, read only.** After you press Return it runs `status` and `install --dry-run`
+   ([Steps 3 and 4](#step-3-connect-the-phone-and-look-at-it)) and shows what they print. The
+   installer finds the phone's USB network by itself; it did so on the Mac it ran on. If the
+   installer refuses something, fix it and press Return to look again.
+7. **What you will type.** It lists the phrases the installation will ask for: `open to anyone
+   with a cable` for the `dev` flavour, and before the card is written `erase card <size> MiB`
+   (a card without the bb2droid layout: the whole card is erased) or `update card <size> MiB` (a
+   card that has the layout). When the dry run could read the card, it shows the exact phrase.
+   Nothing is changed until you type `yes`.
+8. **The installation** ([Step 5](#step-5-install)). Writing the card is slow: an update took
+   about 13 minutes on the phone in the latest run (19 minutes in an earlier one). **Keep the
+   phone unlocked, with its screen on, until the window says the installation has finished.**
+   The Boot Chooser app is installed last, and BB10's app installer installs nothing while the
+   phone is locked or its screen is off. If the phone has locked anyway, the installer stops
+   before the app and keeps everything done so far; the window asks you to unlock the phone and
+   press Return, and goes on with the app.
+9. **What next.** The window ends with it: restart BB10 when the card was written
+   ([Step 6](#step-6-restart-bb10)), then rehearse from the Boot Chooser app and arm the chooser
+   ([Step 7](#step-7-rehearse-then-arm); it prints a command that arms it over SSH with your key),
+   how to return to BB10, and the command that removes bb2droid again
+   (`installer/bb2droid uninstall` in the unzipped folder, [Removal](#removal)).
+
+The same from Terminal, in the unzipped folder: `installer/bb2droid guided --release release`,
+or without the questions and explanations `installer/bb2droid install --release release`.
+`shasum -a 256 -c SHA256SUMS` in that folder checks every file of it.
+
+`install` and `guided` also take the zip itself: `--release bb2droid-<release>-standard.zip`.
+The zip is checked before anything is unpacked and before the phone is contacted: one folder,
+plain names, no links, every file listed in `SHA256SUMS` with its SHA-256, and every file of
+`release.json` with its size and SHA-256. Its release folder is then unpacked into
+`~/.config/bb2droid/cache/releases/`. That needs as much free space as the release folder holds
+(about 3.5 GB for a release with raw images); unpacking a new release removes the one unpacked
+before. Images packed with xz are unpacked into `~/.config/bb2droid/cache/` as well, as from any
+release folder. Delete those folders after the installation if you need the space.
 
 ## Steps
 
@@ -192,6 +266,10 @@ files are the outputs of the builds in [building.md](building.md): the five BB10
 `boot-chooser.sh`, `start.sh`, `settings.example`, the boot bundle, the Boot Chooser app
 package, `system.img` and `vendor.img` (optionally xz-compressed), and optionally the autostart
 hook.
+
+A release zip made by [`tools/release/package.py`](../tools/release/README.md#release-zip) holds such
+a folder as `release/`, and `--release` takes the zip itself as well
+([above](#from-a-release-zip-macos)).
 
 The installer checks every file against `release.json` and refuses the whole folder when one
 differs. That check protects against a damaged or mixed-up folder. It does not tell you who made
@@ -440,6 +518,45 @@ please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, s
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
 with zeros ([removal.md](removal.md)).
+
+### The GPU driver
+
+*Fork. Not yet run on a phone: checked against the fake phone only.*
+
+Android draws with the phone's GPU through ten library files of Qualcomm's Adreno 225 driver.
+They are proprietary, and the place they come from states no licence that allows passing them
+on, so **no release of this project contains them**. For the `standard` flavour the installer
+fetches them on your computer instead, before it changes anything on the phone:
+
+- **From where:** <https://github.com/AdrianDC/proprietary_vendor_sony>, folder
+  `blue-common/proprietary`, at the commits `d982f4e25dee89e48dd6f3f1705a970b2c084107` (eight
+  files) and `9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a` (`eglsubAndroid.so`, `libstlport.so`),
+  through `raw.githubusercontent.com`. This is the source the build uses
+  (`devices/classic/android/graphics/fetch-blobs.sh`).
+- **Which files:** `libEGL_adreno.so`, `libGLESv2_adreno.so`, `libGLESv1_CM_adreno.so`,
+  `eglsubAndroid.so`, `libq3dtools_adreno.so`, `libGLESv2S3D_adreno.so`, `libgsl.so`,
+  `libadreno_utils.so`, `libsc-a2xx.so`, `libstlport.so`; 3.9 MB in all.
+- **Checked:** each file is taken only when its size and SHA-256 are the values in
+  `installer/lib/profile.py`, which are the build's. A file that differs is not kept.
+- **Kept on the computer:** in `cache/gpu-driver/` of the configuration folder
+  (`~/.config/bb2droid`), so a later run needs no network.
+- **On the phone:** the installer compresses each file and uploads it; BB10 writes them into the
+  firmware area, after its own Wi-Fi and Bluetooth files (on the internal storage: into the file
+  `firmware.img`). At every boot Android unpacks them into memory, checks each against the list
+  in its vendor image, and uses the GPU only when all ten are there. Nothing of them is written
+  to Android's partitions.
+- **Removed:** [`uninstall`](#removal) clears the firmware area, and the driver with it. To
+  remove the copy on the computer, delete `cache/gpu-driver/`.
+
+If a file cannot be fetched (no network, or the source has changed), the installer stops before
+the phone is changed and says so. Then either run it again when the computer is online; or fetch
+the files elsewhere and give their folder with `--gpu-driver FOLDER` (the files by name, or laid
+out as in the source; they are checked the same way); or install with `--without-gpu-driver`.
+Without the driver Android starts and renders in software, which is slow; a later run without
+that option adds the driver and changes nothing else. A dry run fetches nothing.
+
+For the `dev` flavour, whose images usually carry the driver themselves, nothing is fetched
+unless `--gpu-driver FOLDER` is given.
 
 ### The GPU microcode
 

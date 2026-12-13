@@ -96,6 +96,13 @@ android/build/export.sh <new folder>
 
 Variables for the scripts inside the container go inside the quoted command, as above;
 for example `'BB2DROID_WITHOUT_GPU_DRIVER=1 /bb2droid/android/install-device-tree.sh /lineage --tree-only'`.
+
+Fork, Android 11 tree: `Q20_GPU_DRIVER_IN_IMAGE=false` builds a vendor image without the files of
+the Adreno user-space driver, with a link at each file's path instead; the `standard` flavour
+fixes it, since those files may not be passed on. The installer then fetches them for the phone
+([docs/install.md](../docs/install.md), "The GPU driver"), and an image whose phone has none falls
+back to software rendering at boot. The default `true` (the `dev` flavour) keeps the files in the
+image, for the builder's own phone.
 Each script documents its variables in the comment at its top and prints that comment when
 called without arguments.
 
@@ -160,6 +167,24 @@ the disk image on separate offline media.
 **Losing or replacing the keys means every phone that runs images signed with them must erase its
 Android user data to install an image signed with other keys.** The same holds for the first change
 from the AOSP test keys to your own. Say so in the release notes.
+
+### A standard image with the AOSP test keys
+
+A `standard` image can be signed with the public AOSP test keys instead, for a release that says so
+([`docs/security.md`](../docs/security.md), item 1 of the minimum bar: the maintainer's decision for
+the project's public releases, and what such a signature is worth). It takes an explicit request:
+
+```sh
+BB2DROID_TEST_KEYS=1 BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+    'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+```
+
+`BB2DROID_TEST_KEYS=1` goes with no key folder: the build signs with its default keys, so that
+`ro.build.tags` of the image reads `test-keys`, and the build record says `build-default`. `build.sh`
+refuses it together with `BB2DROID_SIGNING_KEYS` and for the `dev` flavour, which takes those keys as it
+is. Nothing else of the flavour changes. The release is then assembled with `assemble.py --test-keys`
+([`tools/release/README.md`](../tools/release/README.md)); without that flag `assemble.py` refuses these
+images as before.
 
 The repository is the master copy of the device tree. After editing it, run
 `install-device-tree.sh /lineage --tree-only` again; `--check` reports differences between

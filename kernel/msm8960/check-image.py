@@ -75,6 +75,12 @@ Android profile (--android)
     measurement, battery and thermal, vibrator, sensors, Bluetooth UART): their configuration rules, the
     symbols that must be present (PRESENT_DRIVERS), the SDCC3 resource of item 3c, and their roots and
     reviewed calls and I/O map entries for items 7 and 8 (DRIVER_*, applied by apply_driver_notes())
+  - Sound (CONFIG_Q20_AUDIO_PROBE, CONFIG_Q20_AUDIO_PLAY, SND_SOC_Q20_CLASSIC with SLIMbus and the wcd9xxx core) is in
+    both Android configurations since fork patch 0148, after the speaker and the microphone ran on a phone with the test
+    kernel. Both profiles apply the same rules: the configuration items, the symbols that must be present and the ones
+    that must be absent (no voice, no DSP loader, no lpass-8960.c, no ADSP RPC, no hardware codec devices), the roots,
+    reviewed calls and I/O map entries (apply_audio_notes()), item 7's checks of the PMIC, FIFO, IPC, SLIMbus manager
+    and amplifier writes, and that no audio function reaches an ION client
   - Test aids must be off: CONFIG_DEVMEM, CONFIG_Q20_INPUT_LOG (no /proc/q20_input_trace symbols),
     CONFIG_Q20_TMPFS_USER_XATTR; CONFIG_SECURITY_DMESG_RESTRICT=y
   - The Adreno 225 microcode symbols must be present unless CONFIG_EXTRA_FIRMWARE is empty (a build with
@@ -94,19 +100,50 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
     only by the reviewed functions (item 7d). Since fork patch 0131 q20_android_defconfig has it too, and the
     release profile applies the same three checks
-  - CONFIG_Q20_TORCH=y and CONFIG_Q20_GSBI8_I2C=y (patches 0117-0120, board-q20-gsbi8.c and board-q20-torch.c): their
+  - CONFIG_Q20_TORCH=y and CONFIG_Q20_GSBI8_I2C=y (patches 0117-0120 and 0143, board-q20-gsbi8.c and board-q20-torch.c): their
     functions are roots of item 7, the GSBI8 clock and TLMM 36/37 accesses are reviewed in item 8, and items 7 and 8b
-    check the chip side: i2c_transfer is called by q20_torch_rd() and q20_torch_wr() alone, no SSBI write, the 0x4A client and the two
-    functions are static to board-q20-torch.c, and the write table of q20_torch_wr() and the set-up sequence hold exactly the
-    reviewed (register, value) pairs (BB10's values and 0x0E = 0x7C; never 0x04/0x05, never a FLASH_MODE bit of 0x08).
-    q20_android_defconfig must not have them
+    check the chip side: i2c_transfer is called by q20_torch_rd() and q20_torch_wr() alone, the one SSBI write is
+    q20_torch_lvs4_off() (LVS4 off), called by the panic notifier alone, the 0x4A client and the two functions are static to
+    board-q20-torch.c, and the write table of q20_torch_wr() and the set-up sequence hold exactly the reviewed (register, value)
+    pairs (BB10's values, 0x0E = 0x80: no chip timer; never 0x04/0x05, never a FLASH_MODE bit of 0x08).
+    Since fork patch 0150 q20_android_defconfig has them too, and the release profile applies the same checks
+  - u_serial.c (patch 0142, both profiles): gs_flush_buffer present, so a hangup of ttyGS* discards the output a drain
+    waiter could hold the hangup up for
+  - CONFIG_Q20_CHARGE=y (patches 0144-0146): the charge supervisor writes the PMIC only through q20k_wr() (0x205 IBAT_MAX
+    codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, refused otherwise), called by q20k_start(), q20k_stop() and q20k_set_ibat()
+    alone, and its hooks are called by the battery poll and the screen-off pick alone. Since fork patch 0151
+    q20_android_defconfig has it too, and the release profile applies the same checks (there the screen-off hook has no
+    caller: CONFIG_Q20_SCREENOFF stays a test aid)
   - CONFIG_Q20_CAMERA_POWER=y (patch 0121, board-q20-campower.c): its functions are roots of item 7, its TLMM, clock, MMCC,
     RPM and IPC accesses are reviewed in item 8, item 7 checks that i2c_transfer is called by q20_cam_i2c_read() alone and
     that nothing of it writes over SSBI, and item 8c reads its tables from vmlinux: the TLMM pins it may write (22, 25, 1,
     4, 5 with their GPIO_CFG values), the RPM requests it may send (L16 and L12 with BB10's open and closed words only),
     the I2C reads it may make (sensor IDs, DRV201 STATUS); no q20_cam_ function holds a register address of TLMM 2, 3 or
-    91, and no function outside board-q20-campower.c holds one of TLMM 1, 4, 5, 22 or 25. q20_android_defconfig must not
-    have it
+    91, and no function outside board-q20-campower.c holds one of TLMM 1, 4, 5, 22 or 25. With CONFIG_Q20_CAMERA_CAPTURE=y
+    (patches 0156-0158 and 0166, upstream's 0111-0113 and 0122, board-q20-camera-capture.c) its q20_cap_ functions are roots
+    too, their clock controller, PLL8 status and RPM reads are reviewed in item 8, item 7 checks that i2c_transfer is called
+    by q20_cap_i2c_write() and q20_cap_i2c_read() alone and that nothing of it writes the PMIC, item 8c checks the VFE port
+    request of board-q20-campower.c (q20_cam_port_vfe), and item 8c2 compares q20_cap_rt (the runtime registers and ranges it
+    may write) with the reviewed list and checks that no q20_cap_ function holds a TLMM address. q20_android_defconfig must not
+    have them
+  - CONFIG_Q20_STANDBY=y (patches 0154, 0155 and 0159, upstream's 0108, 0109 and 0115, board-q20-standby.c): the standby
+    parts are called by board-q20-standby.c alone, the GPU core clock's clk_ops carry q20_sb_gpu_prepare and
+    q20_sb_gpu_unprepare (the fabric rests only while the GPU sleeps), and the GFX3D branch gating is absent (items 7, 8e).
+    q20_android_defconfig must not have it
+  - CONFIG_Q20_MODEM=y (patches 0160-0161, upstream's 0116-0117, board-q20-modem.c): its q20_mdm_ functions are roots; item 8
+    reviews its one I/O write (bit 3 of the APCS IPC register, q20_mdm_kick alone); item 7 checks that memcpy_toio is called by
+    q20_mdm_fifo_put alone, that q20_mdm_write checks every message with q20_mdm_qmi_check and that nothing of it
+    reaches PIL, subsystem restart, SMSM or smd.c; item 8g compares q20_mdm_allowed (the QMI messages a client may
+    send) with the reviewed list. Patch 0162 (upstream's 0118, board-q20-bamdmux.c, q20_modem=data): its q20_bd_ functions
+    are roots too, item 7 checks that q20_bd_w (the one A2 BAM writer) is called by board-q20-bamdmux.c alone and that
+    nothing of it reaches SMSM writes, PIL or bam_dmux.c, item 8h compares q20_bd_wr_ok (the BAM registers q20_bd_w accepts:
+    pipes 4 and 5, the EE 0 source mask, IRQ_CLR) with the reviewed list; patch 0175 (upstream's 0131, rmnet1 on DMUX
+    channel 1) shares those pipes and leaves that list as it is. Patch 0167 (upstream's 0123) reads the modem's failure
+    records in SMEM (q20_bd_smem_text, item 8 SHARED_RAM row, read only, without smem_get_entry). MSM_SMD_PKT, MSM_RMNET,
+    MSM_BAM_DMUX and MSM_RMNET_BAM must be off with it. q20_android_defconfig must not have it
+  - CONFIG_SND_SOC_VOICE=y (patches 0169-0172, upstream's 0125-0128): q6voice.c and msm-pcm-voice.c for the CS voice of
+    the modem, acting only with q20_audio_voice=on; item 8i compares q20_apr_voice_ops (the DSP voice commands the APR
+    transport lets through) with the reviewed list. q20_android_defconfig must not have it
   - CONFIG_Q20_CPUFREQ_MUX=y and CONFIG_Q20_SCREENOFF=y (patches 0123-0125, board-q20-cpufreq.c and board-q20-screenoff.c): their
     functions are roots of item 7, and item 8d checks: set_l2_indirect_reg is called by q20_cf_cpmr_set() alone among the
     board files (and by the reviewed stock callers), whose table holds the two core L2CPMR addresses 0x4501/0x5501 only;
@@ -472,12 +509,20 @@ def check_config(cfg):
         # Patch 0051: SDC3 BAM and DML. The PIO-only rule of CONFIG_RULES_ANDROID_EXTRA is replaced.
         extra = [e for e in extra if e[0] != 'MMC_MSM_SPS_SUPPORT']
         extra.append(('MMC_MSM_SPS_SUPPORT', 'y', '(patch 0051): BAM/DML path of msm_sdcc. Used only when the device has dml_mem, bam_mem and bam_irq: '
-                                                  'SDCC3 gets those resources only with q20_sd_dma=on (default PIO), SDCC4 (Wi-Fi) never does (PIO)'))
+                                                  'SDCC3 gets those resources only with q20_sd_dma=on (default PIO); in the fork SDCC1 only with q20_emmc_dma=on (patch 0180) '
+                                                  'and SDCC4 (Wi-Fi) only with q20_wifi_dma=on (patch 0181), both PIO by default'))
         extra.append(('SPS', 'y', '(patch 0051): SPS core. board-q20-sd.c registers the msm_sps device only with q20_sd_dma=on'))
         extra.append(('SPS_SUPPORT_BAMDMA', 'n', 'the BAM-DMA engine (0x12240000) is not used'))
         # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
         extra.append(('Q20_VIB', 'y', '(patch 0054): board-q20-vib.c. Default q20_vib=off (no read, no write). '
                                       'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
+        # Patch 0186 (upstream 0142) in place of the fork's 0094, configurations of patch 0095: notification LED
+        extra.append(('Q20_LED', 'y', '(patch 0186): board-q20-led.c. Default q20_led=off (no read, no write); probe reads only. '
+                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x6A and changes of '
+                                      '0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3 (q20l_wr refuses anything else). '
+                                      'Not run on a phone yet'))
+        extra.append(('LEDS_PM8XXX', 'n', 'the leds-pm8xxx of the tree needs pm8921-core. board-q20-led.c drives the RGB outputs itself'))
+        extra.append(('PM8XXX_PWM', 'n', 'the pm8xxx-pwm of the tree needs pm8921-core. board-q20-led.c writes the LPG banks 3-5 itself'))
         extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
         extra.append(('Q20_SENSORS', 'y', '(patches 0055, 0056): board-q20-sensors.c, board-q20-sensor-chips.c. Default q20_sensors=off (no read, no write). '
                                           'With probe: registers the GSBI12 I2C bus, reads the chip identification registers (two writes to 0x69 PWR_MGM only with wake), reads TLMM 58. '
@@ -491,40 +536,39 @@ def check_config(cfg):
         extra.append(('RFKILL', 'y', '(patch 0057): BT_EN switch as rfkill bcm4334 (registered blocked and persistent)'))
         extra.append(('RFKILL_INPUT', 'n', 'key presses do not change radio power'))
         extra.append(('BT', 'n', 'the kernel Bluetooth stack (hci_uart) is not used. The Android libbt-vendor speaks H4 over the tty'))
-        # No sound card and nothing towards the audio DSP in the release configuration (patches 0065-0067). The test
-        # configuration has the speaker card through the DSP BB10 left running (patches 0073-0077), off unless q20_audio=dsp or play.
+        # The speaker card through the DSP BB10 left running (patches 0073-0077), off unless q20_audio=dsp or play. In both
+        # Android configurations since it was run on a phone (fork patch 0148).
+        extra.append(('SND_SOC', 'y', 'patches 0073-0077: ASoC for the speaker card of q20_audio=play only (SND_SOC_Q20_CLASSIC); '
+                                      'no card device is registered without that switch value'))
+        extra.append(('Q20_AUDIO_PLAY', 'y', 'patches 0073-0077: q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
+                                             '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
+                                             'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
+                                             'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
+                                             'with the speaker path (patch 0089) and a root-only switch exists'))
+        extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'patch 0075: the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
+                                                  'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
+                                                  'while a stream runs (patch 0089)'))
+        # Patches 0169-0172 (upstream's 0125-0128): the CS voice of the modem through the DSP. Test configuration only.
         if TEST:
-            extra.append(('SND_SOC', 'y', 'test (patches 0073-0077): ASoC for the speaker card of q20_audio=play only (SND_SOC_Q20_CLASSIC); '
-                                          'no card device is registered without that switch value'))
-            extra.append(('Q20_AUDIO_PLAY', 'y', 'test (patches 0073-0077): q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
-                                                 '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
-                                                 'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
-                                                 'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
-                                                 'with the speaker path (patch 0089) and a test switch exists'))
-            extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'test (patch 0075): the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
-                                                      'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
-                                                      'while a stream runs (patch 0089)'))
+            extra.append(('SND_SOC_VOICE', 'y', 'test (patches 0169-0172): q6voice.c, msm-pcm-voice.c for the CS voice of the modem; nothing acts '
+                                                'without q20_audio_voice=on (the transport refuses MVM, CVS and CVP, the card has no '
+                                                'CS-Voice front end); with it only the listed commands (8i) and the AFE ports 0x4000/0x4001'))
         else:
-            extra.append(('SND_SOC', 'n', 'no ASoC sound card in the release configuration: sound through the codec is a test aid (CONFIG_Q20_AUDIO_PLAY)'))
-            extra.append(('Q20_AUDIO_PLAY', 'n', 'playback through the audio DSP belongs to the test configuration only'))
-        extra.append(('SND_SOC_VOICE', 'n', 'q6voice.c: voice paths through the DSP and the modem are not allowed (q20-voice-off.c answers msm-pcm-routing.c)'))
+            extra.append(('SND_SOC_VOICE', 'n', 'q6voice.c: voice through the DSP is a test aid of the test configuration '
+                                                '(q20_audio_voice=on); q20-voice-off.c answers msm-pcm-routing.c'))
         extra.append(('SND_SOC_MSM8960', 'n', "the Sony machine driver (PMIC GPIO amplifiers, MBHC, AUX PCM GPIOs) does not fit the Classic"))
         extra.append(('MSM_PIL_QDSP6V4', 'n', 'no DSP firmware is ever loaded: the DSP is the one BB10 loaded'))
         extra.append(('MSM_ADSPRPC', 'n', 'ADSP RPC (adsprpc.c): its initcall creates an ION client before the board has an ION device (kernel panic at boot, phone, first speaker test kernel)'))
         extra.append(('MSM_AUDIO_QDSP6', 'n', 'not selected on the Classic (patch 0078): it would build the hardware codec devices and ADSP RPC, both ION users'))
         extra.append(('MSM_LPASS_8960', 'n', 'lpass-8960.c restarts the SoC when the audio DSP reports a fault. The DSP BB10 left running is not managed by Linux'))
-        if TEST:
-            extra.append(('Q20_AUDIO_PROBE', 'y', 'test (patches 0065-0067): board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
-                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
-                                                  'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
-                                                  'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
-            extra.append(('SLIMBUS', 'y', 'test: the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
-            extra.append(('SLIMBUS_MSM_CTRL', 'y', 'test: the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
-            extra.append(('WCD9310_CODEC', 'y', 'test: the wcd9xxx codec core driver (no ASoC codec driver). Its slave device is added only with q20_audio=probe'))
-        else:
-            extra.append(('Q20_AUDIO_PROBE', 'n', 'finding the codec over SLIMbus belongs to the test configuration only'))
-            extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
-            extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
+        # The codec probe over SLIMbus (patches 0065-0067), in both Android configurations with the card (fork patch 0148).
+        extra.append(('Q20_AUDIO_PROBE', 'y', 'patches 0065-0067: board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
+                                              'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
+                                              'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
+                                              'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
+        extra.append(('SLIMBUS', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
+        extra.append(('SLIMBUS_MSM_CTRL', 'y', 'the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
+        extra.append(('WCD9310_CODEC', 'y', 'the wcd9xxx codec core driver (no ASoC codec driver). Its slave device is added only with q20_audio=probe'))
         # Patch 0092: WFI in the idle loop after the SPM check (board-q20-idle.c). In both Android configurations since it
         # was run on a phone (fork patch 0131); Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes
         # its check).
@@ -532,17 +576,13 @@ def check_config(cfg):
                                        'of CPU0, CPU1 and L2 and the TLMM registers of GPIO 104 and the direct-connect slots; wfi also lowers the hlt '
                                        'counter (1 -> 0) when every SPM that could act on a WFI is off or starts at 03 0F and the L2 SPM is off. '
                                        'No SAW2, TLMM or PMIC write. Retention and power collapse are marked unsupported in pm-data.c'))
-        # Patches 0117-0120: the torch (MAX77387 at 0x4A on GSBI8). Test configuration only until it was tested on the phone.
-        if TEST:
-            extra.append(('Q20_TORCH', 'y', 'test (patches 0118-0120): board-q20-torch.c. Default q20_torch=off (no read, no write). on: LVS4 read over SSBI, '
-                                            'GSBI8 registered after the checks of board-q20-gsbi8.c, chip registers read at boot; the chip is written only '
-                                            'with BB10\'s values and 0x0E = 0x7C, at a switch-on, an off and every 10 s while lit (re-trigger after STATUS2 DONE; item 8b). No TLMM, PMIC, '
-                                            'regulator or RPM write'))
-            extra.append(('Q20_GSBI8_I2C', 'y', 'test (patch 0117): board-q20-gsbi8.c, selected by Q20_TORCH. Adapter 8 only after the pins, the QUP MD/NS '
-                                                '(24 MHz), PLL8 and GSBI8_CTRL were found as expected. GSBI8_CTRL is never written (shared mode); no PLL8 vote'))
-        else:
-            extra.append(('Q20_TORCH', 'n', 'the torch (patches 0117-0120) belongs to the test configuration until it was tested on the phone'))
-            extra.append(('Q20_GSBI8_I2C', 'n', 'the GSBI8 bus (patch 0117) is used by the torch of the test configuration only'))
+        # Patches 0117-0120, 0143: the torch (MAX77387 at 0x4A on GSBI8). In both Android configurations since fork patch 0150.
+        extra.append(('Q20_TORCH', 'y', 'patches 0118-0120, 0143: board-q20-torch.c. Default q20_torch=off (no read, no write). on: LVS4 read over SSBI, '
+                                        'GSBI8 registered after the checks of board-q20-gsbi8.c, chip registers read at boot; the chip is written only '
+                                        'with BB10\'s values (0x0E = 0x80: no chip timer), at boot (0x08 off, 0x0E), a switch-on and an off (item 8b). '
+                                        'One PMIC write, at a panic only: LVS4 off (q20_torch_lvs4_off). No TLMM, regulator or RPM write'))
+        extra.append(('Q20_GSBI8_I2C', 'y', 'patch 0117: board-q20-gsbi8.c, selected by Q20_TORCH. Adapter 8 only after the pins, the QUP MD/NS '
+                                            '(24 MHz), PLL8 and GSBI8_CTRL were found as expected. GSBI8_CTRL is never written (shared mode); no PLL8 vote'))
         # Patch 0121: camera power and sensor ID probe (board-q20-campower.c). Test configuration only.
         if TEST:
             extra.append(('Q20_CAMERA_POWER', 'y', 'test (patch 0121): board-q20-campower.c. Default q20_cam=off (no read, no write). on: GSBI4 registered '
@@ -550,6 +590,19 @@ def check_config(cfg):
                                                    '"echo probe rear|front" (TLMM 22/25/1/4/5, CAMCLK CC, RPM L16/L12 with BB10\'s words; item 8c)'))
         else:
             extra.append(('Q20_CAMERA_POWER', 'n', 'the camera power and ID probe (patch 0121) belongs to the test configuration'))
+        # Patches 0156-0158 (upstream's 0111-0113): camera capture (board-q20-camera-capture.c) and the V4L2 core. Test
+        # configuration only. VIDEO_CAPTURE_DRIVERS and MSM_CAMERA stay on there for the camera stack of q20_cam=stack.
+        if TEST:
+            extra.append(('Q20_CAMERA_CAPTURE', 'y', 'test (patch 0157): board-q20-camera-capture.c. Default off (nothing runs). q20_cam=v4l2: two V4L2 '
+                                                     'capture nodes and /proc/q20_cam_cap; power through q20_cam_hold (patch 0156); camera clocks, VFE '
+                                                     'footswitch, CSIPHY/CSID/ISPIF/VFE and the VFE SMMU (items 7, 8, 8c2)'))
+            extra.append(('MEDIA_SUPPORT', 'y', 'test (patches 0129, 0158): the V4L2 core for the camera stack and the camera capture nodes'))
+            extra.append(('VIDEO_V4L2', 'y', 'test (patches 0129, 0158)'))
+            extra.append(('VIDEOBUF2_CORE', 'y', 'test (patch 0158): selected by Q20_CAMERA_CAPTURE'))
+            extra.append(('RC_CORE', 'n', 'test (patch 0158): no remote-control or IR code with the media core'))
+        else:
+            extra.append(('Q20_CAMERA_CAPTURE', 'n', 'camera capture (patches 0156-0158) belongs to the test configuration'))
+            extra.append(('MEDIA_SUPPORT', 'n', 'the media core comes with the camera code of the test configuration only'))
         # Patches 0123-0125: Krait clock switch by the multiplexer, slower polls while blanked. Test configuration only.
         if TEST:
             extra.append(('Q20_CPUFREQ_MUX', 'y', 'test (patch 0123): board-q20-cpufreq.c. Default q20_cpufreq=off. on: /proc/q20_cpufreq, cores left at 1512 MHz; '
@@ -559,6 +612,25 @@ def check_config(cfg):
         else:
             extra.append(('Q20_CPUFREQ_MUX', 'n', 'the Krait clock switch (patch 0123) belongs to the test configuration'))
             extra.append(('Q20_SCREENOFF', 'n', 'the screen-off poll slow-down (patch 0124) belongs to the test configuration'))
+        # Patches 0144-0146 (upstream's 0107, 0109, 0110): the charge supervisor. In both Android configurations since fork patch 0151.
+        extra.append(('Q20_CHARGE', 'y', 'patches 0144, 0146: the end of board-q20-batt.c. Default q20_charge=off. on (with '
+                                         'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
+                                         'PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 0x34/0x37 and 0x216 bit 7 only, off until reboot on any error (item 7)'))
+        # Patches 0154, 0155, 0159 (upstream's 0108, 0109, 0115): standby while blanked; patches 0160-0168, 0173-0178
+        # (upstream's 0116-0124, 0129-0134): the modem. Test configuration only.
+        if TEST:
+            extra.append(('Q20_STANDBY', 'y', 'test (patches 0154, 0159): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
+                                              'Default q20_standby=off. on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
+                                              'sleeps and no camera is held, while blanked (items 7, 8e)'))
+            extra.append(('Q20_MODEM', 'y', 'test (patches 0160-0161): board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
+                                            'adopt the ten QMUX control channels at their first open (SMEM fields of an open channel, our FIFO '
+                                            'half, APCS IPC bit 3), QMI allow-list (item 8g)'))
+            extra.append(('MSM_SMD_PKT', 'n', 'test (patch 0161): smd_pkt.c would load the modem through PIL when opened and uses the smdcntl names'))
+            extra.append(('MSM_RMNET', 'n', 'test (patch 0161): msm_rmnet.c would load the modem through PIL when opened'))
+            extra.append(('MSM_BAM_DMUX', 'n', 'test (patch 0162): bam_dmux.c would reset the whole A2 BAM; board-q20-bamdmux.c runs it as BB10 does'))
+        else:
+            extra.append(('Q20_MODEM', 'n', 'the modem (patches 0160-0168, 0173-0178) belongs to the test configuration'))
+            extra.append(('Q20_STANDBY', 'n', 'standby while blanked (patches 0154, 0159) belongs to the test configuration'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -649,6 +721,8 @@ PRESENT_ANDROID = ['q20_usb_init', 'q20_usb_xo_get', 'q20_usb_xo_mode_vote', 'q2
                    'q20_tz_block_init', 'q20_tz_start', 'q20_tz_timer_fn', 'q20_tz_smc', 'sha256_generic_mod_init']
 ABSENT_MINIMAL = ['q20_usb_init', 'q20_usb_register_vbus_sn', 'q20_stay_awake_init',
                  'q20_tft_init', 'q20_tft_probe', 'q20_tlmm_init', 'q20_wifi_init', 'q20_sdc4_device',
+                 # fork patch 0181: SDC4 BAM
+                 'q20_wifi_sps', 'q20_wifi_late', 'q20_wifi_sps_device', 'q20_sdc4_pio_device',
                  'q20_tz_block_init', 'q20_tz_start', 'q20_tz_smc']
 # Physical addresses of the SD controllers and of the PMIC arbiter SSBI. Only SDCC1 is forbidden (SDCC1_PHYS above);
 # for the others each holder is reported as a resource of a device the board registers or of one it does not (DEAD_OK).
@@ -687,6 +761,9 @@ PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q2
                    # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
                    'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
                    'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
+                   # patch 0186: notification LED
+                   'q20l_init', 'q20l_setup', 'q20l_wr', 'q20l_rmw', 'q20l_dump', 'q20l_program', 'q20l_apply_fn', 'q20l_blink_fn',
+                   'q20l_reboot_event',
                    'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
                    'q20s_pll8_enable', 'q20s_gsbi12_resources',
                    # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
@@ -711,35 +788,61 @@ PRESENT_TEST_SUSPEND = ['q20_slp_init', 'q20_slp_enter', 'q20_slp_wake']
 # loop after the SPM check.
 PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
                 'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
-# Test aid of the test configuration (patches 0117-0120, CONFIG_Q20_TORCH): the torch on GSBI8.
+# Both Android configurations since fork patch 0150 (patches 0117-0120, 0143, CONFIG_Q20_TORCH): the torch on GSBI8.
 PRESENT_TORCH = ['q20_gsbi8_i2c_up', 'q20_gsbi8_pll8_enable', 'q20_gsbi8_config_gpio', 'q20_gsbi8_resources', 'q20_torch_setup',
                  'q20_torch_init', 'q20_torch_find', 'q20_torch_rd', 'q20_torch_wr', 'q20_torch_dark', 'q20_torch_work_fn',
                  'q20_torch_watch_fn', 'q20_torch_timer_fn', 'q20_torch_pm_event', 'q20_torch_reboot_event', 'q20_torch_panic_event',
-                 'q20_torch_allowed', 'q20_torch_setup_seq', 'q20_thermal_soc_level']
-ABSENT_NO_TORCH = r'^(q20_torch_.*|q20_gsbi8_.*|q20_thermal_soc_level)$'
+                 'q20_torch_lvs4_off', 'q20_torch_allowed', 'q20_torch_setup_seq', 'q20_thermal_soc_level']
 # Test aid of the test configuration (patch 0121, CONFIG_Q20_CAMERA_POWER): camera power and sensor ID probe.
 PRESENT_CAMERA = ['q20_cam_setup', 'q20_cam_init', 'q20_cam_bus_up', 'q20_cam_probe', 'q20_cam_rpm_send', 'q20_cam_i2c_read',
                   'q20_cam_pin_set', 'q20_cam_pin_cfg', 'q20_cam_emergency', 'q20_cam_pins', 'q20_cam_rails', 'q20_cam_reads',
                   'q20_cam_up_rear', 'q20_cam_up_front', 'q20_cam_down_rear', 'q20_cam_down_front']
 ABSENT_NO_CAMERA = r'^q20_cam_.*$'
+# Test aid of the test configuration (patches 0160-0168, 0173-0178, upstream's 0116-0124, 0129-0134, CONFIG_Q20_MODEM):
+# the QMUX control channels and the packet data path.
+PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read', 'q20_mdm_write', 'q20_mdm_poll', 'q20_mdm_irq',
+                 'q20_mdm_kick', 'q20_mdm_fifo_put', 'q20_mdm_qmi_check', 'q20_mdm_allowed', 'q20_mdm_panic_event',
+                 'q20_mdm_reboot_event',
+                 'q20_bd_early', 'q20_bd_prepare', 'q20_bd_attach', 'q20_bd_w', 'q20_bd_wr_ok', 'q20_bd_irq', 'q20_bd_xmit', 'q20_bd_ioctl', 'q20_bd_init',
+                 'q20_bd_quiesce', 'q20_bd_proc_show', 'q20_bd_reboot_event', 'q20_bd_watch_fn', 'q20_bd_smp_fn', 'q20_bd_diag_fn',
+                 'q20_a2_map_io', 'q20_devmem_ok']
+ABSENT_NO_MODEM = r'^(q20_(mdm|bd|a2)_.*|q20_devmem_ok)$'
+# Test aid of the test configuration (patches 0156-0158, upstream's 0111-0113, CONFIG_Q20_CAMERA_CAPTURE): camera capture.
+PRESENT_CAPTURE = ['q20_cam_hold', 'q20_cam_unhold', 'q20_cam_bus', 'q20_cap_setup', 'q20_cap_init', 'q20_cap_i2c_write',
+                   'q20_cap_irq', 'q20_cap_rt', 'q20_cap_panic_event', 'q20_cap_s5k3h7_init',
+                   'q20_cap_ov8835_init', 'q20_cap_a2030_init']
+ABSENT_NO_CAPTURE = r'^(q20_cap_.*|q20_cam_hold|q20_cam_unhold|vb2_.*|video_register_device|v4l2_ctrl_handler_init)$'
 # Test aids of the test configuration (patches 0123-0125): Krait clock switch, screen-off polls.
 PRESENT_POWER = ['q20_cf_setup', 'q20_cf_init', 'q20_cf_peek', 'q20_cf_cpmr_get', 'q20_cf_cpmr_set', 'q20_cf_on_cpu', 'q20_cf_regs',
                  'q20_cf_cpmr', 'q20_so_setup', 'q20_so_init', 'q20_so_ms', 'q20_so_s', 'q20_so_matrix', 'q20_so_sides', 'q20_so_rotate',
                  'q20_so_fb_frame', 'q20_so_key', 'q20_so_screen', 'q20_so_polls']
 ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
-# Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
+# Test aid of the test configuration (patches 0154, 0155, 0159, upstream's 0108, 0109, 0115, CONFIG_Q20_STANDBY): standby
+# while blanked. Upstream's list of these patches also holds the charge supervisor, which this fork has in both configurations.
+PRESENT_STANDBY = ['q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_init', 'q20_fb_sb_panel', 'q20_clk_sb_mmfab',
+                   'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
+                   'q20_sb_camera']
+ABSENT_NO_STANDBY = r'^(q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*)$'
+# Both Android configurations since fork patch 0151 (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
+# q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
+PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
+                  'q20k_setup']
+# Both Android configurations since fork patch 0148 (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
-# msm_slim_ctrl itself is a device of devices-8960.c that every MSM8960 kernel has and nothing registers.
-ABSENT_NO_AUDIO_PROBE = r'^(q20_au_.*|msm_slim_(?!ctrl$).*|slim_add_numbered_controller|slim_register_board_info|wcd9xxx_.*' \
-                        r'|q20_apr_.*|q20_snd_.*|apr_tal_.*|apr_register|q6asm_open_write|afe_port_start|adm_open|tabla_codec_probe)$'
-# Test aid of the test configuration (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
+# Both Android configurations since fork patch 0148 (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
 PRESENT_AUDIO_PLAY = ['q20_apr_attach', 'q20_apr_kick', 'q20_apr_fifo_put', 'apr_tal_open', 'apr_tal_write', 'q20_snd_probe',
                       'q20_snd_gains_down', 'q20_au_osr_enable', 'q20_au_amp_drive', 'q20_au_amp_store', 'core_get_adsp_version',
                       'q20_asm_buf_get', 'q20_core_version_reply', 'q20_au_slim_write', 'q20_au_log_rx']
-# Never in the test configuration either: q6voice.c (voice), dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
+# Test aid of the test configuration (patches 0169-0172, upstream's 0125-0128: CONFIG_SND_SOC_VOICE): the CS voice of the
+# modem through the DSP, with q20_audio_voice=on only. q6voice.c with the Q20 port and call-type guard, the transport's list
+# of voice commands (item 8i).
+PRESENT_AUDIO_VOICE = ['voc_start_voice_call', 'q20_voc_start_ok', 'q20_apr_voice_ops', 'q20_audio_voice',
+                       'q20_au_voice_setup']
+ABSENT_NO_VOICE = r'^(voice_apr_register|voc_start_voice_call|q20_voc_.*|q20_apr_voice_ops|q20_audio_voice|q20_au_voice_.*)$'
+# Never in either Android configuration: dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
 # the PIL loaders of the DSP and lpass-8960.c (restarts the SoC on a DSP fault).
-ABSENT_AUDIO_PLAY = ['voc_start_voice_call', 'voice_apr_register', 'dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
+ABSENT_AUDIO_PLAY = ['dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
                      'pil_q6v4_init_image', 'pil_q6v4_boot', 'lpass_fatal_fn', 'msm8960_audrx_init',
                      # patches 0078-0080: no ADSP RPC, no hardware codec devices (ION users)
                      'fastrpc_device_init', 'audio_aio_open', 'aac_in_init', 'audio_mp3_init', 'audio_in_open']
@@ -766,9 +869,14 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                      'q20_tsens_cal_check', 'q20t_fuse_read',
                 # patch 0051: SDC3 BAM
                 'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
+                # fork patch 0180: SDC1 BAM
+                'q20_emmc_late', 'q20_emmc_sps_device', 'q20_sdc1_pio_device',
                 # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
                 'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
                 'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
+                # patch 0186: notification LED
+                'q20l_init', 'q20l_setup', 'q20l_wr', 'q20l_rmw', 'q20l_dump', 'q20l_program', 'q20l_apply_fn', 'q20l_blink_fn',
+                'q20l_reboot_event',
                 'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
                 'q20s_pll8_enable', 'q20s_gsbi12_resources',
                 # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
@@ -927,6 +1035,11 @@ def check_vmlinux(elf, cfg):
         if _sec == '.init.ramfs' and kind == 'word':
             row('note', 'value 0x%08x in the SDCC1 range' % v, desc + ': initramfs data (compressed cpio, not an address)')
             continue
+        if kind == 'word' and not (elf.section_of(loc)['flags'] & 4) and RAMTOP_NOISE.match(nm):
+            # As in item 2 (IMEM): with enough symbols, four bytes of kallsyms_names can happen to be a value in this range
+            # (the test kernel with fork patches 0142-0147 has 0x124009b4 there). Data, not an address; code never gets here.
+            row('note', 'value 0x%08x in the SDCC1 range' % v, desc + ': bytes of the symbol name table or compressed data (not an address)')
+            continue
         if fence and SDCC1_OK.match(nm) and kind == 'word':
             row('OK', 'SDCC1 address 0x%08x' % v, desc + ': (fork) resource of the device that board-q20-emmc.c registers behind its write fence, with q20_emmc=on or rw')
             continue
@@ -1041,12 +1154,21 @@ def check_vmlinux(elf, cfg):
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_EXTRA_FIRMWARE names it)')
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
+        # Sound (board-q20-audio.c, apr_tal_q20.c, the card) is in both Android configurations since fork patch 0148
+        for nm in PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY:
+            row('OK' if nm in names else 'FAIL', nm,
+                'present' if nm in names else 'missing (CONFIG_Q20_AUDIO_PROBE, CONFIG_Q20_AUDIO_PLAY, fork patch 0148)')
+        found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
+        row('OK' if not found else 'FAIL', 'no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
+            'none' if not found else ', '.join(found) + ': must not be built (patches 0073-0077)')
+        # The torch (fork patch 0150) and the charge supervisor (fork patch 0151) are in both Android configurations
+        for nm in PRESENT_TORCH + PRESENT_CHARGE:
+            row('OK' if nm in names else 'FAIL', nm,
+                'present' if nm in names else 'missing (CONFIG_Q20_TORCH, CONFIG_Q20_CHARGE, fork patches 0150, 0151)')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_TORCH + PRESENT_CAMERA + PRESENT_POWER:
+            for nm in PRESENT_TEST_AIDS + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_CAMERA + PRESENT_POWER \
+                    + PRESENT_STANDBY + PRESENT_CAPTURE + PRESENT_MODEM + PRESENT_AUDIO_VOICE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
-            found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
-            row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
-                'none' if not found else ', '.join(found) + ': must not be built (patches 0073-0077)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
             row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
@@ -1054,17 +1176,23 @@ def check_vmlinux(elf, cfg):
             found = sorted(n for n in names if n.startswith('q20_slp_'))
             row('OK' if not found else 'FAIL', 'bounded test suspend (board-q20-sleep-test.c)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
-            row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             # WFI after the SPM check (board-q20-idle.c) is in the release kernel since fork patch 0131
             for nm in PRESENT_IDLE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_IDLE, fork patch 0131)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_TORCH, n))
-            row('OK' if not found else 'FAIL', 'torch on GSBI8 (board-q20-gsbi8.c, board-q20-torch.c, patches 0117-0120)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_CAMERA, n))
             row('OK' if not found else 'FAIL', 'camera power and ID probe (board-q20-campower.c, patch 0121)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_MODEM, n))
+            row('OK' if not found else 'FAIL', 'modem (board-q20-modem.c, board-q20-bamdmux.c, patches 0160-0168, 0173-0178)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_CAPTURE, n))
+            row('OK' if not found else 'FAIL', 'camera capture and the V4L2 core (board-q20-camera-capture.c, patches 0156-0158)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_STANDBY, n))
+            row('OK' if not found else 'FAIL', 'standby while blanked (board-q20-standby.c, patches 0154, 0159)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_VOICE, n))
+            row('OK' if not found else 'FAIL', 'CS voice through the DSP (q6voice.c, the voice gate of apr_tal_q20.c, patches 0169-0172)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_POWER, n))
             row('OK' if not found else 'FAIL', 'Krait clock switch, screen-off polls (board-q20-cpufreq.c, board-q20-screenoff.c, patches 0123-0125)',
@@ -1232,7 +1360,8 @@ CALL_OK_ANDROID.update({
 CALL_OK_ANDROID.update({
     ('__arm_ioremap', 'msm_ssbi_probe'): 'one page of the PMIC arbiter 0x00500000 (resource given by board-q20-tft.c, item 3c)',
     ('_remote_spin_lock_init', 'msm_ssbi_probe'): 'only with pdata->rsl_id (ssbi.c lines 381-382). The board gives none',
-    ('__arm_ioremap', 'msmsdcc_probe'): '0x800 bytes of SDCC4 0x121C0000 (core_mem given by the board, item 3c). There are no BAM or DML resources, so that ioremap is not reached',
+    ('__arm_ioremap', 'msmsdcc_probe'): '0x800 bytes of SDCC4 0x121C0000 (core_mem given by the board, item 3c). BAM and DML resources only with q20_wifi_dma=on '
+                                        '(fork patch 0181; their mappings are made in msmsdcc_sps_init and msmsdcc_dml_init)',
     ('__arm_ioremap', 'q20_wifi_init'): ('0x800 bytes of SDCC4 0x121C0000 (same range as q20_sdc4_resources). Only with q20_wifi=on or debug and after seeing both the AHB branch and '
                                          'the card clock branch of SDC4 running: q20_sdc4_bus_alive() reads MCI_POWER, MCI_CLK, '
                                          'MCI_STATUS and MCI_VERSION as they are right after the handoff and unmaps at once. Read only'),
@@ -1394,7 +1523,8 @@ def check_callgraph(elf):
             row('FAIL', '%s <- %s' % (callee, path(f)), 'call not reviewed')
     if not any(1 for c, _cl, _f in sites if c.startswith('smem_')):
         row('FAIL', 'smem_alloc <- socinfo_init', 'a known call was not found (the detection does not work)')
-    if TEST:
+    if ANDROID:
+        # Sound, both Android profiles since fork patch 0148.
         # board-q20-audio.c writes the PMIC through one function, which refuses every register but 0x171 (PM GPIO 34).
         w = [f for f, nm in start.items() if nm == 'msm_ssbi_write']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_au_'))
@@ -1454,11 +1584,15 @@ def check_callgraph(elf):
         # msm-pcm-q6.c (patch 0090): the playback copy that takes every frame and the pointer that counts what was played.
         row('OK' if 'q20_pcm_playback_copy' in elf.by_name else 'FAIL', 'playback copy of the speaker card',
             'q20_pcm_playback_copy present (every frame copied, buffer lengths kept, the pointer moved by what the DSP played)')
+        # msm-pcm-q6.c (patches 0114, 0184): the capture copy that fills every frame it is asked for.
+        row('OK' if 'q20_pcm_capture_copy' in elf.by_name else 'FAIL', 'capture copy of the speaker card',
+            'q20_pcm_capture_copy present (every frame filled, a DSP buffer given back only when read out, lengths kept within the buffer)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
             'q20_apr_kick (APCS IPC bit 15 only) is called by %s (must be apr_tal_q20.c alone)' % (', '.join(callers) or 'nothing'))
-    if TEST:
+    if ANDROID:
+        # The torch, both Android profiles since fork patch 0150.
         # board-q20-torch.c (patch 0118) reads and writes the MAX77387 through two functions; q20_torch_wr() refuses every
         # (register, value) pair that is not in q20_torch_allowed, whose content item 8b checks.
         it = [f for f, nm in start.items() if nm == 'i2c_transfer']
@@ -1467,10 +1601,18 @@ def check_callgraph(elf):
         row('OK' if callers == ['q20_torch_rd', 'q20_torch_wr'] else 'FAIL', 'I2C transfers of board-q20-torch.c',
             'i2c_transfer is called by %s (must be q20_torch_rd and q20_torch_wr alone: one register read, one checked register write)'
             % (', '.join(callers) or 'nothing'))
+        # Patch 0143: one PMIC write, LVS4 off at a panic (q20_torch_lvs4_off, PMIC 0x066 with VS_ENABLE cleared).
         w = [f for f, nm in start.items() if nm == 'msm_ssbi_write']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and re.match(r'^q20_(torch|gsbi8)_', start[f]))
-        row('OK' if not callers else 'FAIL', 'PMIC writes of the torch',
-            'none (LVS4 is read with msm_ssbi_read only)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
+        lo = [f for f, nm in start.items() if nm == 'q20_torch_lvs4_off']
+        lo_users = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in lo))
+        row('OK' if callers == ['q20_torch_lvs4_off'] and lo_users == ['q20_torch_panic_event'] else 'FAIL', 'PMIC writes of the torch',
+            'msm_ssbi_write is called by %s (must be q20_torch_lvs4_off alone: PMIC 0x066, LVS4, with VS_ENABLE cleared), '
+            'q20_torch_lvs4_off by %s (must be q20_torch_panic_event alone)'
+            % (', '.join(callers) or 'nothing', ', '.join(lo_users) or 'nothing'))
+        # The charge supervisor, both Android profiles since fork patch 0151.
+        check_charge_calls(start, edges)
+    if TEST:
         # board-q20-campower.c (patch 0121) reads the sensors through one function, which sends the register pointer of one entry of
         # q20_cam_reads (item 8c) and reads; it writes no sensor register and nothing over SSBI.
         it = [f for f, nm in start.items() if nm == 'i2c_transfer']
@@ -1483,7 +1625,27 @@ def check_callgraph(elf):
         row('OK' if not callers else 'FAIL', 'PMIC writes of the camera probe',
             'none (the PMIC model and the L12/L16 control registers 0x0C4/0x0CC are read with msm_ssbi_read only)' if not callers
             else 'msm_ssbi_write is called by %s' % ', '.join(callers))
+        # board-q20-camera-capture.c (patches 0156-0158): every sensor and DRV201 write goes through q20_cap_i2c_write, which accepts
+        # only entries of BB10's tables and, at runtime, the registers and ranges of q20_cap_rt (item 8c2); reads through q20_cap_i2c_read.
+        if any(nm.startswith('q20_cap_') for nm in start.values()):
+            callers = sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in it)
+                                 and start[f].startswith('q20_cap_')))
+            row('OK' if callers == ['q20_cap_i2c_read', 'q20_cap_i2c_write'] else 'FAIL', 'I2C transfers of board-q20-camera-capture.c',
+                'i2c_transfer is called by %s (must be q20_cap_i2c_read and q20_cap_i2c_write alone: checks of BB10\'s tables and q20_cap_rt)'
+                % (', '.join(callers) or 'nothing'))
+            callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_cap_'))
+            row('OK' if not callers else 'FAIL', 'PMIC writes of the camera capture',
+                'none (power is board-q20-campower.c\'s q20_cam_hold)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
         check_power_calls(start, edges)
+        check_standby_calls(start, edges)
+        check_modem_calls(start, edges)
+    if ANDROID:
+        check_led_calls(start, edges)
+        # u_serial.c (patch 0142): the hangup of ttyGS* discards what the host has not taken (flush_buffer), and
+        # gs_chars_in_buffer() reports nothing while the tty is hung up, so a shell in tcsetattr(TCSADRAIN) cannot hold it up.
+        row('OK' if 'gs_flush_buffer' in elf.by_name or 'gs_tty_ops' not in elf.by_name else 'FAIL', 'ttyGS hangup with output pending',
+            'gs_flush_buffer present (patch 0142)' if 'gs_flush_buffer' in elf.by_name
+            else 'no u_serial in this image' if 'gs_tty_ops' not in elf.by_name else 'gs_flush_buffer missing: a hangup of ttyGS* can wait for ever')
     check_smc(elf, funcs, func_at, start, edges, prev)
     check_hlt(start, edges)
     if ANDROID:
@@ -1543,9 +1705,9 @@ INITCALL_DENY = {
 }
 # Functions an initcall must not reach by direct calls: ION clients (no ION device during the initcalls on this board).
 INITCALL_DENY_REACH = re.compile(r'^(msm_ion_client_create|ion_client_create)$')
-# Callers of msm_ion_client_create / ion_client_create allowed in the test profile (none of them runs at boot; with
+# Callers of msm_ion_client_create / ion_client_create allowed in the Android profiles (none of them runs at boot; with
 # CONFIG_Q20_AUDIO_PLAY msm_ion_client_create refuses with -ENODEV while there is no ION device, patch 0079).
-ION_CALLERS_OK_TEST = {
+ION_CALLERS_OK_AUDIO = {
     'acdb_ioctl': 'qdsp6v2/audio_acdb.c AUDIO_REGISTER_PMEM (root or the audio group); gets -ENODEV and returns an error',
     'register_memory': 'qdsp6v2/audio_acdb.c, from acdb_ioctl; gets -ENODEV and returns an error',
 }
@@ -1571,14 +1733,14 @@ def check_initcalls(start, edges, initcalls):
                     todo.append(t)
     row('OK' if not bad else 'FAIL', '%d initcalls: none reaches an ION client by direct calls' % len(initcalls),
         'none' if not bad else ', '.join('%s -> %s' % b for b in bad[:8]))
-    if TEST:
+    if ANDROID:
         ion = [f for f, nm in start.items() if INITCALL_DENY_REACH.match(nm)]
         callers = sorted({start[f] for f, ts in edges.items() if any(x in ts for x in ion)
                           and not INITCALL_DENY_REACH.match(start[f])})
         audio = [c for c in callers if re.match(r'^(acdb_|register_memory|q6asm_|q6adm_|adm_|afe_|rtac_|msm_pcm_|msm_compr_|'
                                                 r'msm_dai_|msm_routing_|apr_|q20_apr_|q20_snd_|q20_au_|q20_asm_|audio_|aac_|amr|evrc_|qcelp_)', c)]
         for c in audio:
-            why = ION_CALLERS_OK_TEST.get(c.split('.')[0])
+            why = ION_CALLERS_OK_AUDIO.get(c.split('.')[0])
             row('note' if why else 'FAIL', 'ION client <- ' + c, why or 'an audio function creates an ION client: the board has no ION device early and no audio heap at all')
 
 
@@ -1662,6 +1824,8 @@ IOMAP = [
     (0xFA700000, 'QFPROM'), (0xFA701000, 'L2CC'), (0xFA702000, 'APCS_GLB'), (0xFA703000, 'SAW2'),
     (0xFA704000, 'SAW3'), (0xFA705000, '?'), (0xFA800000, 'HDMI'), (0xFA801000, 'RPM'),
     (0xFA802000, 'RPM_MPM'), (0xFA803000, '?'),
+    # test (patch 0163, upstream's 0119): q20_a2_map_io's static mappings of the A2 BAM and of QNX's pipe 5 descriptor FIFO
+    (0xFA880000, 'A2_BAM'), (0xFA882000, '?'), (0xFA884000, 'A2_FIFO'), (0xFA888000, '?'),
 ]
 # (region, function name regex) -> reason. For a function reached from the init path that holds an address of that region as a constant.
 IOMAP_OK = [
@@ -1763,8 +1927,12 @@ RAMTOP_OK = [
     (lambda v, ma: v == 0xBF800000, r'^a2xx_drawctxt_create$',
      '-1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
     (lambda v, ma: v == 0xBF597FC7, r'^sha256_transform$', 'SHA-256 round constant K[23] (crypto/sha256_generic.c, built for CRYPTO_SHA256). Not an address'),
+    (lambda v, ma: v == 0xBFD2D26D, r'^AES_Te$',
+     '(patch 0187) a word of the AES encryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
+    (lambda v, ma: v == 0xBF6D7AEB, r'^AES_Td$',
+     '(patch 0187) a word of the AES decryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
     (lambda v, ma: v == 0xBFFB9E9C, r'^acdb_ioctl$',
-     'test (patch 0074, qdsp6v2/audio_acdb.c): a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
+     'patch 0074, qdsp6v2/audio_acdb.c: a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
 ]
 # Places in data sections whose values are coincidence altogether (compressed data, symbol name table). They are not examined.
 RAMTOP_NOISE = re.compile(r'^(kallsyms_.*|kernel_config_data)$')
@@ -2500,7 +2668,9 @@ DRIVER_CALL_OK = {
                                          'the GSBI function and the AHB branch running (to see that the protocol is I2C). No write'),
     ('__arm_ioremap', 'q20_emmc_init'): ('(fork) 0x800 bytes of SDCC1 0x12400000 (same range as q20_sdc1_resources). Only with q20_emmc=on or rw, L5 on and the SDC1 bus '
                                          'clock running: q20_emmc_bus_alive() reads MCI_POWER, MCI_CLK, MCI_STATUS and MCI_VERSION as they are right after the handoff and '
-                                         'unmaps at once. No write'),
+                                         'unmaps at once. No write. [fork patch 0180] only with q20_emmc_dma=on and both SDC1 clocks running, q20_emmc_bam_as_found() maps '
+                                         'BAM 0x12402000 (0x2000), reads CTRL, REVISION, NUM_PIPES, IRQ_EN, TRUST and CTRL and DESC_FIFO_ADDR of pipes 1 and 2, and unmaps '
+                                         'at once. No write'),
     ('__arm_ioremap', 'q20_sd_init'): ('0x800 bytes of SDCC3 0x12180000 (same range as q20_sdc3_resources). Only when L6 and L7 are on and after seeing the SDC3 bus clock '
                                        'running: q20_sd_bus_alive() reads MCI_POWER, MCI_CLK, MCI_STATUS, MCI_VERSION and MCI_TEST_INPUT as they are right after the handoff '
                                        'and unmaps at once. With q20_sd=debug or rw-debug one more mapping is made for q20_sd_dbg_set_ios() to read. Both are read only. '
@@ -2509,8 +2679,13 @@ DRIVER_CALL_OK = {
                                        'of pipes 1 and 2, and unmaps at once. No write'),
     ('__arm_ioremap', 'msmsdcc_sps_init'): ('(patch 0051): bam_mem 0x12182000 (0x2000) of SDCC3. Only when the device has that resource = only with q20_sd_dma=on and '
                                             'after the checks of q20_sd_bam_setup() (BAM REVISION 2-0x2f and 3 or more pipes as read at the handoff, msm_sps bound) passed. '
-                                            'SDCC4 has no BAM resource and does not get here'),
-    ('__arm_ioremap', 'msmsdcc_dml_init'): ('(patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3. Same condition as msmsdcc_sps_init. '
+                                            '[fork patch 0180] bam_mem 0x12402000 (0x2000) of SDCC1 the same way: only with q20_emmc=on or rw, q20_emmc_dma=on and the same '
+                                            'checks in q20_emmc_bam_setup(); every request still passes q20_emmc_request() first. '
+                                            '[fork patch 0181] bam_mem 0x121C2000 (0x2000) of SDCC4 only with q20_wifi=on and q20_wifi_dma=on, after q20_wifi_sps() '
+                                            'found or registered a bound msm_sps; otherwise SDCC4 has no BAM resource and does not get here'),
+    ('__arm_ioremap', 'msmsdcc_dml_init'): ('(patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3, and (fork patches 0180, 0181) dml_mem 0x12400800 (0x1800) of SDCC1 '
+                                            'and dml_mem 0x121C0800 (0x1800) of SDCC4. '
+                                            'Same condition as msmsdcc_sps_init. '
                                             'Writes DML_SW_RESET, CONFIG, the pipe sizes and PIPE_ID (msm_sdcc_dml.c)'),
     ('__arm_ioremap', 'sps_register_bam_device'): ('(patch 0051): maps only when the caller gave no virtual address (sps.c). msmsdcc_sps_init passes '
                                                    'the BAM mapping it made itself, so this path is not taken. Same condition as msmsdcc_sps_init. '
@@ -2572,9 +2747,9 @@ DRIVER_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
 # Patches 0054, 0055: board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
 # arm_pm_restart and pm_power_off wrappers, proc and the clock operations are called through function pointers. Made roots by name.
 DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
-# Fork, patch 0094: board-q20-led.c. LED class callbacks, work items, sysfs and the reboot notifier
-# are called through function pointers. Made roots by name so that item 7 sees any sensitive call below them (it has none).
-DRIVER_ROOTS_LED = r'|q20led_.*'
+# Patch 0186: board-q20-led.c. The LED class callback, the sysfs files, the two works and the reboot notifier are called through
+# function pointers. Made roots by name.
+DRIVER_ROOTS_LED = r'|q20l_.*'
 # Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
 # operations and runtime PM are called through function pointers). Made roots by name to see the clock, GPIO and ioremap calls and the register accesses below them.
 DRIVER_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
@@ -2618,7 +2793,7 @@ DRIVER_IOMAP_OK = [
     ('QGIC_DIST', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'second core: one write of 0xffff0000 to GICD_ICPENDR0 (clears the banked pending PPI bits of CPU1). SPIs are not touched'),
 ]
 
-# Test profile only (patches 0065-0067, CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus. The probes of the SLIMbus
+# Both Android profiles since fork patch 0148 (patches 0065-0067, CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus. The probes of the SLIMbus
 # controller and of the wcd9xxx core, the controller's interrupt, its receive thread, runtime PM and bus operations,
 # the satellite work, the codec's interrupt thread and debugfs files and the clock operations of board-q20-audio.c are
 # called through function pointers; they are made roots by name so that item 7 lists the sensitive calls below them.
@@ -2672,7 +2847,7 @@ for _c in ('clk_enable', 'clk_disable', 'clk_prepare', 'clk_unprepare', 'clk_set
     for _fn in ('msm_dai_q6_auxpcm_prepare', 'msm_dai_q6_sec_auxpcm_prepare', 'msm_dai_q6_auxpcm_shutdown', 'msm_dai_q6_sec_auxpcm_shutdown'):
         AUDIO_CALL_OK[(_c, _fn)] = _AU_AUXPCM_WHY
 AUDIO_CALL_OK[('smem_get_entry', 'q20_apr_attach')] = (
-    'test (patch 0074), q20_audio=dsp or play: reads the SMEM table of contents for items 13 (channel table), 14 + cid and 338 + cid of '
+    'patch 0074, q20_audio=dsp or play: reads the SMEM table of contents for items 13 (channel table), 14 + cid and 338 + cid of '
     'apr_audio_svc. smd.c is never set up on this board, so spinlocks_initialized is 0 and no remote spinlock is taken (smd.c smem_get_entry)')
 # Patches 0073-0077 (CONFIG_Q20_AUDIO_PLAY): the APR transport (interrupt, callbacks), the APR core and q6 clients, the
 # ASoC platform, DAI and routing drivers, the codec driver and the card, the amplifier switch: called through pointers.
@@ -2681,40 +2856,40 @@ AUDIO_PLAY_ROOTS = (r'|q20_apr_.*|q20_snd_.*|apr_.*|core_.*|q6asm_.*|q6adm_.*|ad
                     r'|acdb_.*|rtac_.*|q6audio_.*|audio_.*|aac_in_.*|amrnb_in_.*|amrwb_in_.*|evrc_in_.*|qcelp_in_.*')
 AUDIO_IOMAP_OK = [
     ('LPASS_CLK_CTL', r'^q20_au_(log_clocks|log_manager|pll4_khz|pll4_lmn_khz|slim_want|slim_clk_runs|init)$',
-     'test (patch 0066), only with q20_audio=state or probe, read only: PLL4 MODE, L, M, N and STATUS, the SLIMbus core clock NS, MD and '
+     'patch 0066, only with q20_audio=state or probe, read only: PLL4 MODE, L, M, N and STATUS, the SLIMbus core clock NS, MD and '
      'STATUS, the codec speaker and microphone clocks NS, MD and STATUS, AHBEX'),
     ('LPASS_CLK_CTL', r'^q20_au_slim_clk_enable$',
-     'test (patches 0066, 0076): reads PLL4 L/M/N/STATUS and the SLIMbus clock NS, MD, STATUS. Writes only LCC_SLIMBUS_NS (0xCC) and LCC_SLIMBUS_MD (0xD0), '
+     'patches 0066, 0076: reads PLL4 L/M/N/STATUS and the SLIMbus clock NS, MD, STATUS. Writes only LCC_SLIMBUS_NS (0xCC) and LCC_SLIMBUS_MD (0xD0), '
      'only with q20_audio=probe or play and only when the clock was found off: the branch bit alone when BB10 left it set up for 24.576 MHz with '
      'the root on, else the set_rate_mnd and __rcg_clk_enable_reg order of clock-local.c, for 24.576 MHz'),
-    ('CLK_CTL', r'^q20_au_log_clocks$', 'test (patch 0066), read only: BB_PLL_ENA_SC0 and SLIMBUS_XO_SRC_CLK_CTL'),
+    ('CLK_CTL', r'^q20_au_log_clocks$', 'patch 0066, read only: BB_PLL_ENA_SC0 and SLIMBUS_XO_SRC_CLK_CTL'),
     ('CLK_CTL', r'^q20_au_slim_clk_enable$',
-     'test (patch 0066): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
+     'patch 0066: BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start. Nothing else of the global clock controller is written'),
-    ('TLMM', r'^q20_au_(log_pins|init)$', 'test (patch 0066), read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
-    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'test (patch 0082), read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
+    ('TLMM', r'^q20_au_(log_pins|init)$', 'patch 0066, read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
+    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'patch 0082, read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
     # Patches 0073-0077
     ('CLK_CTL', r'^q20_au_pll4_on$',
-     'test (patch 0076): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
+     'patch 0076: BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start (the code of patch 0066, moved); with the q20_audio word pll4vote (patch 0087) also set when '
      'PLL4 was found running on another processor\'s vote, and then read back. Never cleared after PLL4 ran. Nothing else of the global clock '
      'controller is written'),
     # Patch 0086
     ('LPASS_CLK_CTL', r'^q20_au_clk_read$',
-     'test (patch 0086), q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
+     'patch 0086, q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
      'STATUS, the SLIMbus core clock NS and STATUS'),
-    ('CLK_CTL', r'^q20_au_clk_read$', 'test (patch 0086), q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
-    ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'test (patch 0076), read only: PLL4 L, M, N and STATUS'),
+    ('CLK_CTL', r'^q20_au_clk_read$', 'patch 0086, q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
+    ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'patch 0076, read only: PLL4 L, M, N and STATUS'),
     ('LPASS_CLK_CTL', r'^q20_au_osr_enable$',
-     'test (patch 0076), q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
+     'patch 0076, q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
      'branch), only when NS and MD are set up for 12.288 MHz with the root on as BB10 leaves them; cleared again if the clock does not run'),
-    ('LPASS_CLK_CTL', r'^q20_au_osr_disable$', 'test (patch 0076): clears LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR branch) after a stream'),
-    ('APCS_GCC', r'^q20_apr_kick$', 'test (patch 0074): writes bit 15 of the APCS IPC register (+0x8), the applications-to-LPASS SMD interrupt of '
+    ('LPASS_CLK_CTL', r'^q20_au_osr_disable$', 'patch 0076: clears LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR branch) after a stream'),
+    ('APCS_GCC', r'^q20_apr_kick$', 'patch 0074: writes bit 15 of the APCS IPC register (+0x8), the applications-to-LPASS SMD interrupt of '
                                     'devices-8960.c. No other bit; bits 3 and 4 (modem) are never written'),
     ('TLMM', r'^(q20_au_amp_check|q20_au_amp_init|q20_au_amp_store)$',
-     'test (patch 0076), q20_audio=play with q20_audio_amp=tlmm:<n> only, read only: GPIO_CFG and GPIO_IN_OUT of that pin'),
+     'patch 0076, q20_audio=play with q20_audio_amp=tlmm:<n> only, read only: GPIO_CFG and GPIO_IN_OUT of that pin'),
     ('TLMM', r'^q20_au_amp_drive$',
-     'test (patch 0076), q20_audio=play with q20_audio_amp=tlmm:<n> only, after the pin was seen to be a GPIO output: GPIO_IN_OUT bit 1 (the output '
+     'patch 0076, q20_audio=play with q20_audio_amp=tlmm:<n> only, after the pin was seen to be a GPIO output: GPIO_IN_OUT bit 1 (the output '
      'value) of that pin. GPIO_CFG is never written'),
 ]
 
@@ -2778,34 +2953,34 @@ def apply_idle_notes():
 # hrtimer, the notifiers, proc and the clock operations are called through function pointers; made roots by name.
 TORCH_ROOTS = r'|q20_torch_.*|q20_gsbi8_.*'
 TORCH_IOMAP_OK = [
-    ('CLK_CTL', r'^q20_gsbi8_i2c_up$', 'test (patch 0117), only with q20_torch=on and LVS4 on: reads GSBI8 HCLK_CTL (0x2AA0), QUP MD/NS (0x2AA8, 0x2AAC), '
+    ('CLK_CTL', r'^q20_gsbi8_i2c_up$', 'patch 0117, only with q20_torch=on and LVS4 on: reads GSBI8 HCLK_CTL (0x2AA0), QUP MD/NS (0x2AA8, 0x2AAC), '
      'RESET (0x2ABC), CLK_HALT_CFPB_STATEB, BB_PLL_ENA_SC0 and BB_PLL8_STATUS; switches HCLK_CTL bit 4 on briefly and restores the value it found '
      '(in order to read GSBI8_CTRL)'),
-    ('CLK_CTL', r'^q20_gsbi8_pll8_enable$', 'test (patch 0117): reads BB_PLL8_STATUS (and BB_PLL_ENA_SC0 for its log line). No write: unlike the other '
+    ('CLK_CTL', r'^q20_gsbi8_pll8_enable$', 'patch 0117: reads BB_PLL8_STATUS (and BB_PLL_ENA_SC0 for its log line). No write: unlike the other '
      'buses this parent clock does not set the PLL8 vote, it refuses to start when PLL8 does not run'),
-    ('TLMM', r'^q20_gsbi8_i2c_up$', 'test (patch 0117), only with q20_torch=on and LVS4 on: GPIO_CFG and GPIO_IN_OUT of TLMM 36 and 37 (GSBI8 SDA, SCL), '
+    ('TLMM', r'^q20_gsbi8_i2c_up$', 'patch 0117, only with q20_torch=on and LVS4 on: GPIO_CFG and GPIO_IN_OUT of TLMM 36 and 37 (GSBI8 SDA, SCL), '
      'read only. TLMM 3 (FLASHEN) and 91 are not accessed'),
 ]
 TORCH_CALL_OK = {
-    ('__arm_ioremap', 'q20_gsbi8_i2c_up'): ('test (patch 0117): with q20_torch=on and LVS4 on, 4 bytes (GSBI8_CTRL) of GSBI8 0x1A000000 are read once, after seeing '
+    ('__arm_ioremap', 'q20_gsbi8_i2c_up'): ('patch 0117: with q20_torch=on and LVS4 on, 4 bytes (GSBI8_CTRL) of GSBI8 0x1A000000 are read once, after seeing '
                                             'the pins on function 1, the QUP MD/NS at the 24 MHz values, PLL8 running and the AHB branch running, and unmapped '
                                             'at once. Nothing writes GSBI8_CTRL: i2c-qup runs in shared mode'),
 }
-_TORCH_CLK_NOTE = (' [test, patch 0117: qup_i2c.8 (torch) gets q20_gsbi8_qup_clk (GSBI8 QUP MD/NS 0x2AA8, 0x2AAC, RESET 0x2ABC) and q20_gsbi8_p_clk '
+_TORCH_CLK_NOTE = (' [patch 0117: qup_i2c.8 (torch) gets q20_gsbi8_qup_clk (GSBI8 QUP MD/NS 0x2AA8, 0x2AAC, RESET 0x2ABC) and q20_gsbi8_p_clk '
                    '(HCLK_CTL 0x2AA0 bit 4) of board-q20-gsbi8.c. The same single-row 24 MHz table; its parent q20_gsbi8_pll8_clk writes nothing (it only '
                    'checks that PLL8 runs). Registered only with q20_torch=on, LVS4 on and after q20_gsbi8_i2c_up() saw MD/NS hold the 24 MHz values]')
-_TORCH_GPIO_NOTE = (' [test, patch 0117: qup_i2c.8 gets no IORESOURCE_IO either, and its msm_i2c_config_gpio is q20_gsbi8_config_gpio (does nothing)]')
+_TORCH_GPIO_NOTE = (' [patch 0117: qup_i2c.8 gets no IORESOURCE_IO either, and its msm_i2c_config_gpio is q20_gsbi8_config_gpio (does nothing)]')
 # What q20_torch_wr() may write: (register, value). BB10's libmax77387.so values (flashLed_open, enable, disable) without 0x04/0x05,
-# and 0x0E = 0x7C (one-shot torch timer, 22536 ms; BB10 writes 0x80, timer disabled; MAX77387 datasheet 19-6282 Rev 0, Table 16).
+# 0x0E = 0x80 included (torch timer disabled, MAX77387 datasheet 19-6282 Rev 0, Table 16; patch 0143 went back to it from 0x7C).
 TORCH_WRITES = [(0x08, 0xC0), (0x08, 0xF8), (0x06, 0x00), (0x06, 0xB2), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x00), (0x0C, 0x00),
-                (0x10, 0x5F), (0x11, 0x01), (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x7C)]
-# BB10's flashLed_open order without 0x04/0x05, with 0x0E = 0x7C.
+                (0x10, 0x5F), (0x11, 0x01), (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x80)]
+# BB10's flashLed_open order without 0x04/0x05.
 TORCH_SETUP = [(0x08, 0xC0), (0x06, 0x00), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x00), (0x0C, 0x00), (0x10, 0x5F), (0x11, 0x01),
-               (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x7C)]
+               (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x80)]
 
 
 def apply_torch_notes():
-    """Test profile: roots, reviewed calls and I/O map entries of board-q20-gsbi8.c and board-q20-torch.c."""
+    """Both Android profiles (fork patch 0150): roots, reviewed calls and I/O map entries of board-q20-gsbi8.c and board-q20-torch.c."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + TORCH_ROOTS + ')$')
@@ -2820,18 +2995,18 @@ def apply_torch_notes():
         elif why is _IN_GPIO_WHY:
             CALL_OK_ANDROID[key] = why + _TORCH_GPIO_NOTE
         elif key[1] == 'rcg_clk_set_rate':
-            CALL_OK_ANDROID[key] = why + (' [test, patch 0117: q20_gsbi8_qup_clk of board-q20-gsbi8.c is an rcg too. Its table has 24 MHz alone and the '
+            CALL_OK_ANDROID[key] = why + (' [patch 0117: q20_gsbi8_qup_clk of board-q20-gsbi8.c is an rcg too. Its table has 24 MHz alone and the '
                                           'only source is q20_gsbi8_pll8_clk, so there is no source to change]')
     key = ('__arm_ioremap', 'qup_i2c_probe')
     if key not in CALL_OK_ANDROID:
         raise SystemExit('TORCH: no such entry %r' % (key,))
-    CALL_OK_ANDROID[key] += (' [test, patch 0117: q20_gsbi8_resources = 0x1000 bytes of QUP 0x1A080000 and no GSBI resource (use_gsbi_shared_mode: '
+    CALL_OK_ANDROID[key] += (' [patch 0117: q20_gsbi8_resources = 0x1000 bytes of QUP 0x1A080000 and no GSBI resource (use_gsbi_shared_mode: '
                              'GSBI8_CTRL is neither mapped nor written by i2c-qup). Only with q20_torch=on and after q20_gsbi8_i2c_up() passed its check]')
 
 
 def check_torch(elf):
     """Test profile: the MAX77387 side of board-q20-torch.c, from the tables in vmlinux."""
-    section('8b. Torch: what board-q20-torch.c may write to the MAX77387 at 0x4A (vmlinux, test profile)')
+    section('8b. Torch: what board-q20-torch.c may write to the MAX77387 at 0x4A (vmlinux, both Android profiles)')
 
     def pairs(name):
         if name not in elf.by_name:
@@ -2849,7 +3024,7 @@ def check_torch(elf):
     w = pairs('q20_torch_allowed')
     bad = [p for p in (w or []) if p[0] in (0x04, 0x05) or (p[0] == 0x08 and p[1] & 0x07)]
     row('OK' if w is not None and sorted(w) == sorted(TORCH_WRITES) and not bad else 'FAIL', 'q20_torch_allowed (the writes q20_torch_wr lets through)',
-        ('%s: BB10\'s values and 0x0E = 0x7C (one-shot torch timer, 22.5 s)' % fmt(w)) if w is not None and sorted(w) == sorted(TORCH_WRITES) and not bad
+        ('%s: BB10\'s values (0x0E = 0x80: no chip timer)' % fmt(w)) if w is not None and sorted(w) == sorted(TORCH_WRITES) and not bad
         else 'not found' if w is None else '%s, reviewed: %s%s' % (fmt(w), fmt(TORCH_WRITES),
                                                                   ('; FORBIDDEN: ' + fmt(bad)) if bad else ''))
     seq = pairs('q20_torch_setup_seq')
@@ -2860,7 +3035,7 @@ def check_torch(elf):
 
 # Patch 0121 (test profile): board-q20-campower.c. The proc file, the notifiers, the backstop hrtimer and the clock operations are
 # called through function pointers; made roots by name.
-CAM_ROOTS = r'|q20_cam_.*'
+CAM_ROOTS = r'|q20_cam_.*|q20_cap_.*'
 _CAM_STEP = r'^(q20_cam_run|q20_cam_act|q20_cam_mclk_switch|q20_cam_probe)$'    # the step code, wherever gcc inlines it
 CAM_IOMAP_OK = [
     ('CLK_CTL', r'^q20_cam_bus_up$', 'test (patch 0121), only with q20_cam=on: reads GSBI4 HCLK_CTL (0x2A20), QUP MD/NS (0x2A28, 0x2A2C), RESET (0x2A3C), '
@@ -2888,21 +3063,64 @@ CAM_IOMAP_OK = [
      'write), and after the branch stopped BB10\'s 0x1F9 and 0xFA00C002 back the same way'),
     ('MMSS_CLK_CTL', r'^q20_cam_emergency$', 'test (patch 0121): backstop timer or panic during a probe: clears bits 5, 2, 0 of a running CAMCLK0/1_CC'),
     ('RPM', r'^q20_cam_snapshot$', 'test (patch 0121), only with q20_cam=on: the RPM version, the request and acknowledge words of L12_0/1 and L16_0/1 '
-     '(0x00108600 / 0x00108A00 + 4 x 155, 156, 163, 164) and ACK_CTX_0, read only'),
+     '(0x00108600 / 0x00108A00 + 4 x 155, 156, 163, 164) and ACK_CTX_0, read only. Patch 0156: also status word 27 (multimedia fabric '
+     'ports halted) and the request and acknowledge words 88/89 (their halt value and mask), read only'),
+    ('RPM', r'^(q20_cam_proc_show|q20_cam_vfe_port_unhalt|q20_cam_port_restore|q20_cam_panic_event)$', 'test (patch 0156), capture only: status '
+     'word 27 (0x0010806C, multimedia fabric ports halted; VFE = bit 7) and request words 88/89 read for the decision and the log; '
+     'q20_cam_panic_event reads ACK_CTX_0 before the polled halt request. The writes are q20_cam_rpm_send\'s'),
     ('RPM', r'^q20_cam_rpm_send$', 'test (patch 0121), only after "echo probe rear|front" and only when everything was found as BB10 leaves it closed: '
      'the two request words of one entry of q20_cam_rails (L16 163/164 or L12 155/156, BB10\'s open or closed words, item 8c), REQ_SEL_0..2 (that '
      'regulator\'s selector alone), REQ_CTX_0 = 1 (active set); after the answer ACK_SEL_0..2 and ACK_CTX_0 = 0 as rpm.c. Refused while ACK_CTX_0 is not 0. '
      'No answer in 500 ms, or one that is not this request\'s: no RPM request until the next boot. A new kind of RPM request (regulators): '
-     'the maintainer approves the probe line before it is used'),
+     'the maintainer approves the probe line before it is used. Patch 0156, capture only (approved upstream on 2026-12-09): ids 88/89 of '
+     'q20_cam_port_vfe (selector 26), 0x00000000 0x00000080 to un-halt the VFE port only when status word 27 has bit 7 set while a capture '
+     'gets no interrupt, 0x00000080 0x00000080 to halt it again at the power-down or from the panic notifier (polled); a bad answer stops all '
+     'RPM requests'),
     ('APCS_GCC', r'^q20_cam_rpm_send$', 'test (patch 0121): 4 (bit 2, the RPM interrupt of msm8960_rpm_data) to the APCS IPC register (+0x8) after each '
      'request, as board-q20-clkmeas.c does for the multimedia fabric. No other bit'),
     ('ACC1', r'^(q20_cam_judge|q20_cam_run|q20_cam_act|q20_cam_probe)$', 'not an address: 0xFA00C002 is the CAMCLK NS value BB10 leaves (PLL8 / 4, '
      'M/N 1/6 = 16 MHz), compared with what CAMCLK0/1_NS hold. Nothing at ACC1 is accessed'),
+    # Patches 0157 and 0166 (upstream's 0112 and 0122, test profile): board-q20-camera-capture.c, only with q20_cam=v4l2 and
+    # only while a camera is set up for capture (STREAMON, or a command to /proc/q20_cam_cap). fe_on is inlined where it is called.
+    ('CLK_CTL', r'^(q20_cap_fe_on|q20_cap_proc_write|q20_cap_clocks_report)$', 'test (patch 0157): BB_PLL8_STATUS (0x3158) read before the '
+     'camera clocks start (refused when PLL8 is not active), and by "echo clocks" and "echo fe". No write'),
+    ('MMSS_CLK_CTL', r'^q20_cap_init$', 'test (patch 0157), only with q20_cam=v4l2: MM_PLL1 (PLL2) MODE, L, M, N, CONFIG (0x31C-0x32C) read '
+     'once at boot, the values a pll2 start must find again; TEST_CTL (0x330) and STATUS (0x334) read for the boot line (patch 0166). '
+     'No write'),
+    ('MMSS_CLK_CTL', r'^q20_cap_panic_event$', 'test (patch 0157): at a panic during a capture, MM_PLL1 MODE (0x31C) bits 3:0 cleared, only when '
+     'this file started PLL2 (BB10\'s L/M/N/CONFIG left untouched)'),
+    ('MMSS_CLK_CTL', r'^(q20_cap_fe_on|q20_cap_fe_off|q20_cap_proc_write)$', 'test (patch 0157): the camera clocks, after finding them off as BB10 '
+     'leaves them closed: AHB_EN b7/b13/b15 (csi_p, vfe_p, smmu_p), MAXI_EN b18 (vfe_axi); CSI0 (0x040-0x048) or CSI1 (0x010, 0x024, 0x028) '
+     'CC/MD/NS and the CSIPHY timer (0x160-0x168) at 85.33 MHz from PLL8 (q20_cam=v4l2,pll2: BB10\'s 177.78 MHz); for the front CSI0 as well '
+     '(CC/MD/NS, no PHY branch) at the same rate while the pix/rdi muxes point at CSID1, as BB10 runs it with the front viewfinder (both inputs '
+     'of a glitch-free mux must run when it switches, clock-8960.c pix_rdi_clk_set_rate); VFE CC/MD/NS (0x104-0x10C) at 153.6/76.8 MHz '
+     '(pll2: BB10\'s 228.57/76.8); MISC_CC b25/b26 and b12/b13 (csi_pix and csi_rdi: CSID select and branch) and MISC_CC3 b2/b6/b10 '
+     '(csi_rdi1, csi_rdi2, csi_pix1, selects 0), the five ISPIF clocks of msm_ispif.c for 8960 (BB10 with a camera open: MISC_CC3 0x444); '
+     'the VFE footswitch GFS_CTL (0x198) with SW_RESET AXI b9, AHB b0, CORE b15 and VFE_CC2 b31 as footswitch-8x60.c; MM_PLL1 MODE (0x31C) '
+     'only with pll2 (q20_cap_pll2_on below). Every register is written back to the value found when the stream ends (the muxes switch '
+     'back while both CSI clocks still run). "echo clocks" only reads; "echo smmu" switches vfe_axi and smmu_p on to read the VFE SMMU and '
+     'back'),
+    ('MMSS_CLK_CTL', r'^q20_cap_pll2_(on|off|check)(\.(constprop|part|isra)\.\d+)*$', 'test (patch 0157): PLL2 = MM_PLL1, only with '
+     'q20_cam=v4l2,pll2 (and "echo pll2", which starts and stops it with nothing switched to it): L/M/N/CONFIG (0x320-0x32C) read and '
+     'compared with 29/17/27 and the CONFIG found at boot, MODE (0x31C) found 0 (nothing else uses PLL2; it has no vote register); MODE '
+     'b2 (out of reset), 10 us, b1 (bypass off), 60 us, as the 8960 tree\'s sr_pll_clk_enable() (patch 0166; "var pll2legacy 1": b1, 10 us, '
+     'b2, 50 us, the earlier order), then STATUS (0x334) b0 or b16 (lock; the phone sets b0) held 50 us within at most 5 ms: seen -> '
+     '10 us, b0 (output on); not seen -> MODE back to the value found (the stream runs on PLL8). Stop: MODE bits 3:0 cleared. TEST_CTL '
+     '(0x330) only read, for the log. BB10\'s L/M/N/CONFIG never written'),
+    ('MMSS_CLK_CTL', r'^(q20_cap_ready|q20_cap_clocks_report)$', 'test (patch 0157): reads only. q20_cap_ready: before the VFE, its SMMU, a '
+     'CSID, a CSIPHY or the ISPIF is touched (start, stop, the VFE interrupt, the panic notifier), the halt vectors B/E/F/I (0x1CC, 0x1D8, '
+     '0x1DC, 0x1E8), SW_RESET AXI/AHB/CORE (0x208-0x210), GFS_CTL (0x198) and MISC_CC/MISC_CC3 show that its clocks run and its resets are '
+     'released. q20_cap_clocks_report: "echo clocks" and "echo fe" print the camera clock registers'),
+    ('RPM', r'^(q20_cap_proc_write|q20_cap_clocks_report)$', 'test (patch 0157): "echo clocks" and "echo fe" read status word 27 and the '
+     'request and acknowledge words 88/89 (the multimedia fabric\'s port halt value and mask); no RPM word is written'),
 ]
 CAM_CALL_OK = {
     ('__arm_ioremap', 'q20_cam_bus_up'): ('test (patch 0121): with q20_cam=on, 4 bytes (GSBI4_CTRL) of GSBI4 0x16300000 are read once, after seeing the '
                                           'pins on function 1, the QUP MD/NS at the 24 MHz values, PLL8 running and the AHB branch running, and '
                                           'unmapped at once. Nothing writes GSBI4_CTRL: i2c-qup runs in shared mode'),
+    ('__arm_ioremap', 'q20_cap_init'): ('test (patch 0157), only with q20_cam=v4l2: the VFE 0x04500000 (4 KiB), ISPIF 0x04800800, CSID0/1 '
+                                        '0x04800000/0x04800400 and CSIPHY0/1 0x04800C00/0x04801000 (1 KiB each), the VFE SMMU 0x07900000 (1 MiB); '
+                                        'touched only while their clocks run (q20_cap_fe_on)'),
 }
 _CAM_CLK_NOTE = (' [test, patch 0121: qup_i2c.4 (camera sensors) gets q20_cam_gsbi4_qup_clk (GSBI4 QUP MD/NS 0x2A28, 0x2A2C, RESET 0x2A3C) and '
                  'q20_cam_gsbi4_p_clk (HCLK_CTL 0x2A20 bit 4) of board-q20-campower.c. The same single-row 24 MHz table; its parent q20_cam_pll8_clk '
@@ -2916,6 +3134,8 @@ CAM_PINS_NEVER = (2, 3, 91)      # SPARK_RST_N (headset chip), MAX77387 strobe, 
 CAM_RAILS = [(53, 163, 164, 0x00AB1B28, 0x0010012C, 0x00800000, 0x00100000, 0x0CC),     # L16 2.825 V
              (49, 155, 156, 0x009312D0, 0x00000000, 0x00800000, 0x00000000, 0x0C4)]     # L12 1.25 V
 # I2C reads: (7-bit address, register, pointer bytes, bytes read, wait in us before the read).
+# Patch 0156: the VFE port on the multimedia fabric (selector 26, ids 88/89): un-halt words (value, mask) and halt words, PMIC none.
+CAM_PORT_VFE = [(26, 88, 89, 0x00000000, 0x00000080, 0x00000080, 0x00000080, 0)]
 CAM_READS = [(0x10, 0x0000, 2, 2, 0), (0x10, 0x300A, 2, 1, 350), (0x10, 0x300B, 2, 1, 0), (0x0E, 0x05, 1, 1, 0),
              (0x36, 0x3000, 2, 2, 0)]
 
@@ -2998,12 +3218,18 @@ def check_camera(elf, img):
         if pins == CAM_PINS and not bad else 'not found' if pins is None else
         '%r, reviewed %r%s' % (pins, CAM_PINS, ('; FORBIDDEN: TLMM ' + ', '.join(str(p[0]) for p in bad)) if bad else ''))
     rails = table('q20_cam_rails', '<8I')
-    row('OK' if rails == CAM_RAILS else 'FAIL', 'q20_cam_rails (the only RPM requests)',
+    row('OK' if rails == CAM_RAILS else 'FAIL', 'q20_cam_rails (the rail requests)',
         'L16 (selector 53, ids 163/164: 0x00ab1b28 0x0010012c on, 0x00800000 0x00100000 off) and L12 (selector 49, ids 155/156: '
         '0x009312d0 0x00000000 on, 0x00800000 0x00000000 off): BB10\'s words' if rails == CAM_RAILS
         else 'not found' if rails is None else '%s, reviewed %s' % (
             ['(%d, %d, %d, %08x, %08x, %08x, %08x, %03x)' % r for r in rails],
             ['(%d, %d, %d, %08x, %08x, %08x, %08x, %03x)' % r for r in CAM_RAILS]))
+    port = table('q20_cam_port_vfe', '<8I')
+    if port is not None or 'q20_cam_vfe_port_unhalt' in elf.by_name:
+        row('OK' if port == CAM_PORT_VFE else 'FAIL', 'q20_cam_port_vfe (the VFE port request, capture only)',
+            'selector 26, ids 88/89 (MMSS_FABRIC_CFG_HALT value/mask): 0x00000000 0x00000080 un-halts bit 7 (MSM_BUS_MASTER_PORT_VFE), '
+            '0x00000080 0x00000080 halts it again' if port == CAM_PORT_VFE else 'not found' if port is None
+            else '%r, reviewed %r' % (port, CAM_PORT_VFE))
     reads = table('q20_cam_reads', '<5H')
     row('OK' if reads == CAM_READS else 'FAIL', 'q20_cam_reads (the only I2C transfers)',
         'register pointer + read: 0x10 0x0000 (S5K3H7 ID), 0x10 0x300a/0x300b (OV8835 ID), 0x0e 0x05 (DRV201 STATUS), 0x36 0x3000 (A2030 ID)'
@@ -3068,6 +3294,396 @@ SO_FORBIDDEN_CALLS = ('msm_ssbi_write', 'msm_ssbi_read', 'i2c_transfer', 'set_l2
 PETS = r'^(q20_wdt_.*|q20_tft_.*|q20_tz_.*)$'
 
 
+# Patch 0157 (upstream's 0112, test profile): the registers and ranges board-q20-camera-capture.c may write at runtime besides
+# BB10's tables (sensor kind 1 S5K3H7, 2 OV8835, 3 A2030, 0 the DRV201 of either rear module; kind 1 8-bit, 2 16-bit, 3 DRV201;
+# 7-bit address).
+CAP_RT = [(1, 1, 0x10, 0x0104, 0x00, 0x01), (1, 1, 0x10, 0x0340, 0x01, 0x30), (1, 1, 0x10, 0x0341, 0x00, 0xff),
+          (1, 1, 0x10, 0x0202, 0x00, 0x30), (1, 1, 0x10, 0x0203, 0x00, 0xff), (1, 1, 0x10, 0x0204, 0x00, 0x02),
+          (1, 1, 0x10, 0x0205, 0x00, 0xff),
+          (2, 1, 0x10, 0x3208, 0x00, 0x00), (2, 1, 0x10, 0x3208, 0x10, 0x10), (2, 1, 0x10, 0x3208, 0xa0, 0xa0),
+          (2, 1, 0x10, 0x380e, 0x00, 0x7f), (2, 1, 0x10, 0x380f, 0x00, 0xff), (2, 1, 0x10, 0x3500, 0x00, 0x07),
+          (2, 1, 0x10, 0x3501, 0x00, 0xff), (2, 1, 0x10, 0x3502, 0x00, 0xf0), (2, 1, 0x10, 0x350b, 0x10, 0xf0),
+          (3, 1, 0x36, 0x0104, 0x00, 0x01), (3, 2, 0x36, 0x0202, 1, 8300), (3, 2, 0x36, 0x305e, 0x102e, 0x103f),
+          (3, 2, 0x36, 0x305e, 0x10a0, 0x10fe), (3, 2, 0x36, 0x305e, 0x11bf, 0x11f3),
+          (0, 3, 0x0e, 0x03, 0x00, 0x02), (0, 3, 0x0e, 0x04, 0x00, 0xff)]
+
+
+def check_capture(elf, img):
+    """Test profile: the runtime write table of board-q20-camera-capture.c and the addresses its functions hold."""
+    section('8c2. Camera capture: runtime sensor writes and addresses of board-q20-camera-capture.c (vmlinux, test profile)')
+    if 'q20_cap_rt' not in elf.by_name:
+        row('FAIL', 'q20_cap_rt', 'not found (CONFIG_Q20_CAMERA_CAPTURE=y expected)')
+        return
+    a, sz, _nm, _t = elf.by_name['q20_cap_rt'][0]
+    sec = elf.section_of(a)
+    off = a - sec['addr'] + sec['off']
+    rt = [struct.unpack_from('<BBBxHHH', elf.data, off + i) for i in range(0, sz, 10)] if sz and not sz % 10 else None
+    row('OK' if rt == CAP_RT else 'FAIL', 'q20_cap_rt (runtime registers and BB10\'s ranges)',
+        'S5K3H7 0x0104, 0x0340/1 (frame length), 0x0202/3 (lines), 0x0204/5 (gain 0x20..0x200); OV8835 0x3208 group 0, 0x380e/f, 0x3500-2 '
+        '(lines x 16), 0x350b 0x10..0xf0; A2030 0x0104, 0x0202 1..8300, 0x305e in BB10\'s three gain bands; DRV201 0x03/0x04 (0..744)'
+        if rt == CAP_RT else 'not found' if rt is None else '%r, reviewed %r' % (rt, CAP_RT))
+
+    def holders(addrs):
+        out = {}
+        for tab in (img.words, img.pairs):
+            for v in addrs:
+                for loc in tab.get(v, ()):
+                    nm = elf.symbol_at(loc)[2]
+                    if nm.startswith('q20_cap_'):
+                        out.setdefault(nm, set()).add(v)
+        return out
+    tlmm = set(range(0xFA017400, 0xFA017400 + 4 * 152)) | set(range(0xFA018000, 0xFA018000 + 0x10 * 152))
+    h = holders(tlmm)
+    row('OK' if not h else 'FAIL', 'TLMM in board-q20-camera-capture.c',
+        'no q20_cap_ function or table holds a TLMM register address (the pins are board-q20-campower.c\'s)' if not h else
+        ', '.join('%s [%s]' % (k, ', '.join('0x%08x' % x for x in sorted(v)[:4])) for k, v in sorted(h.items())))
+
+
+def check_cap_v4l2_name(elf):
+    """Test profile, item 8e: q20_cap_init() names its v4l2_device before registering it (no driver is bound to the
+    platform device, so v4l2_device_register() would print dev->driver->name: the night5 boot oops upstream saw)."""
+    if 'q20_cap_init' not in elf.by_name:
+        return
+    a, sz, _nm, _t = elf.by_name['q20_cap_init'][0]
+    sec = elf.section_of(a)
+    names = {v[0][0]: k for k, v in elf.by_name.items()}
+    order = []
+    if sec is not None and sec['type'] != 8:
+        for i in range(0, sz, 4):
+            v = struct.unpack_from('<I', elf.data, a - sec['addr'] + sec['off'] + i)[0]
+            if (v & 0x0f000000) != 0x0b000000 or (v >> 28) == 0xf:
+                continue
+            off = v & 0xffffff
+            if off & 0x800000:
+                off -= 0x1000000
+            tgt = (a + i + 8 + (off << 2)) & 0xffffffff
+            nm = names.get(tgt, '')
+            if nm in ('strlcpy', 'strncpy', 'strcpy', 'v4l2_device_register'):
+                order.append(nm)
+    reg = order.index('v4l2_device_register') if 'v4l2_device_register' in order else -1
+    named = reg > 0 and any(x != 'v4l2_device_register' for x in order[:reg])
+    row('OK' if named else 'FAIL', 'camera capture: v4l2_device name before v4l2_device_register',
+        'q20_cap_init copies a name (%s) before it calls v4l2_device_register' % order[reg - 1] if named
+        else 'q20_cap_init calls: %s (a string copy must come before v4l2_device_register)' % (', '.join(order) or 'neither'))
+
+
+def check_standby_calls(start, edges):
+    """Test profile, item 7 part (patches 0154, 0159; upstream's check_night4_calls without the charge supervisor, which
+    check_charge_calls covers in both profiles here): who calls the standby parts and the hooks."""
+    if not any(nm.startswith('q20_sb_') for nm in start.values()):
+        return
+
+    def callers_of(name):
+        # gcc's .part/.isra/.constprop copies count as the function
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    hooks = {
+        'q20_sb_screen': r'^q20_(so|sb)_', 'q20_fb_sb_panel': r'^q20_sb_', 'q20_clk_sb_mmfab': r'^q20_sb_',
+        'q20_clk_sb_mmfab_last': r'^q20_sb_', 'q20_sb_camera': r'^q20_cap_',
+    }
+    bad = []
+    for name, pat in sorted(hooks.items()):
+        got = [c for c in callers_of(name) if c != name]
+        if not got or any(not re.match(pat, c) for c in got):
+            bad.append('%s <- %s' % (name, ', '.join(got) or 'nothing'))
+    # reached only through q20_gpu_core_clk_ops (item 8e): clk_prepare()/clk_unprepare() of kgsl's core_clk
+    for name in ('q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare'):
+        got = [c for c in callers_of(name) if c != name]
+        if got:
+            bad.append('%s <- %s (only through the clock ops)' % (name, ', '.join(got)))
+    row('OK' if not bad else 'FAIL', 'callers of the standby hooks',
+        'q20_sb_screen by the screen-off state change, q20_sb_camera by the capture driver (patch 0159), q20_sb_gpu_prepare/unprepare '
+        'through the GPU core clock ops only, the panel and fabric parts by board-q20-standby.c alone' if not bad
+        else 'unexpected: ' + '; '.join(bad))
+    r = callers_of('q20_rpm_mmfab')
+    row('OK' if r and all(c in ('q20_clk_init', 'q20_clk_write', 'q20_clk_proc_write', 'q20_clk_sb_mmfab') or c.startswith('q20_clk_') for c in r)
+        else 'FAIL', 'MM fabric requests (q20_rpm_mmfab, patch 0041)',
+        'called by %s (board-q20-clkmeas.c: boot, echo mmfab, and the standby part)' % (', '.join(r) or 'nothing'))
+
+
+def check_standby(elf):
+    """Test profile, item 8e: the core clock's clk_ops of board-q20-gpu.c carry the standby prepare and unprepare (the
+    multimedia fabric rests only while kgsl has the GPU asleep), and the GFX3D branch gating of upstream's first patch 0108 is
+    gone (upstream's phone hung the GPU with it and with the fabric rested under a running GPU)."""
+    section('8e. Standby: the GPU core clock ops (vmlinux, test profile)')
+    gone = [n for n in ('q20_gpu_sb_core_disable', 'q20_gpu_sb_gate') if n in elf.by_name]
+    row('OK' if not gone else 'FAIL', 'GFX3D branch gating (first q20_standby gpu part)',
+        'absent: kgsl\'s clk_disable leaves the branch as it is' if not gone else 'present: ' + ', '.join(gone))
+    need = ('q20_gpu_core_clk_ops', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare')
+    if any(n not in elf.by_name for n in need):
+        row('FAIL', 'GPU core clock prepare/unprepare (q20_standby mmfab)',
+            'not found: ' + ', '.join(n for n in need if n not in elf.by_name))
+        return
+    a, sz, _nm, _t = elf.by_name['q20_gpu_core_clk_ops'][0]
+    sec = elf.section_of(a)
+    data = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz] if sec and sec['type'] != 8 else b''
+    words = [struct.unpack('<I', data[i:i + 4])[0] for i in range(0, len(data) - 3, 4)]
+    fns = [elf.by_name[n][0][0] for n in need[1:]]
+    ok = all(f in words for f in fns)
+    row('OK' if ok else 'FAIL', 'GPU core clock prepare/unprepare (q20_standby mmfab)',
+        'q20_gpu_core_clk_ops holds q20_sb_gpu_prepare (0x%08x) and q20_sb_gpu_unprepare (0x%08x): a GPU wake brings the '
+        'resting fabric back before kgsl\'s clk_prepare() returns (item 8e)' % tuple(fns)
+        if ok else 'q20_gpu_core_clk_ops does not point at q20_sb_gpu_prepare and q20_sb_gpu_unprepare')
+
+
+# Patches 0160-0168 and 0173-0178 (upstream's 0116-0124, 0129-0134, test profile): board-q20-modem.c and board-q20-bamdmux.c.
+# The device operations, the interrupt handlers, the proc files and the notifiers are called through pointers; made roots by name.
+MODEM_ROOTS = r'|q20_mdm_.*|q20_bd_.*|q20_a2_.*|q20_devmem_ok'
+MODEM_IOMAP_OK = [
+    ('A2_BAM', r'^q20_a2_map_io$', 'test (patch 0163), q20_modem= other than off, only with the modem\'s SMSM word showing the A2 powered, '
+                                   'read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 '
+                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 of 0x124C2000). No write'),
+    ('A2_FIFO', r'^q20_a2_map_io$', 'test (patch 0163): QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address '
+                                    'and size words of the outstanding descriptors. No buffer content is read; nothing is written'),
+    ('SHARED_RAM', r'^q20_bd_smem_text(\..*)?$', 'test (patch 0167), q20_modem=data or dataearly, read only: the SMEM table of contents '
+                                                 'entries of items 421 (SSR reason), 6 (DIAG error message) and 408 (error crash log) and at '
+                                                 'most 200 bytes of each item, without smem_get_entry() (no SFPB mutex), at late_initcall and '
+                                                 '100 ms and 2 s after a stop of the data path. Nothing is written'),
+    ('APCS_GCC', r'^q20_mdm_kick$', 'test (patch 0160), q20_modem=cntl or data, after a channel was adopted at an open of /dev/smdcntlN: writes '
+                                    'bit 3 of the APCS IPC register (+0x8), the applications-to-modem SMD interrupt of devices-8960.c. No other '
+                                    'bit (4 = SMSM, 15 = LPASS are not written here)'),
+]
+MODEM_CALL_OK = {
+    ('smem_get_entry', 'q20_mdm_init'): ('test (patch 0160), q20_modem=cntl or data: reads the SMEM table of contents for items 13 (channel '
+                                         'table), 14 + cid and 338 + cid of the ten QMUX control channels and 85 (SMSM states, shown read only). '
+                                         'smd.c\'s channels are never set up on this board, but msm_smd_init() (module_init) sets '
+                                         'spinlocks_initialized, so these late_initcall reads take and release SFPB hardware mutex 3 '
+                                         '(q20_mdm_find, inlined)'),
+    ('smem_get_entry', 'q20_mdm_find'): ('test (patch 0160): as for q20_mdm_init, when q20_mdm_find is not inlined'),
+    ('smem_get_entry', 'q20_a2_map_io'): ('test (patch 0163), q20_modem= other than off, in q20_map_io after the SMEM mapping: reads the '
+                                          'SMEM table of contents for item 85 (SMSM states), read only'),
+    ('smem_get_entry', 'q20_bd_prepare'): ('test (patch 0162), q20_modem=data: reads the SMEM table of contents for item 85 (SMSM states); the '
+                                           'words are only read (applications and modem A2 power bits). Once at boot: before msm_smd_init() '
+                                           'with dataearly (no lock), after it with data (SFPB mutex 3 taken and released); never after a stop'),
+    ('__arm_ioremap', 'q20_bd_prepare'): ('test (patch 0162), q20_modem=data (late_initcall) or dataearly (arch_initcall): maps 0x2000 bytes of '
+                                          'the A2 BAM at 0x124C2000; nothing is read before q20_bd_attach checked the modem\'s SMSM word '
+                                          '(bam_dmux.c A2_PHYS_BASE/A2_PHYS_SIZE). Written only through q20_bd_w, whose register list item 8h '
+                                          'checks'),
+}
+# The A2 BAM registers q20_bd_w accepts (offsets from 0x124C2000; drivers/platform/msm/sps/bam.c legacy layout): pipe 4 and pipe 5
+# P_CTRL, P_RST, P_IRQ_CLR, P_IRQ_EN, P_EVNT_REG, P_DESC_FIFO_ADDR, P_FIFO_SIZES, P_EVNT_GEN_TRSHLD; IRQ_SRCS_MSK_EE(0); IRQ_CLR.
+MODEM_BAM_WRITES = sorted([0x200, 0x204, 0x214, 0x218, 0x1118, 0x111C, 0x1120, 0x1128,
+                           0x280, 0x284, 0x294, 0x298, 0x1158, 0x115C, 0x1160, 0x1168, 0x1804, 0xF98])
+# Never: the global CTRL (reset, enable), other pipes, the BAM-wide IRQ_EN, trust and configuration registers.
+MODEM_BAM_FORBIDDEN = [0xF80, 0xF88, 0xF9C, 0xFF0, 0xFFC] + [128 * n + o for n in range(4) for o in (0x0, 0x4, 0x18)]
+# The QMI requests board-q20-modem.c lets a client send: (service, message). Public QMI message IDs (libqmi's data files).
+# Patches 0164 and 0173 (upstream's 0120 and 0129): exactly what qmi-query and the RIL send (tools/modem-sim/qmi-query.c,
+# devices/classic/android/device/modem/ril).
+MODEM_QMI_ALLOWED = sorted(
+    [(0x00, m) for m in (0x21, 0x22, 0x23, 0x27)]
+    + [(0x01, m) for m in (0x20, 0x21, 0x22, 0x2A, 0x2B, 0x2D, 0x44, 0x49, 0x4D)]
+    + [(0x1A, 0x21)]
+    + [(0x02, m) for m in (0x20, 0x23, 0x25, 0x2D)]
+    + [(0x03, m) for m in (0x20, 0x24, 0x34, 0x4D, 0x4F)]
+    + [(0x0B, m) for m in (0x20, 0x21, 0x24, 0x2F)])
+# (q20_mdm_allowed_opt, not checked here, adds WMS and VOICE messages behind q20_modem_allow=wms/voice, and NAS 0x33 with
+# the mode preference until the next power cycle only behind q20_modem_allow=mode: patches 0168 and 0174. Patch 0176 adds
+# UIM 0x34 authenticate behind q20_modem_allow=ims, with the SIM application TLV (USIM or a slot-1 application by AID) and
+# the authentication data TLV only, the 3G (0x03) or IMS AKA (0x0B) context and the RAND/AUTN challenge; values checked in
+# q20_mdm_qmi_check. Patch 0177: q20_mdm_qmi_check refuses any request with a TLV type twice, for every service and
+# message, before these lists are looked at; not visible in the tables this item reads. Patch 0178 adds, behind ims too,
+# WDS 0x27 create profile with exactly profile type 3GPP (0x01 = 0) and persistent 0x8F = 0 (a non-persistent profile,
+# dropped at the modem's next start), and WDS 0x28 modify profile (0x01 3GPP index; 0x11 PDP type, 0x14 APN, 0x1F P-CSCF
+# via PCO, 0x22 IM CN flag only) and 0x29 delete profile (0x01 only), both only for an index the same open file obtained
+# from a create answer: q20_mdm_rx_prof, under rx_lock; forgotten at the close.)
+# Never allowed, whatever the review says: voice, SMS, CAT, PBM, LOC, SAR, QoS, AT, CSVT services; DMS set operating mode
+# (includes reset) and PIN operations; NAS scan/register/attach/selection writes; UIM writes, PIN, power; WDS profile writes
+# in the base list. UIM 0x34 authenticate and WDS 0x27, 0x28, 0x29 are in the optional table only, never in the base list.
+MODEM_QMI_FORBIDDEN_SVC = (0x04, 0x05, 0x08, 0x09, 0x0A, 0x0C, 0x10, 0x11, 0x1D)
+MODEM_QMI_FORBIDDEN = [(0x02, m) for m in (0x27, 0x28, 0x29, 0x2A, 0x2E, 0x3A)] + [(0x03, m) for m in (0x21, 0x22, 0x23, 0x2A, 0x33)] \
+    + [(0x0B, m) for m in (0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x30, 0x31, 0x34)] + [(0x01, m) for m in (0x27, 0x28, 0x29)] \
+    + [(0x00, 0x20), (0x00, 0x26), (0x1A, 0x20), (0x01, 0xA2), (0x01, 0x00), (0x02, 0x00), (0x03, 0x00), (0x0B, 0x00)]
+
+
+def apply_modem_notes():
+    """Test profile: roots, reviewed calls and I/O map entries of board-q20-modem.c and board-q20-bamdmux.c."""
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + MODEM_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(MODEM_IOMAP_OK)
+    for key, why in MODEM_CALL_OK.items():
+        if key in CALL_OK_ANDROID:
+            raise SystemExit('MODEM_CALL_OK: entry exists already %r' % (key,))
+        CALL_OK_ANDROID[key] = why
+
+
+LED_FORBIDDEN_CALLS = ('i2c_transfer', 'set_l2_indirect_reg', '__arm_ioremap', 'regulator_enable', 'regulator_disable',
+                       'regulator_set_voltage', 'msm_rpm_set', 'msm_rpm_set_noirq', 'gpio_tlmm_config', 'clk_enable', 'clk_set_rate')
+
+
+def check_led_calls(start, edges):
+    """Android profiles, item 7 part: the PMIC accesses of the notification LED (board-q20-led.c, patch 0186)."""
+    def callers_of(name):
+        # gcc's .part/.isra/.constprop copies count as the function
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    if not any(nm.split('.')[0] == 'q20l_init' for nm in start.values()):
+        row('FAIL', 'PMIC writes of board-q20-led.c', 'q20l_init is not in this image')
+        return
+    w = [c for c in callers_of('msm_ssbi_write') if c.startswith('q20l_')]
+    k = [c for c in callers_of('q20l_wr') if c != 'q20l_wr']
+    k_ok = ('q20l_rmw', 'q20l_select', 'q20l_gate', 'q20l_setup_bank', 'q20l_set_value')
+    r = [c for c in callers_of('msm_ssbi_read') if c.startswith('q20l_')]
+    row('OK' if w == ['q20l_wr'] and k and all(c in k_ok for c in k) and r == ['q20l_rd'] else 'FAIL', 'PMIC writes of board-q20-led.c',
+        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x6A, '
+        'changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3, refused otherwise); q20l_wr by %s '
+        '(the read-change-write, the bank select, the bank set-up and the PWM value); msm_ssbi_read by %s (must be q20l_rd alone)'
+        % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing', ', '.join(r) or 'nothing'))
+    bad = sorted('%s <- %s' % (name, c) for name in LED_FORBIDDEN_CALLS for c in callers_of(name) if c.startswith('q20l_'))
+    row('OK' if not bad else 'FAIL', 'other hardware calls of board-q20-led.c',
+        'none (no I2C, ioremap, L2 accessor, regulator, RPM, TLMM or clock call: SSBI through q20l_rd and q20l_wr only)' if not bad
+        else ', '.join(bad))
+
+
+def check_modem_calls(start, edges):
+    """Test profile, item 7 part: who writes the modem's SMD FIFO, checks the QMI messages, and what board-q20-modem.c never reaches."""
+    if not any(nm.startswith('q20_mdm_') for nm in start.values()):
+        return
+
+    def callers_of(name):
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    w = [c for c in callers_of('_memcpy_toio') if c.startswith('q20_mdm_')]
+    row('OK' if w == ['q20_mdm_fifo_put'] else 'FAIL', 'FIFO writes of board-q20-modem.c',
+        '_memcpy_toio is called by %s (must be q20_mdm_fifo_put alone: our half of a QMUX channel\'s FIFO, between our head and the '
+        'modem\'s tail)' % (', '.join(w) or 'nothing'))
+    k = callers_of('q20_mdm_kick')
+    row('OK' if k and all(c.startswith('q20_mdm_') for c in k) else 'FAIL', 'SMD interrupt to the modem',
+        'q20_mdm_kick (APCS IPC bit 3 only) is called by %s (must be board-q20-modem.c alone)' % (', '.join(k) or 'nothing'))
+    q = callers_of('q20_mdm_qmi_check')
+    t = callers_of('q20_mdm_tx')
+    row('OK' if q == ['q20_mdm_write'] and (not t or set(t) <= {'q20_mdm_write', 'q20_mdm_release', 'q20_mdm_release_cids'}) else 'FAIL',
+        'QMI allow-list on the write path',
+        'q20_mdm_qmi_check is called by %s, q20_mdm_tx by %s (q20_mdm_write checks every packet a client writes before it is queued; '
+        'the only other sender is the last close, which releases the file\'s own client IDs with CTL 0x23 (patch 0164); q20_mdm_tx may '
+        'be inlined)' % (', '.join(q) or 'nothing', ', '.join(t) or 'nothing (inlined)'))
+    # Nothing of board-q20-modem.c may reach PIL, subsystem restart, SMSM writes or smd.c's own channel code.
+    bad_re = re.compile(r'^(pil_get|pil_put|subsystem_restart.*|subsys_.*|smsm_change_state|smsm_init|smd_(open|named_open_on_edge|close|'
+                        r'write.*|read.*|core_init)|msm_smd_.*|smd_pkt_.*|rmnet_.*|msm_bam_dmux_.*|bam_init|sps_.*)$')
+    seen, todo, bad = set(), [f for f, nm in start.items() if nm.startswith('q20_mdm_') or nm.startswith('q20_bd_')], []
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        for t2 in edges.get(f, ()):
+            nm = start.get(t2, '')
+            if bad_re.match(nm.split('.')[0]):
+                bad.append('%s -> %s' % (start[f], nm))
+            elif t2 not in seen:
+                todo.append(t2)
+    dm = callers_of('q20_devmem_ok')
+    row('OK' if not any(nm.startswith('q20_mdm_') for nm in start.values()) or (dm and set(dm) <= {'read_mem', 'write_mem', 'mmap_mem'}
+                                                                             and 'mmap_mem' in dm) else 'FAIL',
+        '/dev/mem keeps out of the modem (patch 0164)',
+        'q20_devmem_ok is called by %s (must be read_mem/write_mem through page_is_allowed and mmap_mem through range_is_allowed: '
+        'with q20_modem= other than off, shared memory, the APCS IPC page and the A2 BAM are refused)' % (', '.join(dm) or 'nothing'))
+    a2 = callers_of('q20_a2_map_io')
+    mr = [c for c in callers_of('memblock_reserve') if c.startswith('q20_a2_') or c.startswith('q20_bd_') or c.startswith('q20_mdm_')]
+    row('OK' if not any(nm.startswith('q20_bd_') for nm in start.values()) or (a2 == ['q20_map_io'] and mr == ['q20_a2_map_io']) else 'FAIL',
+        'reservation of QNX\'s posted downlink buffers (patch 0163)',
+        'q20_a2_map_io is called by %s (must be q20_map_io, before bootmem takes over); memblock_reserve by %s of the modem files '
+        '(must be q20_a2_map_io alone); it writes no BAM register (q20_bd_w row)' % (', '.join(a2) or 'nothing', ', '.join(mr) or 'nothing'))
+    w = callers_of('q20_bd_w')
+    row('OK' if not any(nm.startswith('q20_bd_') for nm in start.values()) or (w and all(c.startswith('q20_bd_') for c in w)) else 'FAIL',
+        'A2 BAM writes', 'q20_bd_w (the only writer of the A2 BAM, registers of item 8h) is called by %s (must be board-q20-bamdmux.c '
+        'alone)' % (', '.join(w) or 'nothing'))
+    row('OK' if not bad else 'FAIL', 'board-q20-modem.c reaches no PIL, restart, SMSM write or smd.c channel code',
+        'none of pil_get, subsystem_restart, smsm_change_state, smd_open/write/read, smd_pkt_, rmnet_, bam_dmux, sps_ is reachable '
+        'from a q20_mdm_ or q20_bd_ function' if not bad else ', '.join(sorted(set(bad))[:6]))
+
+
+def check_modem(elf):
+    """Test profile, item 8g: the QMI requests q20_mdm_write lets through (q20_mdm_allowed in vmlinux)."""
+    if 'q20_mdm_allowed' not in elf.by_name:
+        return
+    section('8g. Modem: the QMI requests a client of /dev/smdcntlN may send (vmlinux, test profile)')
+    a, sz, _nm, _t = elf.by_name['q20_mdm_allowed'][0]
+    sec = elf.section_of(a)
+    got = None
+    if sec is not None and sec['type'] != 8 and sz % 4 == 0:
+        b = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz]
+        got = sorted((b[i], struct.unpack_from('<H', b, i + 2)[0]) for i in range(0, sz, 4))
+    forb = [p for p in (got or []) if p[0] in MODEM_QMI_FORBIDDEN_SVC or p in MODEM_QMI_FORBIDDEN]
+    ok = got == MODEM_QMI_ALLOWED and not forb
+    row('OK' if ok else 'FAIL', 'q20_mdm_allowed (service, message)',
+        ('%d entries, exactly what qmi-query and the RIL send: CTL 0x21-0x23, 0x27; WDS start/stop network and reads; WDA data format read; '
+         'DMS/NAS/UIM reads. No reset, data format write, binding, voice, SMS, operating mode, SIM PIN or profile write' % len(got)) if ok
+        else 'not found or not 4-byte entries' if got is None
+        else 'differs from the reviewed list: extra %s, missing %s%s' % (
+            sorted(set(got) - set(MODEM_QMI_ALLOWED)), sorted(set(MODEM_QMI_ALLOWED) - set(got)),
+            ('; FORBIDDEN: %s' % forb) if forb else ''))
+
+
+def check_modem_bam(elf):
+    """Test profile, item 8h: the A2 BAM registers q20_bd_w accepts (q20_bd_wr_ok in vmlinux)."""
+    if 'q20_bd_wr_ok' not in elf.by_name:
+        return
+    section('8h. Modem: the A2 BAM registers board-q20-bamdmux.c may write (vmlinux, test profile)')
+    a, sz, _nm, _t = elf.by_name['q20_bd_wr_ok'][0]
+    sec = elf.section_of(a)
+    got = None
+    if sec is not None and sec['type'] != 8 and sz % 2 == 0:
+        b = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz]
+        got = sorted(struct.unpack_from('<H', b, i)[0] for i in range(0, sz, 2))
+    forb = [o for o in (got or []) if o in MODEM_BAM_FORBIDDEN]
+    ok = got == MODEM_BAM_WRITES and not forb
+    row('OK' if ok else 'FAIL', 'q20_bd_wr_ok (A2 BAM offsets)',
+        ('%d registers: pipes 4 and 5 (control, reset, interrupt enable and clear, FIFO address and size, threshold, event), '
+         'the EE 0 source mask, IRQ_CLR; no global CTRL, no other pipe' % len(got)) if ok
+        else 'not found' if got is None
+        else 'differs: extra %s, missing %s%s' % (['0x%x' % o for o in sorted(set(got) - set(MODEM_BAM_WRITES))],
+                                                 ['0x%x' % o for o in sorted(set(MODEM_BAM_WRITES) - set(got))],
+                                                 ('; FORBIDDEN: %s' % ['0x%x' % o for o in forb]) if forb else ''))
+
+
+# Patch 0169 (upstream's 0125, q20_audio_voice=on): the DSP voice commands apr_tal_q20.c lets through, as q20_apr_voice_ops[]
+# holds them: (APR service, port check, opcode). Port check 1 = CVP create full control, 2 = CVP set device: the AFE ports in
+# the payload must be TX 0x4001 and RX 0x4000. MVM 9, CVS 10, CVP 11 (APR_SVC_ADSP_*).
+VOICE_APR_ALLOWED = sorted([
+    (9, 0, 0x000110FF), (9, 0, 0x0001123E), (9, 0, 0x0001123F), (9, 0, 0x00011190), (9, 0, 0x00011191), (9, 0, 0x00011192),
+    (9, 0, 0x00011196), (9, 0, 0x00011243),
+    (10, 0, 0x00011140), (10, 0, 0x00011022), (10, 0, 0x00011103),
+    (11, 1, 0x000100C3), (11, 2, 0x000100C4), (11, 0, 0x000100C6), (11, 0, 0x000110E1), (11, 0, 0x000110EE),
+    (11, 0, 0x000110EF), (11, 0, 0x0001003C)])
+# Never (sound/soc/msm/qdsp6/q6voice.h, rtac.c): full control of MVM or CVS (VoIP, 0x110FE, 0x110F7), attach or detach a stream
+# (0x1123C/D), map or unmap memory (0x11025/6), CVS and CVP calibration and the volume table (0x11279/A, 0x11275-8), set device
+# v2 with an external echo reference (0x112C6), in-call record and music (0x11236-9), dual control (0x11327), network and
+# timing (0x1119C, 0x111E0), media type and DTX (0x11186, 0x1101D), VoIP decoder packets (0x11016), RTAC parameters (0x11006/7).
+VOICE_APR_FORBIDDEN = {0x000110FE, 0x000110F7, 0x0001123C, 0x0001123D, 0x00011025, 0x00011026, 0x00011279, 0x0001127A,
+                       0x00011275, 0x00011276, 0x00011277, 0x00011278, 0x000112C6, 0x00011236, 0x00011237, 0x00011238,
+                       0x00011239, 0x00011327, 0x0001119C, 0x000111E0, 0x00011186, 0x0001101D, 0x00011016, 0x00011006,
+                       0x00011007}
+
+
+def check_voice(elf):
+    """Test profile, item 8i: the DSP voice commands apr_tal_q20.c lets through with q20_audio_voice=on (q20_apr_voice_ops)."""
+    if 'q20_apr_voice_ops' not in elf.by_name:
+        return
+    section('8i. Voice: the commands of a CS call the APR transport lets through to MVM, CVS and CVP (vmlinux, test profile)')
+    a, sz, _nm, _t = elf.by_name['q20_apr_voice_ops'][0]
+    sec = elf.section_of(a)
+    got = None
+    if sec is not None and sec['type'] != 8 and sz % 8 == 0:
+        b = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz]
+        got = sorted((b[i], b[i + 1], struct.unpack_from('<I', b, i + 4)[0]) for i in range(0, sz, 8))
+    forb = [e for e in (got or []) if e[2] in VOICE_APR_FORBIDDEN or e[0] not in (9, 10, 11)
+            or (e[2] in (0x000100C3, 0x000100C4)) != (e[1] != 0)]
+    ok = got == VOICE_APR_ALLOWED and not forb
+    row('OK' if ok else 'FAIL', 'q20_apr_voice_ops (service, port check, opcode)',
+        ('%d commands: MVM passive control, attach/detach vocproc, start/standby/stop, TTY, wide voice; CVS passive control, mute, '
+         'UI property; CVP create full control and set device (both with the AFE ports checked), enable, disable, RX volume index, '
+         'mute, destroy. No VoIP, no calibration memory, no stream attach, no modem' % len(got)) if ok
+        else 'not found or not 8-byte entries' if got is None
+        else 'differs from the reviewed list: extra %s, missing %s%s' % (
+            ['(%d, %d, 0x%08x)' % e for e in sorted(set(got) - set(VOICE_APR_ALLOWED))],
+            ['(%d, %d, 0x%08x)' % e for e in sorted(set(VOICE_APR_ALLOWED) - set(got))],
+            ('; FORBIDDEN: %s' % ['(%d, %d, 0x%08x)' % e for e in forb]) if forb else ''))
+
+
 def apply_power_notes():
     """Test profile: roots of board-q20-cpufreq.c and board-q20-screenoff.c (no reviewed call or I/O entry: they need none)."""
     global CG_ROOTS_ANDROID
@@ -3104,6 +3720,37 @@ def check_power_calls(start, edges):
         else 'not called: ' + ', '.join(missing))
     row('OK' if not pets else 'FAIL', 'watchdog pets and the screen-off hooks',
         'no AP, PMIC or TrustZone watchdog function calls a q20_so_ hook' if not pets else ', '.join(pets))
+
+
+def check_charge_calls(start, edges):
+    """Both Android profiles, item 7 part (patches 0144-0146, from upstream's check_night4_calls without the standby): the PMIC
+    writes of the charge supervisor and who calls its hooks. q20_charge_fast_poll belongs to the screen-off pick of
+    board-q20-screenoff.c: where that file is not built (q20_android_defconfig) nothing may call it."""
+    def callers_of(name):
+        # gcc's .part/.isra/.constprop copies count as the function
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    w = [c for c in callers_of('msm_ssbi_write') if re.match(r'^(q20b_|q20k_|q20_charge_)', c)]
+    k = callers_of('q20k_wr')
+    row('OK' if w == ['q20b_pm_wr', 'q20k_wr'] and k and all(c in ('q20k_start', 'q20k_stop', 'q20k_set_ibat') for c in k) else 'FAIL',
+        'PMIC writes of board-q20-batt.c with the charge supervisor',
+        'msm_ssbi_write is called by %s (must be q20b_pm_wr and q20k_wr: 0x205 IBAT_MAX codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, '
+        'refused otherwise); q20k_wr by %s (must be q20k_start, q20k_stop, q20k_set_ibat)' % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing'))
+    hooks = {'q20_charge_step': r'^q20b_', 'q20_charge_check': r'^q20b_', 'q20_charge_fast_poll': r'^q20_so_'}
+    screenoff = any(nm.split('.')[0].startswith('q20_so_') for nm in start.values())
+    bad = []
+    for name, pat in sorted(hooks.items()):
+        got = [c for c in callers_of(name) if c != name]
+        if name == 'q20_charge_fast_poll' and not screenoff:
+            if got:
+                bad.append('%s <- %s (no screen-off code in this kernel: no caller expected)' % (name, ', '.join(got)))
+        elif not got or any(not re.match(pat, c) for c in got):
+            bad.append('%s <- %s' % (name, ', '.join(got) or 'nothing'))
+    row('OK' if not bad else 'FAIL', 'callers of the charge hooks',
+        ('q20_charge_step/check by the battery poll and init, q20_charge_fast_poll by the screen-off pick' if screenoff else
+         'q20_charge_step/check by the battery poll and init; q20_charge_fast_poll has no caller (board-q20-screenoff.c is not built)')
+        if not bad else 'unexpected: ' + '; '.join(bad))
 
 
 def check_power(elf, img):
@@ -3180,7 +3827,7 @@ def check_power(elf, img):
 
 
 def apply_audio_notes():
-    """Test profile: roots, reviewed calls and I/O map entries of the codec probe over SLIMbus."""
+    """Android profiles (fork patch 0148): roots, reviewed calls and I/O map entries of the codec probe over SLIMbus and the card."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + AUDIO_ROOTS + AUDIO_PLAY_ROOTS + ')$')
@@ -3240,13 +3887,16 @@ def main():
     if ANDROID:
         apply_driver_notes()
         apply_idle_notes()
-    if TEST:
         apply_audio_notes()
+    if TEST:
         apply_camera_notes()
+    if ANDROID:
         apply_torch_notes()
+    if TEST:
         apply_campower_notes()
         apply_camstack_notes()
         apply_power_notes()
+        apply_modem_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):
@@ -3270,10 +3920,18 @@ def main():
     img = check_vmlinux(elf, cfg)
     reach, func_at, start = check_callgraph(elf)
     check_iomap(img, elf, reach, func_at, start)
-    if TEST:
+    if ANDROID:
         check_torch(elf)
+    if TEST:
         check_camera(elf, img)
+        if 'q20_cap_rt' in elf.by_name or cfg.get('CONFIG_Q20_CAMERA_CAPTURE') == 'y':
+            check_capture(elf, img)
         check_power(elf, img)
+        check_standby(elf)
+        check_cap_v4l2_name(elf)
+        check_modem(elf)
+        check_modem_bam(elf)
+        check_voice(elf)
     po, _kend, bc = check_addresses(cfg, info, ma)
     check_ramtop(img, elf, cfg, ma)
     check_zimage(os.path.join(out, 'zImage'), info, cfg, elf, po, bc, ma)

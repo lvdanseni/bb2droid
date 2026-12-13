@@ -205,21 +205,28 @@ ifeq ($(Q20_WITH_SENSORS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_sensors.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/sensors.prop
 endif
-# The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, computed from
-# the flavour): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
+# Telephony is off (the same default as lineage_classic.mk); see "Telephony" below.
+Q20_WITH_TELEPHONY ?= false
+ifeq ($(Q20_WITH_TELEPHONY),true)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_telephony.xml
+endif
+# The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, torch for both
+# flavours): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
 # (camera/camera.prop → /vendor/build.prop) and the policy of camera/sepolicy/ (the "SELinux"
 # section below adds it). A build with none changes neither.
-ifeq ($(BB2DROID_FLAVOUR),dev)
 Q20_CAMERA_HAL ?= torch
-else
-Q20_CAMERA_HAL ?= none
-endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop
 endif
 # The donor HAL1 stack (dev only; device.mk, "Camera"): its VINTF fragment (passthrough provider), properties, SELinux
 # directories, the process SDK overrides and the shims are in camera/donor/BoardConfigDonor.mk.
+# Upstream's camera HAL3 (Q20_CAMERA_HAL=camera, dev only): the same fragment, ro.hardware.camera=q20v4l2
+# (camera/v4l2/camera.prop) and the policy of camera/v4l2/sepolicy/ (the "SELinux" section).
+ifeq ($(Q20_CAMERA_HAL),camera)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/v4l2/camera.prop
+endif
 ifeq ($(Q20_CAMERA_HAL),donor)
 include $(DEVICE_PATH)/camera/donor/BoardConfigDonor.mk
 endif
@@ -281,7 +288,7 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/gfx-60hz.prop
 endif
 
 # ---------------------------------------------------------------------------
-# Audio (Q20_AUDIO_HAL in device.mk: the stub by default, the CAF HAL when a dev build asks for it)
+# Audio (Q20_AUDIO_HAL in device.mk: the CAF HAL by default in both flavours, the stub on request)
 # ---------------------------------------------------------------------------
 BOARD_USES_ALSA_AUDIO := true
 USE_XML_AUDIO_POLICY_CONF := 1
@@ -297,11 +304,21 @@ USE_XML_AUDIO_POLICY_CONF := 1
 #   BOARD_HAVE_*_CSDCLIENT and BOARD_USES_LEGACY_ALSA_AUDIO are not set either.
 # - The HAL links no proprietary library. It loads libacdbloader.so and, for an external modem,
 #   libcsd-client.so with dlopen; neither is shipped, and it starts without them.
-# - Voice calls: the base HAL has no switch for them. This one comes from the patch
-#   hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch of android/lineage-18.1/series.txt:
-#   no voice call is started, the CSD client is never loaded, no voice mixer control is written.
-#   Without the patch the variable has no effect, so apply the series before a caf build.
+# - Voice calls: the base HAL has no switch for them. Patches of android/lineage-18.1/series.txt add
+#   two: AUDIO_FEATURE_DISABLED_VOICE_CALL (...-voice-call-switch.patch) builds them out entirely,
+#   and at run time (...-voice-call-property.patch, upstream's) no voice call is started, the CSD
+#   client is not loaded and no voice mixer control is written unless ro.vendor.q20.audio.voice is
+#   true; ...-voice-call-codec-volume.patch (upstream's) gives the call volume to the codec's gain.
+#   Behind the voice gate (the dev flavour with Q20_WITH_TELEPHONY=true; upstream's gate is the dev
+#   flavour) audio/voice.prop sets the property and the switch is not set; every other build keeps
+#   the switch, so its HAL is built without voice calls as before. device.mk ("Audio") installs the
+#   policy with the earpiece under the same condition; keep the two the same. Without the patches
+#   the switch and the property have no effect, so apply the series before a caf build.
+ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/audio/voice.prop
+else
 AUDIO_FEATURE_DISABLED_VOICE_CALL := true
+endif
 
 # ---------------------------------------------------------------------------
 # Wi-Fi: BCM4334, bcmdhd (SDIO, SDCC4). Settings follow [klte] (BCM4354 bcmdhd) and [d2] (BCM4334 bcmdhd, cm-14.1)
@@ -354,6 +371,23 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/bluetooth/bluetooth.prop
 endif
 
 # ---------------------------------------------------------------------------
+# Telephony (Q20_WITH_TELEPHONY, off; device.mk "Telephony" says what it needs)
+# ---------------------------------------------------------------------------
+# Added only with telephony (with it off the policy and properties of the build do not change):
+#   telephony/sepolicy/        the label of the QMUX nodes, the rild library property, vendor_init's chown
+#   telephony/telephony.prop   rild.libpath, ro.vendor.q20.telephony=1 (/vendor/build.prop)
+# DISABLE_RILD_OEM_HOOK builds libril without the IOemHook service (raw OEM requests to the RIL): it is not in
+# manifest_telephony.xml and nothing of the RIL's should be reachable that way.
+ifeq ($(Q20_WITH_TELEPHONY),true)
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/telephony/sepolicy
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/telephony.prop
+DISABLE_RILD_OEM_HOOK := true
+ifeq ($(or $(BB2DROID_FLAVOUR),dev),dev)
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/ril-dev.prop
+endif
+endif
+
+# ---------------------------------------------------------------------------
 # SELinux
 # ---------------------------------------------------------------------------
 # [flo][klte][jf] all include the legacy qcom policy. The 19.1 UL manifest has
@@ -362,6 +396,9 @@ include device/qcom/sepolicy-legacy/sepolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
 # The torch node's type and the camera HAL's access to it, only with the torch-only camera HAL (Q20_CAMERA_HAL=donor
 # adds the same directory with its own in camera/donor/BoardConfigDonor.mk).
+ifeq ($(Q20_CAMERA_HAL),camera)
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/v4l2/sepolicy
+endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/sepolicy
 endif

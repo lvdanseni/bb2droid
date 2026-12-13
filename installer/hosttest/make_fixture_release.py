@@ -81,11 +81,13 @@ exit 0
 # Stand-in for bb10/emmc-map in the installer's host tests. Its output has the form of the real tool's; where a file
 # lies is made up: the files follow each other from a fixed sector, in pieces of 124 MiB with a gap after each, so
 # that a map has several extents per file. Knobs in <root>/.fake: emmc-map-shift (a number of sectors added to every
-# position, as if the file system had moved the files), emmc-verify-fails (verify finds a difference).
+# position, as if the file system had moved the files), emmc-verify-fails (verify finds a difference), emmc-map-piece
+# (the size of a piece in sectors, for a more fragmented file system). "grow" makes an existing file longer (it must
+# be one "prepare" made: the stand-in does not keep in-place modes, so any regular file).
 EMMC_MAP = r'''#!@PYTHON@
 import os, sys, zlib
-USER0, SIZE, PIECE = 2883584, 27893760, 253952
-ORDER = ('system.img', 'vendor.img', 'userdata.img', 'firmware.img')
+USER0, SIZE = 2883584, 27893760
+ORDER = ('system.img', 'vendor.img', 'userdata.img', 'firmware.img', 'marker.img')
 fake = os.path.join(os.environ.get('B2D_FAKE_ROOT', '/nonexistent'), '.fake')
 def knob(name):
     try:
@@ -104,12 +106,19 @@ def result(rc, verdict):
     print('EMMCMAP RESULT rc=%d %s' % (rc, verdict)); sys.exit(rc)
 print('EMMCMAP begin stand-in args=%s' % ' '.join(sys.argv[1:]))
 if offset != USER0: result(6, 'unknown partition offset')
+PIECE = int(knob('emmc-map-piece') or 253952)
 command, files = args[0], args[1:]
 if command == 'prepare':
     path, size = files[0], int(files[1])
     if os.path.exists(path) or size % 512: result(6, 'refused')
     with open(path, 'wb') as made: made.truncate(size)
     result(0, 'prepared')
+if command == 'grow':
+    path, size = files[0], int(files[1])
+    if not os.path.isfile(path) or os.path.islink(path) or size % 512: result(6, 'refused')
+    if os.path.getsize(path) > size: result(6, 'refused: never made smaller')
+    with open(path, 'r+b') as grown: grown.truncate(size)
+    result(0, 'grown')
 if command not in ('map', 'verify') or not files: result(1, 'usage')
 lines = ['BB2DROID-EMMC-MAP 1', 'device /dev/emmc/user0 offset %d size %d' % (USER0, SIZE)]
 extents = []
@@ -197,7 +206,10 @@ def bar():
     return data.getvalue()
 
 
-def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
+def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavours=('standard', 'dev'), info=False):
+    """emmc: also the files of the installation on the internal storage. flavours: the flavours the folder
+    has. info: also write release-info.txt with the lines tools/release/package.py reads, as a release for
+    publication has them (dev: as a dev release)."""
     os.makedirs(out, exist_ok=True)
     assets = []
 
@@ -209,7 +221,7 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
         entry.update(more)
         assets.append(entry)
 
-    both = ['standard', 'dev']
+    both = list(flavours)
     with open(sha256_file, 'rb') as tool:
         add('sha256-file', 'sha256-file', both, tool.read())
     for tool in ('handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read'):
@@ -240,6 +252,12 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
     with open(os.path.join(out, 'release.json'), 'w') as target:
         json.dump(description, target, indent=1)
         target.write('\n')
+    if info:
+        dev = int('dev' in both)
+        with open(os.path.join(out, 'release-info.txt'), 'w') as target:
+            target.write('release=%s\nflavour=%s\nusb_root_shell=%d\nramdisk_debug=%d\nplatform_cert_is_aosp_test=%d\n'
+                         'kernel_devmem=%d\nkernel_builtin_firmware=none\nnot_for_publication=none\n'
+                         % (release, both[0], dev, dev, dev, dev))
     return description
 
 

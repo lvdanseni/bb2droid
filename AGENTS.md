@@ -76,6 +76,13 @@ changing the component.
     types) unless the task is to rename them everywhere at once.
 11. A new dependency needs an entry in `THIRD-PARTY-NOTICES.md` in the same change.
 12. Do not weaken, skip or delete a test or a static check to make something pass.
+13. **A file the build fetches is fetched by the installer too.** When a change makes the build
+    download a driver, firmware or prebuilt that a published release does not carry (the Adreno
+    user-space driver, for example), the same change updates the installer: it fetches the file
+    from the same pinned source, checks it against the same pinned sha256, puts it on the phone
+    where Android finds it, and removes it at uninstall, with a case in the installer's host test
+    against the fake phone. `docs/install.md` and the release notes say what is fetched and from
+    where. A release must install without anyone building from source.
 
 ## Build
 
@@ -119,6 +126,14 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
+sh tools/modem-sim/hosttest/run.sh                  # the ARM build too when local/android-ndk-r23c is there
+sh tools/ims-probe/hosttest/run.sh                  # the IMS probe against a simulated modem and P-CSCF
+sh tools/camera-probe/hosttest/run.sh               # also needs ksh; the camera finder and the frame tools
+python3 -I tools/serial/hosttest/test_watch.py      # the serial watcher; a repository path without blanks
+sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh   # the camera HAL3; Linux and a C compiler
+sh devices/classic/android/device/modem/ril/hosttest/run.sh        # the QMI RIL against the simulated modem
+sh tools/cal-check/hosttest/run.sh                  # reads a sparse file of about 15 GB
+python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
 sh tools/charge-probe/hosttest/run.sh               # ksh used when present
 sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
@@ -126,8 +141,10 @@ bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
+sh tools/selinux/hosttest/run.sh                    # the SELinux denial list on made-up logs
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
 installer/gui/hosttest/run.sh                       # the desktop installer's server; same needs
+tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler
 ```
 
 With a built payload (`bb10/payload/build.sh`):
