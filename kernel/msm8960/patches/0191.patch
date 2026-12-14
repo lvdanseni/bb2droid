@@ -1,0 +1,45 @@
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index b73f5382..d2dc23ae 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -108,6 +108,11 @@
+  * drops a non-persistent profile at its next start.  The modem's persistent profiles (the one
+  * of the internet APN) can never be named, so they are never changed.
+  *
++ * The word ims also adds read-only IMSS (0x12) config reads: get the service enable
++ * configuration (0x0054), the registration manager configuration (0x0026) and the call
++ * (qipcall) configuration (0x0037), each with no request TLVs at all, so the IMS state
++ * the modem holds can be inspected before anything is enabled or written.
++ *
+  * With q20_modem= other than off, /dev/mem refuses shared memory, the APCS
+  * IPC page and the A2 BAM (q20_devmem_ok(), called by drivers/char/mem.c),
+  * so a /dev/mem tool and this driver never share a channel.
+@@ -190,6 +195,7 @@
+ #define Q20_QMI_VOICE	0x09
+ #define Q20_QMI_UIM	0x0B
+ #define Q20_QMI_WDA	0x1A
++#define Q20_QMI_IMSS	0x12
+ 
+ #define Q20_WDS_3GPP	0x00		/* WDS profile type 3GPP */
+ 
+@@ -456,6 +462,10 @@ static const struct {
+ 	{ Q20_QMI_WDS, 0x0027, Q20_MDM_ALLOW_IMS, "\x01\x8F", "\x01\x8F" },
+ 	{ Q20_QMI_WDS, 0x0028, Q20_MDM_ALLOW_IMS, "\x01\x11\x14\x1F\x22", "\x01" },
+ 	{ Q20_QMI_WDS, 0x0029, Q20_MDM_ALLOW_IMS, "\x01", "\x01" },
++	/* IMSS: read-only config reads (service enable bits, registration manager, call config) */
++	{ Q20_QMI_IMSS, 0x0054, Q20_MDM_ALLOW_IMS, "", "" },
++	{ Q20_QMI_IMSS, 0x0026, Q20_MDM_ALLOW_IMS, "", "" },
++	{ Q20_QMI_IMSS, 0x0037, Q20_MDM_ALLOW_IMS, "", "" },
+ };
+ 
+ static u16 q20_le16(const u8 *p)
+@@ -671,7 +681,8 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		v = q20_mdm_tlv(b, hdr, n, 0x01, &l);
+ 		if (!v || l != 1 || !(memchr("\x01\x02\x03\x0b\x1a", v[0], 5) ||
+ 				      (v[0] == Q20_QMI_WMS && (q20_mdm_allow & Q20_MDM_ALLOW_WMS)) ||
+-				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE))))
++				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE)) ||
++				      (v[0] == Q20_QMI_IMSS && (q20_mdm_allow & Q20_MDM_ALLOW_IMS))))
+ 			return -EPERM;
+ 	}
+ 	spin_lock_irqsave(&ch->rx_lock, flags);
