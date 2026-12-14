@@ -1,0 +1,52 @@
+From 0190000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Mon, 14 Dec 2026 00:00:00 +0800
+Subject: [PATCH 0190] ARM: msm: Q20 modem: CDMA bits in the mode preference (fork)
+
+The upstream allow-word check accepts GSM, UMTS and LTE bits only. A
+CDMA-variant Classic (e.g. a China Telecom phone, whose BB10 leaves the
+mode preference LTE-only) needs the CDMA 1x (0x01) and HDR (0x02) bits
+in the mode preference to fall back to 1x for calls; a GSM-variant
+modem ignores them. Extend the accepted mask to 0x001F. Everything else
+about the check is unchanged: TLVs 0x11 (mode preference) and 0x17
+(change duration) only, both required, the duration 0x00 (until the
+next power cycle), at least one bit set.
+---
+ arch/arm/mach-msm/board-q20-modem.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index 5716c872..b73f5382 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -76,8 +76,8 @@
+  * VOICE manage calls, burst DTMF, supplementary services, settings.
+  *
+  * q20_modem_allow=mode (alone or with the others, e.g. wms,voice,mode) adds NAS set system
+- * selection preference with the mode preference (0x11: GSM, UMTS and LTE bits only, at least
+- * one) and the change duration (0x17), both required and nothing else.  The change duration
++ * selection preference with the mode preference (0x11: CDMA 1x, HDR, GSM, UMTS and LTE bits,
++ * at least one) and the change duration (0x17), both required and nothing else.  The change duration
+  * must be 0x00, until the next power cycle: the modem forgets the setting at its next start and
+  * never writes it to its settings (0x01, permanent, is refused).  It also adds DMS set operating
+  * mode with the mode TLV (0x01) only, low power (0x01) or online (0x00): airplane mode and back,
+@@ -602,12 +602,14 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		return -EPERM;		/* e.g. autoconnect (0x33, 0x10): kept by the modem across power cycles */
+ 	if (*svc == Q20_QMI_NAS && *msg == 0x0033) {
+ 		/* Until the next power cycle only (0x00; 0x01 would be written to the modem's settings),
+-		 * and a mode preference of GSM (0x04), UMTS (0x08) and LTE (0x10) bits, at least one. */
++		 * and a mode preference of CDMA 1x (0x01), HDR (0x02), GSM (0x04), UMTS (0x08) and LTE
++		 * (0x10) bits, at least one: the CDMA bits let a CDMA-variant phone fall back to 1x for
++		 * calls (a GSM-variant modem ignores them). */
+ 		v = q20_mdm_tlv(b, hdr, n, 0x17, &l);
+ 		if (!v || l != 1 || v[0] != 0x00)
+ 			return -EPERM;
+ 		v = q20_mdm_tlv(b, hdr, n, 0x11, &l);
+-		if (!v || l != 2 || !q20_le16(v) || (q20_le16(v) & ~0x001C))
++		if (!v || l != 2 || !q20_le16(v) || (q20_le16(v) & ~0x001F))
+ 			return -EPERM;
+ 	}
+ 	if (*svc == Q20_QMI_DMS && *msg == 0x002E) {
+--
+2.39.2
+

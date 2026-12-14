@@ -1997,13 +1997,15 @@ static int get_clients(void)
 
 // BB10 leaves the mode preference LTE-only (its choice with a carrier whose network has no
 // GSM/UMTS); CSFB then finds no CS network and the modem refuses a dial with qmi error 90. Set
-// the GSM (0x04), UMTS (0x08) and LTE (0x10) bits, until the next power cycle (0x17 = 0x00; the
-// modem keeps neither setting across a restart and never writes it to its settings). Needs the
-// kernel boot word q20_modem_allow=mode: without it the kernel refuses the request, logged, and
-// the preference stays as BB10 left it.
+// the CDMA 1x (0x01), HDR (0x02), GSM (0x04), UMTS (0x08) and LTE (0x10) bits, until the next
+// power cycle (0x17 = 0x00; the modem keeps neither setting across a restart and never writes it
+// to its settings): a CDMA-variant phone (China Telecom) falls back to 1x for calls, a GSM-variant
+// modem ignores the CDMA bits. Needs the kernel boot word q20_modem_allow=mode (the fork's patch
+// 0190 accepts the CDMA bits): without it the kernel refuses the request, logged, and the
+// preference stays as BB10 left it.
 static void set_mode_pref(void)
 {
-    uint8_t req[16], pref[2] = { 0x1c, 0x00 }, dur = 0;
+    uint8_t req[16], pref[2] = { 0x1f, 0x00 }, dur = 0;
     size_t k = 0;
     struct qmi_msg m;
     int err = 0;
@@ -2012,7 +2014,7 @@ static void set_mode_pref(void)
     if (ask(QMI_SVC_NAS, (uint8_t)c_nas, 0x0033, req, k, &m, &err) || err)
         QLOG("mode preference: not set (qmi error %d; kernel boot word q20_modem_allow=mode?)", err);
     else
-        QLOG("mode preference: gsm, umts and lte, until the modem's next power cycle");
+        QLOG("mode preference: cdma, gsm, umts and lte, until the modem's next power cycle");
 }
 
 static void *starter(void *arg)
