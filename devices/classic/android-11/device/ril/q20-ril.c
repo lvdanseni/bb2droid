@@ -1995,6 +1995,26 @@ static int get_clients(void)
     return c_dms > 0 && c_nas > 0 && c_uim > 0 && c_wds > 0 ? 0 : -1;
 }
 
+// BB10 leaves the mode preference LTE-only (its choice with a carrier whose network has no
+// GSM/UMTS); CSFB then finds no CS network and the modem refuses a dial with qmi error 90. Set
+// the GSM (0x04), UMTS (0x08) and LTE (0x10) bits, until the next power cycle (0x17 = 0x00; the
+// modem keeps neither setting across a restart and never writes it to its settings). Needs the
+// kernel boot word q20_modem_allow=mode: without it the kernel refuses the request, logged, and
+// the preference stays as BB10 left it.
+static void set_mode_pref(void)
+{
+    uint8_t req[16], pref[2] = { 0x1c, 0x00 }, dur = 0;
+    size_t k = 0;
+    struct qmi_msg m;
+    int err = 0;
+    qmi_put_tlv(req, sizeof(req), &k, 0x11, pref, 2);
+    qmi_put_tlv(req, sizeof(req), &k, 0x17, &dur, 1);
+    if (ask(QMI_SVC_NAS, (uint8_t)c_nas, 0x0033, req, k, &m, &err) || err)
+        QLOG("mode preference: not set (qmi error %d; kernel boot word q20_modem_allow=mode?)", err);
+    else
+        QLOG("mode preference: gsm, umts and lte, until the modem's next power cycle");
+}
+
 static void *starter(void *arg)
 {
     (void)arg;
@@ -2038,6 +2058,7 @@ static void *starter(void *arg)
         pthread_create(&p, NULL, sms_worker, NULL);
         pthread_detach(p);
     }
+    set_mode_pref();
     read_card(&g_card);
     read_net(&g_net);
     read_sig(&g_sig);
