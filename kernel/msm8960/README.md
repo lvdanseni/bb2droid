@@ -579,7 +579,7 @@ may and must carry, behind the boot word `q20_modem_allow=` (`wms`, `voice`, com
 default `off`). Patch 0173 adds three NAS reads for qmi-query: get system selection preference
 (0x0034), get system information (0x004D) and get signal information (0x004F); they change
 nothing. Patch 0174 adds the word `mode`, for radio tests: NAS set system selection preference
-with the mode preference (GSM, UMTS and LTE bits only) and the change duration 0x00 (until the
+with the mode preference (CDMA, GSM, UMTS and LTE bits) and the change duration 0x00 (until the
 next power cycle) and nothing else, and DMS set operating mode to low power or online only. The
 modem keeps neither after its next start and writes neither to its settings; a permanent
 preference, band, roaming, network selection, offline, reset and shutdown stay refused.
