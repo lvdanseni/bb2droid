@@ -19,7 +19,7 @@ ro.telephony.call_ring.multiple=false
 # rmnet0 are left alone, so the A2 BAM takeover does not happen by itself in the first minute of boot.
 # To let it go ahead on the running phone: setprop vendor.q20.ril.data on (then "svc data disable;
 # svc data enable" to ask at once); setprop vendor.q20.ril.data hold holds new requests again.
-ro.vendor.q20.ril.data_default=hold
+ro.vendor.q20.ril.data_default=on
 # LTE/GSM/WCDMA, the preference the modem already has; the RIL never changes it.
 ro.telephony.default_network=9
 # No lock-screen prompt when the SIM is absent or not ready.
