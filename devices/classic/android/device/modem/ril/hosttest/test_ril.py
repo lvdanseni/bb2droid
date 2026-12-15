@@ -19,6 +19,7 @@ import glob
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -47,6 +48,7 @@ FULL_IPV4 = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
 # WMS delivery setting (0x32), delete, set memory status; VOICE manage calls, burst DTMF, any setting.
 WMS_MESSAGES = {(5, 0x01), (5, 0x20), (5, 0x22), (5, 0x34), (5, 0x37)}
 VOICE_MESSAGES = {(9, 0x03), (9, 0x20), (9, 0x21), (9, 0x22), (9, 0x29), (9, 0x2A), (9, 0x2F)}
+IMSA_MESSAGES = {(33, 0x20), (33, 0x21)}   # the fork 0194 reads: registration and service status
 # The TLVs each of them may carry, and the ones it must (the kernel checks the same).
 TLVS_ALLOWED = {(5, 0x01): {0x10}, (5, 0x20): {0x01}, (5, 0x22): {0x01, 0x10},
                 (5, 0x34): set(), (5, 0x37): {0x01, 0x11}, (9, 0x03): {0x13},
@@ -137,6 +139,15 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.next_call = 1
         self.dtmf = []                   # (message, call ID, digit or None)
         self.asked = []                  # services of every CTL get client ID
+
+    def die(self):
+        """The QMI channel dies as the device does when the kernel takes it away (dev8g): writes
+        meet ECONNREFUSED, the reader sees POLLERR, and the library's poller gives the radio up."""
+        self.halt.set()
+        if self.ident is not None:
+            self.join(5)
+        self.sock.close()
+        self.held = set()              # the modem's client bookkeeping goes with the device
 
     # --- requests ----------------------------------------------------------------------------
     def ctl(self, msg, body):
@@ -285,6 +296,7 @@ class Driver:
         sock = os.path.join(self.dir, 'dev')
         self.modem = TelephonyModem(image, sock, mode=mode, refuse_services=refuse_services)
         env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1')
+        env['Q20_IMS_LISTEN_PATH'] = os.path.join(self.dir, 'ims0')
         path = os.path.join(self.dir, 'props')
         with open(path, 'w') as f:
             f.write(props)
@@ -372,6 +384,104 @@ class Driver:
             return '\n'.join(self.log)
 
 
+
+def uv(n):
+    """One protobuf varint."""
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def pb_next(payload, i=0):
+    """One protobuf record: (field, value, next_i); varint, fixed32 or bytes values."""
+    key = payload[i]
+    i += 1
+    field, wt = key >> 3, key & 7
+
+    def uvv(j):
+        v, shift = 0, 0
+        while True:
+            b = payload[j]
+            j += 1
+            v |= (b & 0x7f) << shift
+            shift += 7
+            if not b & 0x80:
+                return v, j
+
+    if wt == 0:
+        v, i = uvv(i)
+        return field, v, i
+    if wt == 5:
+        return field, struct.unpack('<I', payload[i:i + 4])[0], i + 4
+    if wt == 2:
+        ln, i = uvv(i)
+        return field, payload[i:i + ln], i + ln
+    raise AssertionError('unexpected protobuf wire type %d' % wt)
+
+
+def pb_map(payload):
+    """A protobuf message as {field: [values]}."""
+    out, i = {}, 0
+    while i < len(payload):
+        f, v, i = pb_next(payload, i)
+        out.setdefault(f, []).append(v)
+    return out
+
+
+class ImsClient:
+    """A raw imsIF client over the listen socket: the wire format of RilImsWire.java (four byte
+    big-endian body length, one byte MsgTag protobuf length, MsgTag {1: token fixed32, 2: type,
+    3: id, 4: error varints}, payload protobuf)."""
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.connect(path)
+        self.buf = b''
+
+    def close(self):
+        self.s.close()
+
+    def _need(self, n, timeout):
+        end = time.monotonic() + timeout
+        while len(self.buf) < n:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise AssertionError('ims frame timeout; buffered %r' % self.buf)
+            self.s.settimeout(left)
+            try:
+                chunk = self.s.recv(4096)
+            except socket.timeout:
+                raise AssertionError('ims frame timeout; buffered %r' % self.buf)
+            if not chunk:
+                raise AssertionError('ims server closed; buffered %r' % self.buf)
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def frame(self, timeout=5):
+        """The next frame as (type, id, error, payload)."""
+        body_len = struct.unpack('>I', self._need(4, timeout))[0]
+        wire = self._need(body_len, timeout)  # bodyLen already counts the tagLen byte
+        tag_len = wire[0]
+        tag, payload = wire[1:1 + tag_len], wire[1 + tag_len:]
+        fields, i = {}, 0
+        while i < len(tag):
+            f, v, i = pb_next(tag, i)
+            fields[f] = v
+        return fields[2], fields[3], fields[4], payload
+
+    def request(self, token, mid, payload=b''):
+        tag = b'\x0d' + struct.pack('<I', token) + b'\x10\x01' + b'\x18' + uv(mid) + b'\x20\x00'
+        frame = (struct.pack('>I', 1 + len(tag) + len(payload)) + bytes([len(tag)]) + tag + payload)
+        self.s.sendall(frame)
+
+
 class RilTest(unittest.TestCase):
     def run_harness(self, mode='normal', *args, qos=False, wait_ms=None, props=None, release=False):
         d = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
@@ -381,6 +491,7 @@ class RilTest(unittest.TestCase):
             modem = fake_modem.DeviceModem(image, sock, mode=mode)
             modem.qos = qos
             env = dict(os.environ)
+            env.setdefault('Q20_IMS_LISTEN_PATH', os.path.join(d, 'ims0'))
             if wait_ms:
                 env['Q20_HARNESS_WAIT_MS'] = str(wait_ms)
             if props is not None:
@@ -612,7 +723,7 @@ class RilTest(unittest.TestCase):
         self.assertIsNone(modem.error)
         self.assertEqual(modem.violations, [])
         sent = set((svc, msg) for svc, _, msg in modem.requests)
-        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES
+        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | IMSA_MESSAGES
         self.assertLessEqual(sent, allowed, sorted(sent - allowed))
         self.assertEqual(modem.held, set())
         self.check_log_clean(log)
@@ -982,6 +1093,135 @@ class RilTest(unittest.TestCase):
             self.assertEqual(tlvs, TLVS_ALLOWED[key], key)
             self.assertEqual(need, TLVS_REQUIRED.get(key, set()), key)
 
+    def ims_client(self, sess, timeout=25):
+        """Connects to the library's imsIF listen socket (it appears once the radio is ready)."""
+        path = os.path.join(sess.dir, 'ims0')
+        end, last = time.monotonic() + timeout, None
+        while time.monotonic() < end:
+            try:
+                return ImsClient(path)
+            except OSError as e:
+                last = e
+                time.sleep(0.2)
+        raise AssertionError('no ims listen socket at %s (%s)' % (path, last))
+
+    def ims_answer(self, c, token, mid):
+        """One request's answer, past the poller's unsolicited announcements that may arrive first
+        (the poller starts with the connection, so its first updates race the queries)."""
+        c.request(token, mid)
+        deadline = time.monotonic() + 20
+        while True:
+            t, i, e, pl = c.frame(timeout=max(1, deadline - time.monotonic()))
+            if (t, i) == (2, mid):
+                return t, i, e, pl
+            self.assertIn((t, i), ((3, 210), (3, 204), (3, 213)), (t, i))
+
+    def test_ims_bootstrap_and_queries(self):
+        sess = Driver(VOICE_ON)
+        try:
+            c = self.ims_client(sess)
+            t, i, e, pl = c.frame()
+            self.assertEqual((t, i, e), (3, 213, 0))
+            self.assertEqual(pb_map(pl)[1], [10])                      # RADIO_STATE_ON
+            # The poller's first run: the registration becomes registered (the fake modem's
+            # default), announced as UNSOL 204 on the fresh connection too.
+            reg = None
+            end = time.monotonic() + 25
+            while reg is None:
+                self.assertLess(time.monotonic(), end, 'no registered announcement')
+                t, i, e, pl = c.frame(timeout=max(1, end - time.monotonic()))
+                if (t, i) == (3, 204):
+                    m = pb_map(pl)
+                    if m[1] == [1]:
+                        reg = m
+                elif (t, i) == (3, 213):
+                    self.assertEqual(pb_map(pl)[1], [10])
+            self.assertIn(4, reg)                                      # the network tech carried
+            t, i, e, pl = self.ims_answer(c, 7, 1)                     # REQ_IMS_REGISTRATION_STATE
+            self.assertEqual((t, i, e), (2, 1, 0))
+            self.assertEqual(pb_map(pl)[1], [1])
+            t, i, e, pl = self.ims_answer(c, 8, 29)                    # REQ_QUERY_SERVICE_STATUS
+            self.assertEqual((t, i, e), (2, 29, 0))
+            info = pb_map(pb_map(pl)[2][0])                            # the one voice entry
+            self.assertEqual((info[1], info[2], info[3], info[4]), ([1], [1], [0], [2]))
+            self.assertEqual(pb_map(info[7][0])[2], [2])               # access status ENABLED
+            t, i, e, pl = self.ims_answer(c, 9, 6)                     # REQ_GET_CURRENT_CALLS
+            self.assertEqual((t, i, e, pl), (2, 6, 0, b''))
+            t, i, e, pl = self.ims_answer(c, 10, 2)                    # dial: not in phase one
+            self.assertEqual((t, i, e, pl), (2, 2, 6, b''))
+        finally:
+            log = self.finish(sess)
+        self.assertIn('imsa client', log)
+
+    def test_ims_registration_lost(self):
+        sess = Driver(VOICE_ON)
+        try:
+            c = self.ims_client(sess)
+            t, i, e, pl = c.frame()
+            self.assertEqual((t, i), (3, 213))                         # the bootstrap radio state
+            end = time.monotonic() + 25
+            while True:                                                # wait for registered
+                self.assertLess(time.monotonic(), end, 'no registered announcement')
+                t, i, e, pl = c.frame(timeout=max(1, end - time.monotonic()))
+                if (t, i) == (3, 204) and pb_map(pl)[1] == [1]:
+                    break
+            # The modem's IMS registration and voice service drop: within a poll period the
+            # library announces the loss and answers the queries with it.
+            sess.modem.imsa_reg = 0
+            sess.modem.imsa_voip = 0
+            deadline = time.monotonic() + 30
+            while True:
+                self.assertLess(time.monotonic(), deadline, 'no registration loss announcement')
+                t, i, e, pl = c.frame(timeout=max(1, deadline - time.monotonic()))
+                if (t, i) == (3, 204) and pb_map(pl)[1] == [2]:
+                    lost = pb_map(pl)
+                    break
+            self.assertNotIn(4, lost)                                  # no tech when not registered
+            c.request(11, 29)
+            while True:                                                # the service update may
+                t, i, e, pl = c.frame(timeout=10)                      # arrive first (210)
+                if (t, i, e) == (2, 29, 0):
+                    break
+                self.assertIn((t, i), ((3, 210), (3, 204)), (t, i))
+            info = pb_map(pb_map(pl)[2][0])
+            self.assertEqual(info[4], [0])                             # voice disabled
+        finally:
+            self.finish(sess)
+
+    def test_ims_radio_down_announced(self):
+        sess = Driver(VOICE_ON)
+        try:
+            c = self.ims_client(sess)
+            t, i, e, pl = c.frame()
+            self.assertEqual(pb_map(pl)[1], [10])
+            # RADIO_POWER off is refused by design (airplane mode keeps the radio shown on), so the
+            # off announcement belongs to the channel's death: the poller gives the radio up and the
+            # imsIF server tells its clients. The IMSA poller's failed write wakes the reader first,
+            # the library's own poller (10 s) then announces it.
+            sess.modem.die()
+            deadline = time.monotonic() + 40
+            while True:
+                self.assertLess(time.monotonic(), deadline, 'no radio off announcement')
+                t, i, e, pl = c.frame(timeout=max(1, deadline - time.monotonic()))
+                if (t, i) == (3, 213):
+                    break
+            self.assertEqual(pb_map(pl)[1], [0])                       # RADIO_STATE_OFF
+        finally:
+            self.finish(sess)
+
+    def test_ims_stands_down_without_socket(self):
+        # An unusable listen path: the server stands down, the library works on regardless.
+        old = os.environ.get('Q20_IMS_LISTEN_PATH')
+        os.environ['Q20_IMS_LISTEN_PATH'] = '/nonexistent-dir-q20ims/x'
+        try:
+            out, log, modem = self.run_harness('normal')
+        finally:
+            if old is None:
+                os.environ.pop('Q20_IMS_LISTEN_PATH', None)
+            else:
+                os.environ['Q20_IMS_LISTEN_PATH'] = old
+        self.assertIn('the imsIF server stands down', log)
+
 def main():
     global WORK, HARNESS
     if len(sys.argv) < 2:
@@ -993,7 +1233,8 @@ def main():
     source = os.environ.get('Q20_RIL_SOURCE', os.path.join(RIL, 'q20-ril.c'))
     subprocess.run([cc, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-DQ20_RIL_HOST', '-I', os.path.join(HERE, 'include'), '-I', RIL, '-pthread', '-o', HARNESS,
-                    os.path.join(HERE, 'harness.c'), source, os.path.join(RIL, 'qmi.c')],
+                    os.path.join(HERE, 'harness.c'), source, os.path.join(RIL, 'qmi.c'),
+                    os.path.join(RIL, 'q20-ims.c')],
                    check=True)
     unittest.main(verbosity=2)
 

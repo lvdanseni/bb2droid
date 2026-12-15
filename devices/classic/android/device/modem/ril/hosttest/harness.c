@@ -211,6 +211,9 @@ static void interactive(void)
             req("dtmf_start", RIL_REQUEST_DTMF_START, a, sizeof(char *));
         } else if (strcmp(cmd, "dtmf_stop") == 0) {
             req("dtmf_stop", RIL_REQUEST_DTMF_STOP, NULL, 0);
+        } else if (strcmp(cmd, "radio_off") == 0) {
+            int off = 0;
+            req("radio_off", RIL_REQUEST_RADIO_POWER, &off, sizeof(off));
         } else if (strcmp(cmd, "mute") == 0) {
             req("mute", RIL_REQUEST_GET_MUTE, NULL, 0);
         } else if (strcmp(cmd, "set_mute") == 0) {

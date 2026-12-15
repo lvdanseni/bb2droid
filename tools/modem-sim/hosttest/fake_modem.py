@@ -148,6 +148,9 @@ class Modem(threading.Thread):
         self.next_client = 5     # the clients BB10 had are 1-4
         self.call_up = mode not in ('nocall', 'noeffect', 'ims-modify-fail')   # BB10 left a call up on this port
         self.made = {}           # profiles made by create profile (non-persistent): index -> TLVs set
+        self.imsa_reg = 1        # IMSA registration status u32: 0 none, 1 registered, 2 registering
+        self.imsa_voip = 2       # IMSA voip service status u32: 0 disabled, 1 partial, 2 enabled
+        self.imsa_qmi_err = 0    # nonzero: both IMSA reads refuse with this QMI error
         self.next_profile = 3    # the stored ones are 1 and 2
         self.profile_bodies = [] # (message, TLV body) of create, modify and delete profile
         self.foreign = []        # modify or delete of a profile not made here (must stay empty)
@@ -271,7 +274,25 @@ class Modem(threading.Thread):
             return result_fail(0x0005)
         return result_fail(0x0001)
 
+    def imsa(self, msg):
+        # IMSA (0x21): the registration status read (0x20) and the service status read (0x21),
+        # the TLVs imsa_decode_reg_status of the official tool reads: the legacy registration
+        # u8 in 0x10 and the registration status u32 in 0x12, the voip status u32 in 0x11.
+        if msg == 0x0020:
+            if self.imsa_qmi_err:
+                return result_ok() + tlv(0x02, struct.pack('<H', self.imsa_qmi_err))
+            legacy = 1 if self.imsa_reg == 1 else 0
+            return (result_ok() + tlv(0x10, bytes([legacy])) +
+                    tlv(0x12, struct.pack('<I', self.imsa_reg)))
+        if msg == 0x0021:
+            if self.imsa_qmi_err:
+                return result_ok() + tlv(0x02, struct.pack('<H', self.imsa_qmi_err))
+            return result_ok() + tlv(0x11, struct.pack('<I', self.imsa_voip))
+        return result_fail(0x0047)
+
     def service(self, svc, msg, body=b""):
+        if svc == 33:  # IMSA
+            return self.imsa(msg)
         if (svc, msg) == (2, 0x002D):
             return result_ok() + tlv(0x01, b'\x00') + tlv(0x11, b'\x00')
         if (svc, msg) == (2, 0x0020):

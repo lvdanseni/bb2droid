@@ -41,6 +41,7 @@
 #include <telephony/ril.h>
 
 #include "qmi.h"
+#include "q20-ims.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -1862,6 +1863,7 @@ static void *poller(void *arg)
         }
         if (net_changed) {
             QLOG("network: reg %d data %d rat %d", n.reg, n.ps_reg, n.rat);
+            q20_ims_on_network(n.reg, n.ps_reg, n.rat);
             RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, NULL, 0);
         }
         if (sig_changed) {
@@ -1880,6 +1882,7 @@ static void *poller(void *arg)
             pthread_mutex_lock(&g_mu);
             g_ready = 0;
             pthread_mutex_unlock(&g_mu);
+            q20_ims_on_radio(0);
             RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
             return NULL;
         }
@@ -1949,6 +1952,7 @@ static void wait_for_device(const char *dev, int failure, int max_s)
 // crash or SIGKILL the kernel releases them when the device is closed).
 static void release_clients(void)
 {
+    q20_ims_stop();
     static const uint8_t svcs[] = { QMI_SVC_DMS, QMI_SVC_NAS, QMI_SVC_UIM, QMI_SVC_WDS,
                                     QMI_SVC_WDA, QMI_SVC_WMS, QMI_SVC_VOICE };
     int *ids[] = { &c_dms, &c_nas, &c_uim, &c_wds, &c_wda, &c_wms, &c_voice };
@@ -2044,6 +2048,9 @@ static void *starter(void *arg)
     pthread_mutex_lock(&g_mu);
     g_ready = !g_shutdown;
     pthread_mutex_unlock(&g_mu);
+    q20_ims_on_radio(!g_shutdown);
+    q20_ims_on_network(g_net.reg, g_net.ps_reg, g_net.rat);
+    q20_ims_start();
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_SIM_STATUS_CHANGED, NULL, 0);
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, NULL, 0);
@@ -2065,6 +2072,8 @@ static void shutdown_radio(void)
     g_ready = 0;
     g_shutdown = 1;
     pthread_mutex_unlock(&g_mu);
+    if (was_ready)
+        q20_ims_on_radio(0);
     pthread_mutex_lock(&s_mt_mu);
     s_mt_stop = 1;                     // a message with Android gets no ack: the network delivers it again
     if (s_mt_started)

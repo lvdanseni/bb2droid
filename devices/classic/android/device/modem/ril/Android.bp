@@ -14,9 +14,10 @@ cc_library_shared {
     srcs: [
         "q20-ril.c",
         "qmi.c",
+        "q20-ims.c",
     ],
     header_libs: ["ril_headers"],
-    shared_libs: ["liblog"],
+    shared_libs: ["liblog", "libcutils"],
     cflags: [
         "-Wall",
         "-Wextra",

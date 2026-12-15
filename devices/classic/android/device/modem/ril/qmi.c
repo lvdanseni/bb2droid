@@ -292,6 +292,14 @@ int qmi_request(uint8_t svc, uint8_t client, uint16_t msg, const uint8_t *tlvs, 
     int rc = 0;
     if (w != (ssize_t)n) {
         rc = w < 0 ? -e : -EIO;
+        // A failed write that is neither a signal nor a full queue is the channel's death (the
+        // device taken away, as on dev8g): on a datagram channel the reader sees nothing of it, so
+        // the radio is given up here and the reader is woken to end.
+        if (w < 0 && e != EINTR && e != EAGAIN) {
+            s_alive = 0;
+            ssize_t ign = write(s_stop_pipe[1], "x", 1);
+            (void)ign;
+        }
     } else {
         struct timespec until;
         clock_gettime(WAIT_CLOCK, &until);
