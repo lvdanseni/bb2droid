@@ -1,0 +1,124 @@
+From b7b8281d23ae7067e47ac271e6ae967a67584ee8 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Mon, 14 Dec 2026 14:53:04 +0000
+Subject: [PATCH 0194] ARM: msm: Q20 modem: IMSS enable writes and IMSA status
+ reads behind q20_modem_allow=ims (fork)
+
+The IMSS (0x12) enable writes join the ims allow word: the qipcall settings (0x0036: the mobile data 0x11 and VoLTE 0x12 bits, each a single 0 or 1), the service enable (0x0053: voip 0x10, mobile data 0x12 and VoLTE 0x13, each a single 0 or 1) and the registration manager settings (0x0021: the test mode 0x12, off only), each value checked in q20_mdm_qmi_check. The read-only IMSA (0x21) status reads join too: the registration status (0x0020), the service status (0x0021), the PDP status (0x0028) and the LTE attach parameters (0x002A), each with no request TLVs. CTL get client ID also accepts IMSA under the same word.
+---
+ arch/arm/mach-msm/board-q20-modem.c | 63 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 61 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index d2dc23a..aa0b78a 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -112,6 +112,13 @@
+  * configuration (0x0054), the registration manager configuration (0x0026) and the call
+  * (qipcall) configuration (0x0037), each with no request TLVs at all, so the IMS state
+  * the modem holds can be inspected before anything is enabled or written.
++* The word ims also adds the IMSS (0x12) enable writes: the qipcall settings (0x0036, the
++* mobile data 0x11 and VoLTE 0x12 bits, each a single 0 or 1), the service enable (0x0053,
++* voip 0x10, mobile data 0x12 and VoLTE 0x13, each a single 0 or 1) and the registration
++* manager settings (0x0021, the test mode 0x12, off only); and read-only IMSA (0x21) status
++* reads: the registration status (0x0020), the service status (0x0021), the PDP status
++* (0x0028) and the LTE attach parameters (0x002A), each with no request TLVs.  CTL get
++* client ID also accepts IMSA under the same word.
+  *
+  * With q20_modem= other than off, /dev/mem refuses shared memory, the APCS
+  * IPC page and the A2 BAM (q20_devmem_ok(), called by drivers/char/mem.c),
+@@ -196,6 +203,7 @@
+ #define Q20_QMI_UIM	0x0B
+ #define Q20_QMI_WDA	0x1A
+ #define Q20_QMI_IMSS	0x12
++#define Q20_QMI_IMSA	0x21
+ 
+ #define Q20_WDS_3GPP	0x00		/* WDS profile type 3GPP */
+ 
+@@ -431,8 +439,22 @@ static const struct { u8 svc; u16 msg; } q20_mdm_allowed[] = {
+  *                                                            via PCO, 0x22 IM CN flag
+  *   WDS      0x0029   delete profile (q20_modem_allow=ims;   0x01 3GPP profile
+  *                     only a profile this file created)
++ *   IMSS     0x0036   set qipcall config (q20_modem_allow=   0x11 mobile data, 0x12 VoLTE,
++ *                     ims; values checked there too)         each a single 0 or 1 (both)
++ *   IMSS     0x0053   set service enable (q20_modem_allow=   0x10 voip, 0x12 mobile data and
++ *                     ims; values checked there too)         0x13 VoLTE, 0 or 1 (all three)
++ *   IMSS     0x0021   set registration manager (q20_modem_   0x12 test mode, 0 only
++ *                     allow=ims; value checked there too)
++ *   IMSA     0x0020   get registration status (q20_modem_    none
++ *                     allow=ims)
++ *   IMSA     0x0021   get service status (q20_modem_         none
++ *                     allow=ims)
++ *   IMSA     0x0028   get PDP status (q20_modem_allow=ims;   none
++ *   IMSA     0x002A   get LTE attach parameters (q20_        none
++ *                     modem_allow=ims)
+  *
+- * CTL get client ID (0x22) then also accepts WMS or VOICE.  Not here: WMS reset, delivery setting (0x32),
++ * CTL get client ID (0x22) then also accepts WMS or VOICE, and IMSS or IMSA under ims.
++ * Not here: WMS reset, delivery setting (0x32),
+  * delete (0x24), modify tag, set memory status (0x3B), set primary client, set SMSC address (0x35:
+  * the SIM's or NV's SMSC is BB10's too), broadcast settings; VOICE
+  * manage calls, burst DTMF, supplementary services, USSD, settings.  Emergency numbers are refused by
+@@ -466,6 +488,15 @@ static const struct {
+ 	{ Q20_QMI_IMSS, 0x0054, Q20_MDM_ALLOW_IMS, "", "" },
+ 	{ Q20_QMI_IMSS, 0x0026, Q20_MDM_ALLOW_IMS, "", "" },
+ 	{ Q20_QMI_IMSS, 0x0037, Q20_MDM_ALLOW_IMS, "", "" },
++	/* IMSS: enable-VoLTE writes (each value a single 0 or 1, checked in q20_mdm_qmi_check) */
++	{ Q20_QMI_IMSS, 0x0036, Q20_MDM_ALLOW_IMS, "\x11\x12", "\x11\x12" },
++	{ Q20_QMI_IMSS, 0x0053, Q20_MDM_ALLOW_IMS, "\x10\x12\x13", "\x10\x12\x13" },
++	{ Q20_QMI_IMSS, 0x0021, Q20_MDM_ALLOW_IMS, "\x12", "\x12" },
++	/* IMSA: read-only status reads (registration, service, PDP, LTE attach), no request TLVs */
++	{ Q20_QMI_IMSA, 0x0020, Q20_MDM_ALLOW_IMS, "", "" },
++	{ Q20_QMI_IMSA, 0x0021, Q20_MDM_ALLOW_IMS, "", "" },
++	{ Q20_QMI_IMSA, 0x0028, Q20_MDM_ALLOW_IMS, "", "" },
++	{ Q20_QMI_IMSA, 0x002A, Q20_MDM_ALLOW_IMS, "", "" },
+ };
+ 
+ static u16 q20_le16(const u8 *p)
+@@ -675,6 +706,33 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		if (v && (l != 1 || v[0] > 0x01))
+ 			return -EPERM;
+ 	}
++	if (*svc == Q20_QMI_IMSS && *msg == 0x0036) {
++		/* qipcall settings: mobile data (0x11) and VoLTE (0x12), each a single 0 or 1. */
++		v = q20_mdm_tlv(b, hdr, n, 0x11, &l);
++		if (!v || l != 1 || v[0] > 0x01)
++			return -EPERM;
++		v = q20_mdm_tlv(b, hdr, n, 0x12, &l);
++		if (!v || l != 1 || v[0] > 0x01)
++			return -EPERM;
++	}
++	if (*svc == Q20_QMI_IMSS && *msg == 0x0053) {
++		/* Service enable: voip (0x10), mobile data (0x12) and VoLTE (0x13), each 0 or 1. */
++		v = q20_mdm_tlv(b, hdr, n, 0x10, &l);
++		if (!v || l != 1 || v[0] > 0x01)
++			return -EPERM;
++		v = q20_mdm_tlv(b, hdr, n, 0x12, &l);
++		if (!v || l != 1 || v[0] > 0x01)
++			return -EPERM;
++		v = q20_mdm_tlv(b, hdr, n, 0x13, &l);
++		if (!v || l != 1 || v[0] > 0x01)
++			return -EPERM;
++	}
++	if (*svc == Q20_QMI_IMSS && *msg == 0x0021) {
++		/* Registration manager: the test mode (0x12), off (0) only. */
++		v = q20_mdm_tlv(b, hdr, n, 0x12, &l);
++		if (!v || l != 1 || v[0] != 0x00)
++			return -EPERM;
++	}
+ 	if (*svc == Q20_QMI_CTL && (*msg == 0x0022 || *msg == 0x0023) && !q20_mdm_tlvs_only(b, hdr, n, "\x01", 1))
+ 		return -EPERM;
+ 	if (*svc == Q20_QMI_CTL && *msg == 0x0022) {
+@@ -682,7 +740,8 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		if (!v || l != 1 || !(memchr("\x01\x02\x03\x0b\x1a", v[0], 5) ||
+ 				      (v[0] == Q20_QMI_WMS && (q20_mdm_allow & Q20_MDM_ALLOW_WMS)) ||
+ 				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE)) ||
+-				      (v[0] == Q20_QMI_IMSS && (q20_mdm_allow & Q20_MDM_ALLOW_IMS))))
++				      (v[0] == Q20_QMI_IMSS && (q20_mdm_allow & Q20_MDM_ALLOW_IMS)) ||
++				      (v[0] == Q20_QMI_IMSA && (q20_mdm_allow & Q20_MDM_ALLOW_IMS))))
+ 			return -EPERM;
+ 	}
+ 	spin_lock_irqsave(&ch->rx_lock, flags);
+-- 
+2.7.4
+

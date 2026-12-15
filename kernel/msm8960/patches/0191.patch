@@ -1,3 +1,17 @@
+From b6dc0135d09efdc07f979da54193229af424df51 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Mon, 14 Dec 2026 05:55:33 +0000
+Subject: [PATCH] ARM: msm: Q20 modem: read-only IMSS config reads behind
+ q20_modem_allow=ims (fork)
+
+IMSS (0x12) service-enable (0x0054), registration manager (0x0026)
+and qipcall (0x0037) config reads, each with no request TLVs, join
+the ims allow word. CTL get client ID also accepts IMSS under the
+same word.
+---
+ arch/arm/mach-msm/board-q20-modem.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
 diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
 index b73f5382..d2dc23ae 100644
 --- a/arch/arm/mach-msm/board-q20-modem.c
@@ -43,3 +57,6 @@ index b73f5382..d2dc23ae 100644
  			return -EPERM;
  	}
  	spin_lock_irqsave(&ch->rx_lock, flags);
+-- 
+2.25.1
+

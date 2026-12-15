@@ -1,0 +1,50 @@
+From 15601a7f5c844d2e1aea9e52600fabc523bb0383 Mon Sep 17 00:00:00 2001
+From: bb2droid <bb2droid@localhost>
+Date: Mon, 14 Dec 2026 12:51:53 +0000
+Subject: [PATCH] usb: gadget: android: default ffs_aliases to "adb"
+
+The framework's function name "adb" only reaches FunctionFS through
+dev->ffs_aliases, which starts out empty.  init.classic.usb.rc writes
+f_ffs/aliases at on fs, but in the q20.usb=acm and acm-first modes the
+mode rules enable the gadget already at on init (for the early serial
+shell), and ffs_aliases_store refuses with -EBUSY while dev->enabled.
+With the aliases empty, "adb" enabled the old f_adb function instead:
+its hold waits for /dev/android_adb to be opened, which Android 11's
+adbd (FunctionFS only) never does, so the whole gadget -- the ACM port
+included -- stayed down for the whole boot, while adbd looped on
+"failed to write USB strings: No such device" (the ready callback
+refuses while ffs is not in the list).
+
+Default the aliases to "adb": that is what Android 11 means by the
+name, and what several CAF kernels already do.
+---
+ drivers/usb/gadget/android.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/usb/gadget/android.c b/drivers/usb/gadget/android.c
+index 1406574..d3f58cb 100644
+--- a/drivers/usb/gadget/android.c
++++ b/drivers/usb/gadget/android.c
+@@ -3232,6 +3232,19 @@ static int __devinit android_probe(struct platform_device *pdev)
+ 		goto err_alloc;
+ 	}
+ 
++	/*
++	 * Map the function name "adb" to FunctionFS by default.  Android
++	 * 11's adbd only speaks FunctionFS (/dev/usb-ffs/adb/ep0), and the
++	 * old f_adb hold (waiting for /dev/android_adb to be opened) would
++	 * hold the whole gadget down forever otherwise.  init.classic.usb.rc
++	 * also writes f_ffs/aliases, but that write loses the race with the
++	 * early ACM enable of the q20.usb=acm/acm-first modes
++	 * (ffs_aliases_store refuses with -EBUSY while the gadget is
++	 * enabled).
++	 */
++	strlcpy(android_dev->ffs_aliases, "adb",
++		sizeof(android_dev->ffs_aliases));
++
+ 	android_dev->name = pdev->name;
+ 	android_dev->disable_depth = 1;
+ 	android_dev->functions = supported_functions;
+-- 
+2.7.4
+
