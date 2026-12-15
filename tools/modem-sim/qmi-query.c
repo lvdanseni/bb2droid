@@ -155,6 +155,18 @@ typedef __SIZE_TYPE__ usize;
 #define WDS_GET_CURRENT_BEARER 0x0044
 #define WDS_GET_DEFAULT_PROFILE 0x0049
 #define WDA_GET_DATA_FORMAT 0x0021
+#define SVC_IMSS 0x12
+#define IMSS_GET_SVC_ENABLE_CFG 0x0054
+#define IMSS_GET_REG_MGR_CONFIG 0x0026
+#define IMSS_GET_QIPCALL_CONFIG 0x0037
+#define IMSS_SET_REG_MGR_CONFIG 0x0021
+#define IMSS_SET_QIPCALL_CONFIG 0x0036
+#define IMSS_SET_SVC_ENABLE_CFG 0x0053
+#define SVC_IMSA 0x21
+#define IMSA_GET_REG_STATUS 0x0020
+#define IMSA_GET_SERVICE_STATUS 0x0021
+#define IMSA_GET_PDP_STATUS 0x0028
+#define IMSA_GET_LTE_ATTACH_PARMS 0x002A
 
 // The allow-list: the only (service, message) pairs qmi_send() writes to the channel.
 static const struct allowed {
@@ -171,6 +183,12 @@ static const struct allowed {
     { SVC_WDS, WDS_GET_RUNTIME_SETTINGS }, { SVC_WDS, WDS_GET_PROFILE_LIST },
     { SVC_WDS, WDS_GET_PROFILE_SETTINGS }, { SVC_WDS, WDS_GET_DEFAULT_PROFILE },
     { SVC_WDA, WDA_GET_DATA_FORMAT },
+    { SVC_IMSS, IMSS_GET_SVC_ENABLE_CFG }, { SVC_IMSS, IMSS_GET_REG_MGR_CONFIG },
+    { SVC_IMSS, IMSS_GET_QIPCALL_CONFIG },
+    { SVC_IMSS, IMSS_SET_REG_MGR_CONFIG }, { SVC_IMSS, IMSS_SET_QIPCALL_CONFIG },
+    { SVC_IMSS, IMSS_SET_SVC_ENABLE_CFG },
+    { SVC_IMSA, IMSA_GET_REG_STATUS }, { SVC_IMSA, IMSA_GET_SERVICE_STATUS },
+    { SVC_IMSA, IMSA_GET_PDP_STATUS }, { SVC_IMSA, IMSA_GET_LTE_ATTACH_PARMS },
 };
 
 // The ten control channels BB10's QMUX server opens (libqmux_server_v1: rmnet0-9).
@@ -1700,6 +1718,37 @@ static int cmd_channels(void)
     return result(RC_OK, "ok");
 }
 
+// Dump every TLV of an IMSS config answer (type and hex value).
+static int show_imss(const struct answer *a)
+{
+    static const char HD[] = "0123456789abcdef";
+    u32 i = 0, n = 0;
+    o_begin("imss");
+    while (i + 3u <= a->tlv_len) {
+        u32 l = le16(a->tlv + i + 1u);
+        if (i + 3u + l > a->tlv_len)
+            break;
+        u8 t = a->tlv[i];
+        u32 k, lim = l < 96u ? l : 96u;
+        o_c(' ');
+        o_s("tlv0x");
+        o_c(HD[t >> 4]);
+        o_c(HD[t & 0xF]);
+        o_c('=');
+        for (k = 0; k < lim; k++) {
+            o_c(HD[(a->tlv[i + 3u + k] >> 4) & 0xF]);
+            o_c(HD[a->tlv[i + 3u + k] & 0xF]);
+        }
+        if (l > lim)
+            o_s("..");
+        n++;
+        i += 3u + l;
+    }
+    o_kv_u("tlvs", n);
+    o_end();
+    return RC_OK;
+}
+
 struct item {
     const char *name;
     u8 svc;
@@ -1717,6 +1766,11 @@ static int run_profiles(void);
 // IP family, IM CN flag (not the user name).
 static const u8 RUNTIME_MASK[] = { 0x10, 0x04, 0x00, 0x9F, 0xBF, 0x01, 0x00 };
 
+// IMSS enable-VoLTE request TLVs, byte-exact as the official qcom-volte imsa_probe_v3 sends them.
+static const u8 TLV_SET_QIPCALL[] = { 0x11, 0x01, 0x00, 0x01, 0x12, 0x01, 0x00, 0x01 };
+static const u8 TLV_SET_SVCEN[] = { 0x10, 0x01, 0x00, 0x01, 0x12, 0x01, 0x00, 0x01, 0x13, 0x01, 0x00, 0x01 };
+static const u8 TLV_SET_REGMGR[] = { 0x12, 0x01, 0x00, 0x00 };
+
 static const struct item ITEMS[] = {
     { "version", SVC_CTL, CTL_GET_VERSION_INFO, show_version, 0, 0, 0 },
     { "opmode", SVC_DMS, DMS_GET_OPERATING_MODE, show_opmode, 0, 0, 0 },
@@ -1732,6 +1786,16 @@ static const struct item ITEMS[] = {
     { "runtime", SVC_WDS, WDS_GET_RUNTIME_SETTINGS, show_runtime, RUNTIME_MASK, sizeof(RUNTIME_MASK), 0 },
     { "profiles", SVC_WDS, WDS_GET_PROFILE_LIST, show_none, 0, 0, run_profiles },
     { "dataformat", SVC_WDA, WDA_GET_DATA_FORMAT, show_dataformat, 0, 0, 0 },
+    { "imsscfg", SVC_IMSS, IMSS_GET_SVC_ENABLE_CFG, show_imss, 0, 0, 0 },
+    { "imssreg", SVC_IMSS, IMSS_GET_REG_MGR_CONFIG, show_imss, 0, 0, 0 },
+    { "imsscall", SVC_IMSS, IMSS_GET_QIPCALL_CONFIG, show_imss, 0, 0, 0 },
+    { "imss-set-qipcall", SVC_IMSS, IMSS_SET_QIPCALL_CONFIG, show_imss, TLV_SET_QIPCALL, sizeof(TLV_SET_QIPCALL), 0 },
+    { "imss-set-svcen", SVC_IMSS, IMSS_SET_SVC_ENABLE_CFG, show_imss, TLV_SET_SVCEN, sizeof(TLV_SET_SVCEN), 0 },
+    { "imss-set-regmgr", SVC_IMSS, IMSS_SET_REG_MGR_CONFIG, show_imss, TLV_SET_REGMGR, sizeof(TLV_SET_REGMGR), 0 },
+    { "imsa-reg", SVC_IMSA, IMSA_GET_REG_STATUS, show_imss, 0, 0, 0 },
+    { "imsa-svc", SVC_IMSA, IMSA_GET_SERVICE_STATUS, show_imss, 0, 0, 0 },
+    { "imsa-pdp", SVC_IMSA, IMSA_GET_PDP_STATUS, show_imss, 0, 0, 0 },
+    { "imsa-attach", SVC_IMSA, IMSA_GET_LTE_ATTACH_PARMS, show_imss, 0, 0, 0 },
 };
 
 static u8 clients[256]; // client ID per service, 0 = none
@@ -3346,6 +3410,8 @@ static int run(int argc, char **argv)
             return cmd_mode(ch, 0x0010u);
         if (str_eq(argv[i], "auto"))
             return cmd_mode(ch, 0x001Cu);
+        if (str_eq(argv[i], "cdma"))
+            return cmd_mode(ch, 0x001Fu);
         return usage();
     }
     if (!str_eq(argv[i], "query"))
