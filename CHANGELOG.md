@@ -11,10 +11,29 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- Fork: with LineageOS's "Pure black" (the black theme of dark mode, `berry_black_theme`) the shade turns black too:
+  SystemUI turns the new overlay `Q20BlackShade` (`devices/classic/android-11/device/blackshade/`) on and off with
+  LineageOS's own black theme overlay (`frameworks_base-q20-black-shade.patch`), and it gives the Quick Settings panel,
+  the notification cards and the brightness bar black, with neutral grey keys. Mora 10 Launcher (a0dbb29) does the
+  same for its Hub, menus and search. Until now both stayed dark blue. Tried on the phone by putting the new SystemUI,
+  the overlay and the launcher over the running 0.2.2 system.
+
+## [0.2.2-testkeys] - 2026-12-13
+
+The kernel fixes upstream made on this fork's own patches, upstream's notification LED driver, a fix for a GPU start
+that ended in a kernel panic, and a boot chooser that no longer refuses Android when BB10 is slow right after its start.
+Like 0.2.1, the `standard` flavour for the internal storage, signed with the public AOSP test keys; the kernel, the
+BB10-side tools and the system and vendor images are new. It ran on one phone, installed over 0.2.1 with the user data
+kept ([README.md](README.md), Status).
+
 Upstream's work of 2026-12-11 and 12-12 (meowingwhitey/bb2droid, its `main` up to 3c89f06 and its branch `next/1213`
-up to 23ad43d, by meowingwhitey), taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
-upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. The kernels were built and checked on the
-computer; none of it has run on this fork's phone.
+up to 23ad43d, by meowingwhitey) was taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
+upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. Of that work, this release runs the kernel
+fixes, the LED driver (off unless the command line has `q20_led=`, which the release's does not) and the ARM AES; the
+camera HAL3 with its test app and the IMS tools are for `dev` images and the test kernel, and did not run on this
+fork's phone.
 
 ### Added
 
@@ -45,6 +64,15 @@ computer; none of it has run on this fork's phone.
 
 ### Fixed
 
+- Fork, kernel patch 0188: when the GPU did not start at the first open of `/dev/kgsl-3d0` (its ring buffer never went
+  idle, seen once on the phone with the 0.2.2 candidate), kgsl's fault snapshot took the head of the process list for a
+  process and spun on a word of `kgsl_driver` until the soft lockup detector panicked the kernel and the phone went back
+  to BB10. The snapshot now leaves out the memory list when no process owns the page table. Why the GPU did not start
+  that time is not known.
+- Fork, boot chooser: the map of the image files on the internal storage (`emmc-map`) has 60 s instead of 30, and a map
+  killed for taking too long is made once more before the storage counts as failed. Six minutes after a start of BB10
+  the automatic start had refused Android with "Android's files on the internal storage failed their check" while the
+  files were fine.
 - Kernel, release and test configurations: the capture copy keeps a read within the room of the DSP buffer (patch
   0184, upstream 0139, a fix on patch 0114): a length the DSP reported past the buffer made the copy read beyond it
   into user space. The FunctionFS closed callback takes the mutex of the device it was bound to (0183, upstream 0137,
@@ -699,7 +727,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.1-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.2-testkeys...main
+[0.2.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.2-testkeys
 [0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
 [0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
 [0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys
