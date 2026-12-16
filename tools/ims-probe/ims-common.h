@@ -3334,8 +3334,9 @@ _Static_assert(XFRM_MSG_NEWSA == 0x10 && XFRM_MSG_DELSA == 0x11 && XFRM_MSG_NEWP
 #define POLICY_PRIORITY 1000u
 
 struct xsa {
-    int out;
+    int out, v6;
     u32 src, dst, spi, reqid;
+    k_xaddr src6, dst6;
     u16 sport, dport;
     int has_sa, has_pol;
 };
@@ -3486,18 +3487,29 @@ static void addr4(k_xaddr *a, u32 ip)
     a->w[0] = htonl(ip);
 }
 
+static void addr6(k_xaddr *a, const u8 *p)
+{
+    memset(a, 0, sizeof(*a));
+    memcpy(a->w, p, 16);
+}
+
 static void sel_of(const struct xsa *x, struct k_xsel *s, int ports)
 {
     memset(s, 0, sizeof(*s));
-    addr4(&s->daddr, x->dst);
-    addr4(&s->saddr, x->src);
+    if (x->v6) {
+        s->daddr = x->dst6;
+        s->saddr = x->src6;
+    } else {
+        addr4(&s->daddr, x->dst);
+        addr4(&s->saddr, x->src);
+    }
     if (ports) {
         s->dport = htons(x->dport);
         s->sport = htons(x->sport);
         s->dport_mask = s->sport_mask = 0xFFFF;
     }
-    s->family = K_AF_INET;
-    s->prefixlen_d = s->prefixlen_s = 32;
+    s->family = x->v6 ? K_AF_INET6 : K_AF_INET;
+    s->prefixlen_d = s->prefixlen_s = x->v6 ? 128 : 32;
 }
 
 static void lft_of(struct k_xlft_cfg *l)
@@ -3512,13 +3524,18 @@ static int xfrm_new_sa(const struct xsa *x, const u8 *ik_esp, u32 ik_len, const 
     u8 a[72 + 20 + 4], e[68 + 16 + 4];
     memset(&i, 0, sizeof(i));
     sel_of(x, &i.sel, 0);
-    addr4(&i.id.daddr, x->dst);
+    if (x->v6) {
+        i.id.daddr = x->dst6;
+        i.saddr = x->src6;
+    } else {
+        addr4(&i.id.daddr, x->dst);
+        addr4(&i.saddr, x->src);
+    }
     i.id.spi = htonl(x->spi);
     i.id.proto = K_ESP;
-    addr4(&i.saddr, x->src);
     lft_of(&i.lft);
     i.reqid = x->reqid;
-    i.family = K_AF_INET;
+    i.family = x->v6 ? K_AF_INET6 : K_AF_INET;
     i.mode = 0; // transport
     i.replay_window = 32;
     memset(a, 0, sizeof(a));
@@ -3555,11 +3572,16 @@ static int xfrm_new_policy(const struct xsa *x, int update)
     p.priority = POLICY_PRIORITY;
     p.dir = x->out ? K_DIR_OUT : K_DIR_IN;
     p.action = 0; // allow
-    addr4(&t.id.daddr, x->dst);
+    if (x->v6) {
+        t.id.daddr = x->dst6;
+        t.saddr = x->src6;
+    } else {
+        addr4(&t.id.daddr, x->dst);
+        addr4(&t.saddr, x->src);
+    }
     t.id.spi = htonl(x->spi);
     t.id.proto = K_ESP;
-    t.family = K_AF_INET;
-    addr4(&t.saddr, x->src);
+    t.family = x->v6 ? K_AF_INET6 : K_AF_INET;
     t.reqid = x->reqid;
     t.mode = 0;
     t.aalgos = t.ealgos = t.calgos = 0xFFFFFFFFu;
@@ -3584,9 +3606,12 @@ static int xfrm_del_sa(const struct xsa *x)
 {
     struct k_xsa_id s;
     memset(&s, 0, sizeof(s));
-    addr4(&s.daddr, x->dst);
+    if (x->v6)
+        s.daddr = x->dst6;
+    else
+        addr4(&s.daddr, x->dst);
     s.spi = htonl(x->spi);
-    s.family = K_AF_INET;
+    s.family = x->v6 ? K_AF_INET6 : K_AF_INET;
     s.proto = K_ESP;
     nl_start(K_MSG_DELSA, K_F_REQUEST | K_F_ACK);
     nl_put(&s, sizeof(s));
@@ -3649,15 +3674,21 @@ static int xfrm_setup(void)
     memcpy(ck_esp, aka_ck, 16);
     u32 base = 0x10000000u | (rnd32() & 0x0FFFFFF0u);
     struct xsa plan[4] = {
-        { 1, E.ip, pcscf_ip, sec.spi_s, base + 1u, port_uc, sec.port_s, 0, 0 },
-        { 1, E.ip, pcscf_ip, sec.spi_c, base + 2u, port_us, sec.port_c, 0, 0 },
-        { 0, pcscf_ip, E.ip, spi_uc, base + 3u, sec.port_s, port_uc, 0, 0 },
-        { 0, pcscf_ip, E.ip, spi_us, base + 4u, sec.port_c, port_us, 0, 0 },
+        { 1, 0, E.ip, pcscf_ip, sec.spi_s, base + 1u, { { 0 } }, { { 0 } }, port_uc, sec.port_s, 0, 0 },
+        { 1, 0, E.ip, pcscf_ip, sec.spi_c, base + 2u, { { 0 } }, { { 0 } }, port_us, sec.port_c, 0, 0 },
+        { 0, 0, pcscf_ip, E.ip, spi_uc, base + 3u, { { 0 } }, { { 0 } }, sec.port_s, port_uc, 0, 0 },
+        { 0, 0, pcscf_ip, E.ip, spi_us, base + 4u, { { 0 } }, { { 0 } }, sec.port_c, port_us, 0, 0 },
     };
     int first = nxs; // a set already there stays (xfrm_drop_old removes it)
     if (first + 4 > XS_MAX)
         first = 0;
     memcpy(xs + first, plan, sizeof(plan));
+    if (v6)
+        for (int i = first; i < first + 4; i++) {
+            xs[i].v6 = 1;
+            addr6(xs[i].out ? &xs[i].src6 : &xs[i].dst6, E.ip6);
+            addr6(xs[i].out ? &xs[i].dst6 : &xs[i].src6, pcscf_ip6);
+        }
     nxs = first + 4;
     for (int i = first; i < nxs && !r; i++)
         if ((r = xfrm_new_sa(&xs[i], ik_esp, ik_len, ck_esp, ck_len)) == 0)
@@ -3669,8 +3700,10 @@ static int xfrm_setup(void)
         // P-CSCF may keep its ports): it is pointed at the new SA instead of added.
         int old = -1;
         for (int k = 0; k < first; k++)
-            if (xs[k].has_pol && xs[k].out == xs[i].out && xs[k].src == xs[i].src && xs[k].dst == xs[i].dst &&
-                xs[k].sport == xs[i].sport && xs[k].dport == xs[i].dport)
+            if (xs[k].has_pol && xs[k].out == xs[i].out && xs[k].v6 == xs[i].v6 &&
+                xs[k].sport == xs[i].sport && xs[k].dport == xs[i].dport &&
+                (xs[i].v6 ? !memcmp(&xs[k].src6, &xs[i].src6, 16) && !memcmp(&xs[k].dst6, &xs[i].dst6, 16)
+                          : xs[k].src == xs[i].src && xs[k].dst == xs[i].dst))
                 old = k;
         if ((r = xfrm_new_policy(&xs[i], old >= 0)) == 0) {
             xs[i].has_pol = 1;
@@ -4478,18 +4511,6 @@ static int do_register(void)
     }
     if (code != 401)
         return (code_rc(code));
-    if (v6) {
-        // The challenge and the Security-Server are read for their lines; nothing is run on the
-        // card (a challenge that is not answered must not use up a sequence number), no SA is made.
-        read_challenge();
-        read_security_server();
-        o_begin("ipv6");
-        o_kv_s("after_401", "stopped");
-        o_kv_s("reason", "sas_over_ipv6_not_implemented");
-        o_end();
-        return (RC_UNSUPPORTED);
-    }
-
     // 4. AKA on the card, then the SAs, then the protected REGISTER
     for (;;) {
         u32 t0 = now_ms();

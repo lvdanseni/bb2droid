@@ -41,6 +41,7 @@
 #undef main
 
 #include <sys/stat.h>
+#include <ifaddrs.h>
 
 #define OUTPUT "out" "put"
 
@@ -1584,6 +1585,8 @@ static int env_peek(u32 ip)
     int fd = open(O.env, O_RDONLY | O_CLOEXEC), up = 0, iface = 0;
     ssize_t n = fd >= 0 ? read(fd, t, sizeof(t) - 1u) : -1;
     u32 got = 0;
+    u8 got6[16];
+    int got6set = 0;
     if (fd >= 0)
         close(fd);
     for (ssize_t i = 0; i < n;) {
@@ -1596,8 +1599,15 @@ static int env_peek(u32 ip)
             iface = ll - 6u == strlen(O.iface) && !memcmp(l + 6, O.iface, ll - 6u);
         else if (ll > 5u && !memcmp(l, "IPV4=", 5))
             parse_ipv4(l + 5, ll - 5u, &got);
+        else if (ll > 5u && !memcmp(l, "IPV6=", 5))
+            got6set = parse_ipv6(l + 5, ll - 5u, got6) && ipv6_set(got6);
     }
     wipe(t, sizeof(t));
+    if (O.want6) { // the run is over IPv6: the call's address is the one that must match
+        if (n <= 0 || !up || !iface || !got6set)
+            return 0;
+        return E.has_ip6 && memcmp(got6, E.ip6, 16) ? -1 : 1;
+    }
     if (n <= 0 || !up || !iface || !got)
         return 0;
     return ip && got != ip ? -1 : 1;
@@ -1605,18 +1615,23 @@ static int env_peek(u32 ip)
 
 #ifndef IMS_REG_HOST
 // The interface has the address the registration uses.
-static int iface_has(u32 ip)
+static int iface_has_addr(int v6mode, const u8 *ip6)
 {
-    struct ifreq r;
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), ok = 0;
-    if (fd < 0)
-        return 1;
-    memset(&r, 0, sizeof(r));
-    memcpy(r.ifr_name, O.iface, strlen(O.iface));
-    r.ifr_addr.sa_family = AF_INET;
-    if (ioctl(fd, SIOCGIFADDR, &r) == 0)
-        ok = ntohl(((struct sockaddr_in *)&r.ifr_addr)->sin_addr.s_addr) == ip;
-    close(fd);
+    if (v6mode && !ipv6_set(ip6))
+        return 1; // the run has no address yet: nothing to check
+    struct ifaddrs *ifa = 0;
+    if (getifaddrs(&ifa))
+        return 1; // cannot tell: do not block the registration
+    int ok = 0;
+    for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+        if (!p->ifa_addr || !p->ifa_name || strcmp(p->ifa_name, O.iface))
+            continue;
+        if (v6mode && p->ifa_addr->sa_family == AF_INET6)
+            ok = ok || !memcmp(&((struct sockaddr_in6 *)p->ifa_addr)->sin6_addr, ip6, 16);
+        else if (!v6mode && p->ifa_addr->sa_family == AF_INET)
+            ok = ok || ((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr != 0;
+    }
+    freeifaddrs(ifa);
     return ok;
 }
 #endif
@@ -1632,7 +1647,7 @@ static void env_watch(u32 now)
     if (e <= 0)
         why = e ? "address_changed" : "ims_data_call_down";
 #ifndef IMS_REG_HOST
-    else if (!iface_has(E.ip))
+    else if (!iface_has_addr(O.want6, E.ip6))
         why = "interface_address_lost";
 #endif
     if (!why)
@@ -2087,7 +2102,7 @@ static int d_arg(const char *a, const char *b)
         DS.client_cmd = b;
         return 2;
     }
-    if (str_eq(a, "-k") || str_eq(a, "-6"))
+    if (str_eq(a, "-k"))
         return -1;
     if (str_eq(a, "-w") || str_eq(a, "-b") || str_eq(a, "-j") || str_eq(a, "-n") || str_eq(a, "-f") || str_eq(a, "-c"))
         return call_arg(a, b);
@@ -2103,7 +2118,7 @@ int main(int argc, char **argv)
     if (argc < 2)
         return d_usage();
 #endif
-    if (!parse_args_with(argc, argv, d_arg) || O.want6 || O.pcscf_is6 || (C.number_file && !DS.client_cmd))
+    if (!parse_args_with(argc, argv, d_arg) || (C.number_file && !DS.client_cmd))
         return d_usage();
     if (DS.client_cmd)
         return client_run();
