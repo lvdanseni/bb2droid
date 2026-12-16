@@ -1958,13 +1958,24 @@ static int kernel_owns_channels(void)
 }
 
 // 0, or a result: the device chosen instead of /dev/mem, or /dev/mem refused.
-static int choose_transport(void)
+static int choose_transport(const char *chname)
 {
     if (dev_path || !kernel_owns_channels())
         return 0;
-    if (chan_explicit || !sys_present(kpath("", "/dev/smdcntl0", 0)))
+    u32 idx = 0;
+    int found = 0;
+    if (chname)
+        for (u32 i = 0; i < COUNT(QMUX_CHANNELS); i++)
+            if (str_eq(QMUX_CHANNELS[i], chname)) {
+                idx = i;
+                found = 1;
+            }
+    if (!found && chan_explicit)
         return result(RC_REFUSED, "kernel_owns_channel");
-    const char *d = kpath(DEV_SCHEME, "/dev/smdcntl0", 0);
+    char num[2] = { (char)('0' + idx), 0 };
+    const char *d = kpath(DEV_SCHEME, "/dev/smdcntl", num);
+    if (!sys_present(d))
+        return result(RC_REFUSED, "kernel_owns_channel");
     u32 n = 0;
     for (; d[n] && n + 1u < sizeof(default_dev); n++)
         default_dev[n] = d[n];
@@ -1990,7 +2001,7 @@ static void close_port(void)
 // counts the packets already waiting. RC_OK or a result line already printed.
 static int open_port(const char *chname)
 {
-    int rc = choose_transport();
+    int rc = choose_transport(chname);
     if (rc)
         return rc;
     if (dev_path) {
@@ -2078,6 +2089,8 @@ static int cmd_query(const char *chname, const struct item **list, u32 n)
             if (!r && it->show(&a)) {
                 print_tlv_list(it->name, &a);
                 r = RC_QMI;
+            } else if (r) {
+                print_tlv_list(it->name, &a);
             }
         }
     done:
