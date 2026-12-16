@@ -1,0 +1,430 @@
+From 0197000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Tue, 15 Dec 2026 20:00:00 +0800
+Subject: [PATCH 0197] rtc: Q20 PMIC RTC over raw SSBI (fork)
+
+The board has no pm8xxx MFD core: its drivers talk to the PMIC with
+msm_ssbi_read()/msm_ssbi_write() on the msm_ssbi.0 bus, the way
+board-q20-input.c does for the keypad.  rtc-pm8xxx.c cannot bind
+without that core, so Android ran with no RTC at all: AlarmManager
+logged "no wall clock RTC found" every two minutes and every boot
+reset the clock to the firmware build time.
+
+This driver reads and writes the same RTC peripheral the pm8xxx driver
+would (base 0x11D, write registers 0x11F..0x122, read registers
+0x123..0x126, control 0x11D with bit 7 RTC enable and bit 1 alarm
+enable).  One msm_ssbi_read() with a length reads ONE register that
+many times, not consecutive registers, so every byte gets its own
+one-byte read; the LSB of the write registers written last commits the
+new time, as in pm8xxx_rtc_set_time().
+
+q20_rtc=off keeps the driver from registering (default on).  RTC_HCTOSYS
+takes the wall clock from the RTC at boot.  The driver also copies the
+system clock back into the RTC, 30 seconds after boot and every 11
+minutes, but only when the system is at least two minutes AHEAD of the
+RTC: the system only gets ahead through a user or NTP correction, while
+a boot that started from the firmware build time is behind a correctly
+maintained RTC and must never overwrite it.
+
+The boot probe logs what the RTC holds ("q20: rtc: hardware clock
+reads ..."), the fact that decides whether the other OS maintains the
+clock.
+---
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 64a720a..875096c 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -508,3 +508,8 @@ CONFIG_MSM_CAMERA_PHYS_HEAP_ID=25
+ CONFIG_Q20_MODEM=y
+ # CONFIG_MSM_SMD_PKT is not set
+ # CONFIG_MSM_RMNET is not set
++
++# Q20 PMIC RTC over raw SSBI: wall clock from hardware at boot
++CONFIG_RTC_HCTOSYS=y
++CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
++CONFIG_RTC_DRV_Q20=y
+diff --git a/drivers/rtc/Kconfig b/drivers/rtc/Kconfig
+index b151765..6850ea7 100644
+--- a/drivers/rtc/Kconfig
++++ b/drivers/rtc/Kconfig
+@@ -1127,4 +1127,14 @@ config RTC_DRV_QPNP
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called qpnp-rtc.
+ 
++config RTC_DRV_Q20
++	tristate "Q20 PMIC RTC over raw SSBI (BB2Droid Q20 fork)"
++	depends on ARCH_MSM
++	help
++	  If you say yes here you get support for the PM8922 RTC of the
++	  BlackBerry Q20 board, read and written over the raw msm_ssbi
++	  interface without the pm8xxx MFD core.  At boot the kernel
++	  takes its wall clock from this RTC, and the driver copies a
++	  corrected system clock back into the RTC so the next boot
++	  starts at the corrected time.
+ endif # RTC_CLASS
+diff --git a/drivers/rtc/Makefile b/drivers/rtc/Makefile
+index 2be48b7..7cb1c20 100644
+--- a/drivers/rtc/Makefile
++++ b/drivers/rtc/Makefile
+@@ -82,6 +82,7 @@ obj-$(CONFIG_RTC_DRV_PCF50633)	+= rtc-pcf50633.o
+ obj-$(CONFIG_RTC_DRV_PL030)	+= rtc-pl030.o
+ obj-$(CONFIG_RTC_DRV_PL031)	+= rtc-pl031.o
+ obj-$(CONFIG_RTC_DRV_PM8XXX)	+= rtc-pm8xxx.o
++obj-$(CONFIG_RTC_DRV_Q20)	+= rtc-q20.o
+ obj-$(CONFIG_RTC_DRV_PS3)	+= rtc-ps3.o
+ obj-$(CONFIG_RTC_DRV_PUV3)	+= rtc-puv3.o
+ obj-$(CONFIG_RTC_DRV_PXA)	+= rtc-pxa.o
+diff --git a/drivers/rtc/rtc-q20.c b/drivers/rtc/rtc-q20.c
+new file mode 100644
+index 0000000..46d8a17
+--- /dev/null
++++ b/drivers/rtc/rtc-q20.c
+@@ -0,0 +1,348 @@
++/*
++ * drivers/rtc/rtc-q20.c - Q20 PMIC (PM8922) RTC over raw SSBI (fork)
++ *
++ * The Q20 board has no pm8xxx MFD core: its drivers talk to the PMIC
++ * with msm_ssbi_read()/msm_ssbi_write() on the "msm_ssbi.0" bus, the way
++ * board-q20-input.c does for the keypad.  rtc-pm8xxx.c cannot bind
++ * without that core, so Android booted with no RTC at all and every
++ * start reset the clock to the firmware build time.
++ *
++ * This driver reads and writes the same RTC peripheral the pm8xxx
++ * driver would (base 0x11D, as on every PM89xx of the MSM8960 family):
++ *
++ *   0x11D  control: bit 7 RTC enable, bit 1 alarm enable
++ *   0x11F..0x122  the four seconds bytes to write
++ *   0x123..0x126  the four seconds bytes to read
++ *
++ * One msm_ssbi_read() with a length reads ONE register that many times,
++ * not consecutive registers (see board-q20-input.c), so every byte is
++ * read with its own one-byte read.  The LSB of the write registers is
++ * written last: that is what commits a new time in this peripheral.
++ *
++ * q20_rtc=off keeps the driver from registering (default on).  The
++ * driver copies the system clock into the RTC when the system is at
++ * least two minutes ahead of what the RTC holds (NTP has corrected the
++ * system and the RTC was stale) and then every 11 minutes, so the next
++ * boot starts at the corrected time even if nothing else maintains the
++ * RTC.  It never writes when the system is behind the RTC.
++ */
++
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/rtc.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/time.h>
++#include <linux/msm_ssbi.h>
++#include <linux/workqueue.h>
++
++#define Q20_RTC_CTRL		0x11D
++#define Q20_RTC_WRITE		0x11F
++#define Q20_RTC_READ		0x123
++#define Q20_RTC_NUM_REGS	4
++
++#define Q20_RTC_ENABLE		BIT(7)
++#define Q20_RTC_ALARM_ENABLE	BIT(1)
++
++#define Q20_PM_REG_MODEL	0x0E8
++#define Q20_PM_MODEL_PM8922	0x0A
++
++#define Q20_RTC_SSBI_BUS	"msm_ssbi.0"
++
++#define Q20_RTC_SYNC_DELAY	(30 * HZ)	/* first copy after boot */
++#define Q20_RTC_SYNC_PERIOD	(11 * 60 * HZ)	/* like CONFIG_RTC_SYSTOHC */
++#define Q20_RTC_SYNC_MIN_AHEAD	120		/* seconds ahead to write */
++
++static bool q20_rtc_on = true;
++static int q20_rtc_mode(char *s)
++{
++	q20_rtc_on = (s[0] != '0' && s[0] != 'f');
++	return 0;
++}
++early_param("q20_rtc", q20_rtc_mode);
++
++struct q20_rtc {
++	struct device *bus;
++	struct rtc_device *rtc;
++	spinlock_t lock;
++	u8 ctrl_reg;
++	struct delayed_work sync_work;
++};
++
++static int q20_rtc_rd(struct q20_rtc *rtc, u16 addr, u8 *val)
++{
++	return msm_ssbi_read(rtc->bus, addr, val, 1);
++}
++
++static int q20_rtc_wr(struct q20_rtc *rtc, u16 addr, u8 val)
++{
++	return msm_ssbi_write(rtc->bus, addr, &val, 1);
++}
++
++static int q20_rtc_read_secs(struct q20_rtc *rtc, unsigned long *secs)
++{
++	u8 value[Q20_RTC_NUM_REGS], reg;
++	int rc, i;
++
++	/* one register per read: consecutive registers, one byte each */
++	for (i = 0; i < Q20_RTC_NUM_REGS; i++) {
++		rc = q20_rtc_rd(rtc, Q20_RTC_READ + i, &value[i]);
++		if (rc)
++			return rc;
++	}
++
++	/* re-read the LSB: if it carried over, redo the whole read */
++	rc = q20_rtc_rd(rtc, Q20_RTC_READ, &reg);
++	if (rc)
++		return rc;
++	if (unlikely(reg < value[0])) {
++		for (i = 0; i < Q20_RTC_NUM_REGS; i++) {
++			rc = q20_rtc_rd(rtc, Q20_RTC_READ + i, &value[i]);
++			if (rc)
++				return rc;
++		}
++	}
++
++	*secs = value[0] | (value[1] << 8) | (value[2] << 16) |
++		((unsigned long)value[3] << 24);
++	return 0;
++}
++
++static int q20_rtc_write_secs(struct q20_rtc *rtc, unsigned long secs)
++{
++	u8 value[Q20_RTC_NUM_REGS];
++	u8 reg, alarm_enabled = 0, ctrl_reg;
++	unsigned long flags;
++	int rc, i;
++
++	for (i = 0; i < Q20_RTC_NUM_REGS; i++) {
++		value[i] = secs & 0xFF;
++		secs >>= 8;
++	}
++
++	spin_lock_irqsave(&rtc->lock, flags);
++
++	/* never touch a running alarm while changing the time */
++	ctrl_reg = rtc->ctrl_reg;
++	if (ctrl_reg & Q20_RTC_ALARM_ENABLE) {
++		alarm_enabled = 1;
++		ctrl_reg &= ~Q20_RTC_ALARM_ENABLE;
++		rc = q20_rtc_wr(rtc, Q20_RTC_CTRL, ctrl_reg);
++		if (rc)
++			goto out;
++		rtc->ctrl_reg = ctrl_reg;
++	}
++
++	/* write 0 to the LSB first, the other bytes, the real LSB last */
++	reg = 0;
++	rc = q20_rtc_wr(rtc, Q20_RTC_WRITE, reg);
++	for (i = 1; !rc && i < Q20_RTC_NUM_REGS; i++)
++		rc = q20_rtc_wr(rtc, Q20_RTC_WRITE + i, value[i]);
++	if (!rc)
++		rc = q20_rtc_wr(rtc, Q20_RTC_WRITE, value[0]);
++
++	if (alarm_enabled) {
++		u8 back = rtc->ctrl_reg | Q20_RTC_ALARM_ENABLE;
++		int rc2 = q20_rtc_wr(rtc, Q20_RTC_CTRL, back);
++
++		if (rc2 && !rc)
++			rc = rc2;
++		if (!rc2)
++			rtc->ctrl_reg = back;
++	}
++
++out:
++	spin_unlock_irqrestore(&rtc->lock, flags);
++	return rc;
++}
++
++static int q20_rtc_read_time(struct device *dev, struct rtc_time *tm)
++{
++	struct q20_rtc *rtc = dev_get_drvdata(dev);
++	unsigned long secs;
++	int rc;
++
++	rc = q20_rtc_read_secs(rtc, &secs);
++	if (rc) {
++		dev_err(dev, "RTC read failed (%d)\n", rc);
++		return rc;
++	}
++
++	rtc_time_to_tm(secs, tm);
++	return rtc_valid_tm(tm);
++}
++
++static int q20_rtc_set_time(struct device *dev, struct rtc_time *tm)
++{
++	struct q20_rtc *rtc = dev_get_drvdata(dev);
++	unsigned long secs;
++	int rc;
++
++	rtc_tm_to_time(tm, &secs);
++	rc = q20_rtc_write_secs(rtc, secs);
++	if (rc)
++		dev_err(dev, "RTC write failed (%d)\n", rc);
++	return rc;
++}
++
++static const struct rtc_class_ops q20_rtc_ops = {
++	.read_time	= q20_rtc_read_time,
++	.set_time	= q20_rtc_set_time,
++};
++
++/*
++ * Copy the system clock into the RTC, but only when the system is at
++ * least two minutes ahead of the RTC: the system only gets ahead
++ * through a user or NTP correction, while a boot from the firmware
++ * build time is behind a correctly maintained RTC and must not
++ * overwrite it.
++ */
++static void q20_rtc_sync(struct work_struct *work)
++{
++	struct q20_rtc *rtc = container_of(work, struct q20_rtc, sync_work.work);
++	struct timespec ts;
++	struct rtc_time tm, now_tm;
++	unsigned long secs, now;
++
++	if (q20_rtc_read_secs(rtc, &secs))
++		goto resched;
++	rtc_time_to_tm(secs, &tm);
++	if (rtc_valid_tm(&tm))
++		goto resched;
++
++	getnstimeofday(&ts);
++	now = ts.tv_sec;
++
++	if (now < secs + Q20_RTC_SYNC_MIN_AHEAD)
++		goto resched;
++
++	rtc_time_to_tm(now, &now_tm);
++	if (q20_rtc_write_secs(rtc, now))
++		goto resched;
++
++	pr_info("q20: rtc: hardware clock corrected to %lu (%04d-%02d-%02d %02d:%02d:%02d UTC), was %lu\n",
++		now, now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
++		now_tm.tm_hour, now_tm.tm_min, now_tm.tm_sec, secs);
++
++resched:
++	schedule_delayed_work(&rtc->sync_work, Q20_RTC_SYNC_PERIOD);
++}
++
++static int __devinit q20_rtc_probe(struct platform_device *pdev)
++{
++	struct q20_rtc *rtc;
++	struct rtc_time tm;
++	u8 model;
++	unsigned long secs;
++	int rc;
++
++	if (!q20_rtc_on)
++		return -ENODEV;
++
++	rtc = kzalloc(sizeof(*rtc), GFP_KERNEL);
++	if (!rtc)
++		return -ENOMEM;
++
++	rtc->bus = bus_find_device_by_name(&platform_bus_type, NULL,
++					   Q20_RTC_SSBI_BUS);
++	if (!rtc->bus || !rtc->bus->driver || !dev_get_drvdata(rtc->bus)) {
++		pr_err("q20: rtc: no SSBI bus " Q20_RTC_SSBI_BUS "\n");
++		if (rtc->bus)
++			put_device(rtc->bus);
++		kfree(rtc);
++		return -EPROBE_DEFER;
++	}
++
++	spin_lock_init(&rtc->lock);
++	INIT_DELAYED_WORK(&rtc->sync_work, q20_rtc_sync);
++	platform_set_drvdata(pdev, rtc);
++
++	rc = q20_rtc_rd(rtc, Q20_PM_REG_MODEL, &model);
++	if (!rc && model != Q20_PM_MODEL_PM8922)
++		pr_warn("q20: rtc: PMIC model 0x%02x, expected PM8922 (0x%02x)\n",
++			model, Q20_PM_MODEL_PM8922);
++
++	rc = q20_rtc_rd(rtc, Q20_RTC_CTRL, &rtc->ctrl_reg);
++	if (rc) {
++		pr_err("q20: rtc: cannot read control register (%d)\n", rc);
++		goto fail;
++	}
++	if (!(rtc->ctrl_reg & Q20_RTC_ENABLE))
++		pr_warn("q20: rtc: control 0x%02x: the RTC is not enabled\n",
++			rtc->ctrl_reg);
++
++	rtc->rtc = rtc_device_register("rtc-q20", &pdev->dev, &q20_rtc_ops,
++				       THIS_MODULE);
++	if (IS_ERR(rtc->rtc)) {
++		rc = PTR_ERR(rtc->rtc);
++		goto fail;
++	}
++
++	/* what the hardware holds at this boot: the diagnostic that says
++	 * whether the other OS maintained it */
++	rc = q20_rtc_read_secs(rtc, &secs);
++	if (!rc) {
++		rtc_time_to_tm(secs, &tm);
++		if (!rtc_valid_tm(&tm))
++			pr_info("q20: rtc: hardware clock reads %04d-%02d-%02d %02d:%02d:%02d UTC (%lu)\n",
++				tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
++				tm.tm_hour, tm.tm_min, tm.tm_sec, secs);
++		else
++			pr_warn("q20: rtc: hardware clock does not hold a valid time (set the clock once and it will stick)\n");
++	} else {
++		pr_warn("q20: rtc: hardware clock unreadable at boot (%d)\n", rc);
++	}
++
++	schedule_delayed_work(&rtc->sync_work, Q20_RTC_SYNC_DELAY);
++
++	pr_info("q20: rtc: registered, RTC base 0x%03x, q20_rtc=on\n",
++		Q20_RTC_CTRL);
++	return 0;
++
++fail:
++	put_device(rtc->bus);
++	kfree(rtc);
++	return rc;
++}
++
++static int __devexit q20_rtc_remove(struct platform_device *pdev)
++{
++	struct q20_rtc *rtc = platform_get_drvdata(pdev);
++
++	cancel_delayed_work_sync(&rtc->sync_work);
++	rtc_device_unregister(rtc->rtc);
++	put_device(rtc->bus);
++	kfree(rtc);
++	return 0;
++}
++
++static struct platform_driver q20_rtc_driver = {
++	.probe		= q20_rtc_probe,
++	.remove		= __devexit_p(q20_rtc_remove),
++	.driver		= {
++		.name	= "rtc-q20",
++		.owner	= THIS_MODULE,
++	},
++};
++
++static int __init q20_rtc_driver_init(void)
++{
++	return platform_driver_register(&q20_rtc_driver);
++}
++subsys_initcall(q20_rtc_driver_init);
++
++static struct platform_device q20_rtc_device = {
++	.name	= "rtc-q20",
++	.id	= -1,
++};
++
++static int __init q20_rtc_device_init(void)
++{
++	if (!q20_rtc_on)
++		return 0;
++	return platform_device_register(&q20_rtc_device);
++}
++device_initcall(q20_rtc_device_init);
++
++MODULE_DESCRIPTION("Q20 PM8922 RTC over raw SSBI");
++MODULE_LICENSE("GPL v2");

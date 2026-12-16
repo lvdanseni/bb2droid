@@ -1,0 +1,55 @@
+From 0195000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Mon, 15 Dec 2026 00:00:00 +0800
+Subject: [PATCH 0195] ARM: msm: Q20 modem: enumerate the SMEM channel table in /proc/q20_modem (fork)
+
+Add a read-only dump of every SMD_APPS_MODEM entry of the SMEM channel
+allocation table to /proc/q20_modem: name, cid, transfer type, reference
+count, both half-channel states and the FIFO size.  The channel adoption
+loop of patch 0160 only looks at the ten QMUX control channels; this
+shows what else the modem left (DIAG, DS, IPCRTR, ...), its transfer
+types and what state each edge is in, so that a candidate channel (e.g.
+DIAG for EFS2 access) can be judged before any adoption code exists.
+Nothing is written and no behavior changes.
+---
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -1501,6 +1501,38 @@
+ 			   ch->refused, ch->tx_full, ch->own_n, ch->cids_got, ch->cids_released, ch->syncs,
+ 			   ch->prof_n, ch->profs_made, ch->profs_deleted, ch->why ? ": " : "", ch->why ? ch->why : "");
+ 	}
++	{
++		struct smd_alloc_elm __iomem *tbl;
++		struct smd_alloc_elm e;
++		unsigned tsize = 0, hs, fs, i, n;
++
++		tbl = (struct smd_alloc_elm __iomem *)smem_get_entry(SMEM_CHANNEL_ALLOC_TBL, &tsize);
++		if (tbl && tsize >= sizeof(e)) {
++			seq_puts(m, "channel table (SMD_APPS_MODEM entries, read only):\n");
++			n = tsize / sizeof(e);
++			for (i = 0; i < n; i++) {
++				struct q20_mdm_shared __iomem *sh;
++				bool ours = false;
++				unsigned k;
++
++				memcpy_fromio(&e, &tbl[i], sizeof(e));
++				if (!e.ref_count || SMD_CHANNEL_TYPE(e.type) != SMD_APPS_MODEM)
++					continue;
++				for (k = 0; k < Q20_MDM_NCH; k++)
++					if (q20_mdm_ch[k].found && !strncmp(q20_mdm_ch[k].name, e.name, SMD_MAX_CH_NAME_LEN))
++						ours = true;
++				sh = (struct q20_mdm_shared __iomem *)smem_get_entry(SMEM_SMD_BASE_ID + e.cid, &hs);
++				fs = 0;
++				smem_get_entry(SMEM_SMD_FIFO_BASE_ID + e.cid, &fs);
++				seq_printf(m, "  cid %-4u %-20.*s xfer %u ref %u %s ours %s modem %s fifo %s%u bytes\n",
++					   e.cid, SMD_MAX_CH_NAME_LEN, e.name,
++					   SMD_XFER_TYPE(e.type), e.ref_count, ours ? "(smdcntl)" : "         ",
++					   sh ? q20_mdm_ss(q20_mdm_rd(&sh->ch0.state)) : "?",
++					   sh ? q20_mdm_ss(q20_mdm_rd(&sh->ch1.state)) : "?",
++					   fs ? "" : "none, ", fs);
++			}
++		}
++	}
+ 	q20_bd_proc_show(m);
+ 	return 0;
+ }
