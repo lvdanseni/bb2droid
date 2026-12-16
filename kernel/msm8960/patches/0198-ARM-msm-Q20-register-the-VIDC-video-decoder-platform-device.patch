@@ -1,0 +1,906 @@
+From 0198000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Wed, 16 Dec 2026 09:30:00 +0800
+Subject: [PATCH 0198] ARM: msm: Q20: register the VIDC video decoder
+ device (fork)
+
+Android 11 on the Classic has no /dev/msm_vidc_dec: no board file
+registers the platform device the driver (drivers/video/msm/vidc)
+probes with.  Without that device there is no interrupt and no
+register window: vidc_init() takes the irq from the platform device's
+resource and request_irq() on 0 fails, so even the driver's own
+/dev/msm_vidc_reg never appears.  This adds the MSM8960 device of
+devices-8960.c to board-q20.c, with the clocks the driver takes and
+the bus fabric its power-up needs.
+
+The window and the interrupt are the MSM8960 ones, not the APQ8064
+ones devices-8064.c registers: 0x04400000, 1 MiB (MSM_VIDC_BASE_PHYS of
+devices-8960.c) and VCODEC_IRQ of irqs-8960.h (GIC SPI 49).  The base
+address happens to be the same number in both files, but the Q20 is an
+MSM8960 and the constant comes from its own header.
+
+Clocks: this fork has no clock table (msm_clock_init() is never
+called), so board-q20.c provides the clock objects the driver's
+clk_get() finds, registered with clkdev under the names and the device
+("msm_vidc.0") of clock-8960.c: the core clock (vcodec_clk, dual-bank
+M/N, PLL8 or PLL2, the rates of clk_tbl_vcodec), its AHB and MAXI
+dependencies and the five IOMMU-side clocks.  Every register, bit and
+halt bit is the one of clock-8960.c, and the clock-local.c helpers
+(set_rate_mnd_banked, clk_ops_rcg, clk_ops_branch) do the work they do
+there; nothing here turns a PLL on that BB10 left off.  init_machine()
+also takes the video blocks out of reset, as
+msm8960_clock_post_init() does for the whole MMSS on a stock board.
+
+Bus scaling: res_trk_power_up() refuses a session when
+msm_bus_scale_register_client() returns 0, and a client needs a
+registered fabric.  init_machine() therefore sets up the fabric
+devices and their registration data of devices-8960.c and
+msm_bus_board_8960.c, in the order board-8960.c does (its
+msm8960_init_buses() plus the fabric devices of its common_devices).
+The bandwidth request a session makes then goes to the RPM, as it does
+on every other MSM8960 board; nothing else on this board asks the RPM
+for anything, and no request is made before a session asks for it.
+
+Content protection is off (cp_enabled = 0): a secure session is
+refused by the driver and TrustZone belongs to BB10.  The firmware
+buffer comes from ION, because the decode ioctls of this driver need
+an ION heap (vcd_get_ion_status(), common/dec/vdec.c); ARCH_MSM8960
+selects CONFIG_MSM_MULTIMEDIA_USE_ION, so the 8960 template's ION
+values are used.  fw_addr, the fixed firmware address of the template,
+is 0: nothing reads it without content protection, and a fixed
+address inside RAM would collide with the allocator on this board.
+
+Both Android configurations get CONFIG_MSM_VIDC, MSM_VIDC_1080P,
+MSM_VIDC_VDEC and MSM_VIDC_VENC.  This tree has no V4L2 variant of the
+driver (its Kconfig has no such option), and MSM_VIDC_720P depends on
+ARCH_MSM7X30, which this board is not.
+
+CONFIG_FB_MSM is still off, and with it the driver is compiled but not
+*built* into the image: drivers/video/Makefile has
+obj-$(CONFIG_FB_MSM) += msm/, and drivers/video/msm/Makefile has
+obj-$(CONFIG_MSM_VIDC_1080P) += vidc/.  Turning it on pulls in the
+stock fb driver, whose warning-clean configuration is the display set
+of blue_mint_defconfig (MDP40, OVERLAY, OVERLAY0/1_WRITEBACK,
+WRITEBACK_MSM_PANEL, TRIPLE_BUFFER, MIPI_DSI and its panel); that
+config change is a follow-up, the defconfig note and this paragraph
+say where it stands.
+
+mdp4.h: the two broken stubs that the fb driver path compiles, fixed
+in the style of fork patch 0003 (pm8921-charger.h, the same class).
+mdp4_dsi_video_splash_done() has no return statement with MIPI_DSI
+off and no caller with MDP_HW off: it becomes a plain declaration (the
+header already carries the prototype for the MIPI_DSI case).
+mdp4_unmap_sec_resource() is only *declared* (a ';' after its parameter
+list) while msm_fb.c uses its value: it becomes a definition returning
+0, as its sibling stubs do.  Both are inert until CONFIG_FB_MSM is on.
+
+The firmware is one file, vidc_1080p.fw, requested with
+request_firmware() at the first session; it is not built into the
+kernel.  The device tree already has the ueventd rules for the four
+nodes (/dev/msm_vidc_dec, _dec_sec, _enc, _reg) and expects the file in
+/vendor/firmware.
+
+Signed-off-by: bb2droid fork <build@localhost>
+---
+ arch/arm/configs/q20_android_defconfig      |  15 +
+ arch/arm/configs/q20_android_test_defconfig |  15 +
+ arch/arm/mach-msm/board-q20.c               | 705 ++++++++++++++++++++
+ drivers/video/msm/mdp4.h                    |   6 +-
+ 4 files changed, 737 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index c3e3b9b4..61732b3b 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -456,3 +456,18 @@ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_Q20_TORCH=y
+ CONFIG_Q20_CHARGE=y
++# Video codec: the 1080p core of the MSM8960 and the decoder and encoder
++# drivers (drivers/video/msm/vidc).  The board file registers the platform
++# device, the clocks and the bus fabric (see board-q20.c).  The firmware
++# vidc_1080p.fw is requested at the first session; it comes from the file
++# system (/vendor/firmware, ueventd.firmware_directories), not built in.
++# Note: the driver is only *compiled* with CONFIG_FB_MSM as well:
++# drivers/video/Makefile has obj-$(CONFIG_FB_MSM) += msm/, and drivers/video/msm/Makefile
++# has obj-$(CONFIG_MSM_VIDC_1080P) += vidc/.  CONFIG_FB_MSM drags in the stock fb driver,
++# which needs its own display symbols (MDP40, OVERLAY, OVERLAY0/1_WRITEBACK,
++# WRITEBACK_MSM_PANEL, TRIPLE_BUFFER and MIPI_DSI, as blue_mint_defconfig of this tree
++# sets them) to compile under scripts/gcc-wrapper.py; that set is a follow-up change.
++CONFIG_MSM_VIDC=y
++CONFIG_MSM_VIDC_1080P=y
++CONFIG_MSM_VIDC_VDEC=y
++CONFIG_MSM_VIDC_VENC=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 875096cd..32f6dfc4 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -513,3 +513,18 @@ CONFIG_Q20_MODEM=y
+ CONFIG_RTC_HCTOSYS=y
+ CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
+ CONFIG_RTC_DRV_Q20=y
++# Video codec: the 1080p core of the MSM8960 and the decoder and encoder
++# drivers (drivers/video/msm/vidc).  The board file registers the platform
++# device, the clocks and the bus fabric (see board-q20.c).  The firmware
++# vidc_1080p.fw is requested at the first session; it comes from the file
++# system (/vendor/firmware, ueventd.firmware_directories), not built in.
++# Note: the driver is only *compiled* with CONFIG_FB_MSM as well:
++# drivers/video/Makefile has obj-$(CONFIG_FB_MSM) += msm/, and drivers/video/msm/Makefile
++# has obj-$(CONFIG_MSM_VIDC_1080P) += vidc/.  CONFIG_FB_MSM drags in the stock fb driver,
++# which needs its own display symbols (MDP40, OVERLAY, OVERLAY0/1_WRITEBACK,
++# WRITEBACK_MSM_PANEL, TRIPLE_BUFFER and MIPI_DSI, as blue_mint_defconfig of this tree
++# sets them) to compile under scripts/gcc-wrapper.py; that set is a follow-up change.
++CONFIG_MSM_VIDC=y
++CONFIG_MSM_VIDC_1080P=y
++CONFIG_MSM_VIDC_VDEC=y
++CONFIG_MSM_VIDC_VENC=y
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index 67769c1d..ec83c2d3 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -53,6 +53,9 @@
+ #include <linux/notifier.h>
+ #include <linux/kdebug.h>
+ #include <linux/string.h>
++#include <linux/clk.h>
++#include <linux/clkdev.h>
++#include <linux/msm_ion.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/arch.h>
+@@ -71,8 +74,12 @@
+ #include <mach/q20_camstack.h>
+ #include <mach/q20_suspend.h>
+ #include <mach/q20_modem.h>
++#include <mach/irqs-8960.h>
++#include <mach/msm_bus_board.h>
++#include <mach/msm_memtypes.h>
+ 
+ #include "timer.h"
++#include "clock-local.h"
+ 
+ /* AP watchdog (WDT0) registers, relative to MSM_TMR0_BASE (0x0208A000). */
+ #define Q20_WDT0_RST		0x38
+@@ -539,10 +546,655 @@ static void q20_power_off(void)
+ 	q20_wdt_bite();
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Video codec (VIDC, CONFIG_MSM_VIDC)                                 */
++/* ------------------------------------------------------------------ */
++#ifdef CONFIG_MSM_VIDC
++/*
++ * The 1080p video core of the MSM8960 and the platform device its driver
++ * (drivers/video/msm/vidc) probes with.  The window and the interrupt are
++ * the MSM8960 ones, the same devices-8960.c registers for its own boards:
++ * 0x04400000, 1 MiB (MSM_VIDC_BASE_PHYS there) and VCODEC_IRQ of
++ * irqs-8960.h (GIC SPI 49).  The driver creates its own nodes
++ * (/dev/msm_vidc_dec, /dev/msm_vidc_dec_sec and /dev/msm_vidc_reg in
++ * common/init/vidc_init.c, /dev/msm_vidc_enc in common/enc/venc.c), so one
++ * platform device serves the decoder and the encoder alike; the irq is the
++ * one the two share on this SoC.
++ *
++ * The firmware is one file, vidc_1080p.fw, requested with
++ * request_firmware() at the first session
++ * (1080p/resource_tracker/vcd_res_tracker.c, VIDC_FW).  It is not built
++ * into the kernel: the firmware loader takes it from /vendor/firmware, and
++ * ueventd.classic.rc also serves /mnt/vendor/q20-firmware to the kernel
++ * (firmware_directories).  The 720p core of this driver (a different set of
++ * seven firmware files) is not built: MSM_VIDC_720P depends on
++ * ARCH_MSM7X30, which this board is not.
++ *
++ * Clocks.  The fork has no clock table (msm_clock_init() is never called),
++ * so this file provides the clock objects the driver's clk_get() finds,
++ * registered with clkdev under the names and the device ("msm_vidc.0") of
++ * clock-8960.c:
++ *
++ *   core_clk          vcodec_clk          RCG, dual-bank M/N, PLL8 or PLL2
++ *   iface_clk         vcodec_p_clk        AHB branch
++ *   vcodec_iommu0_clk vcodec_axi_a_clk    MAXI4 branch
++ *   vcodec_iommu1_clk vcodec_axi_b_clk    MAXI4 branch
++ *   mdp_iommu_clk     mdp_axi_clk         MAXI branch
++ *   rot_iommu_clk     rot_axi_clk         MAXI2 branch
++ *   smmu_iface_clk    smmu_p_clk          AHB branch
++ *
++ * Every register, bit and halt bit is the one of clock-8960.c, and the
++ * clock-local.c helpers (set_rate_mnd_banked, clk_ops_rcg, clk_ops_branch)
++ * do the work they do there.  The core clock runs at one of the rates of
++ * clock-8960.c's clk_tbl_vcodec: 48 MHz (PLL8) is what the driver sets when
++ * it powers up, the PLL2 rows (133/200/228/267 MHz) are what a stream asks
++ * for.  PLL8 runs on this board (board-q20-campower.c reports its vote, the
++ * GSBI and I2C clocks come from it); PLL2 is the camera's on the test
++ * kernel (board-q20-camclk.c) and the halt check after an enable reports at
++ * once when a source does not run.
++ *
++ * Bus scaling.  res_trk_power_up() refuses a session when it cannot
++ * register a bus client, and a client needs a fabric: the fabric devices
++ * and their registration data of devices-8960.c and msm_bus_board_8960.c are
++ * therefore set up in init_machine, in the order board-8960.c does it
++ * (msm8960_init_buses() plus the fabric devices of its common_devices).
++ * A bandwidth request later on goes to the RPM, as it does on every other
++ * MSM8960 board; nothing else on this board asks the RPM for anything, and
++ * no request is made before a session asks for it.
++ *
++ * Content protection is off (cp_enabled = 0): a secure session is refused by
++ * the driver and TrustZone belongs to BB10.  The firmware buffer comes from
++ * ION, as the decode ioctls of this driver require an ION heap
++ * (vcd_get_ion_status(), common/dec/vdec.c).  ARCH_MSM8960 selects
++ * CONFIG_MSM_MULTIMEDIA_USE_ION, so the 8960 template's ION values are used;
++ * fw_addr, the fixed firmware address of the template, is 0 because nothing
++ * reads it without content protection.
++ */
++
++#define Q20_VIDC_BASE_PHYS	0x04400000
++#define Q20_VIDC_BASE_SIZE	0x00100000
++
++/*
++ * MMSS clock control (clock-8960.c), offsets from MSM_MMSS_CLK_CTL_BASE,
++ * which msm_map_msm8960_io() maps.  Same numbers as the "MM_*" of
++ * board-q20-camclk.c.
++ */
++#define Q20_VIDC_MM(o)		(MSM_MMSS_CLK_CTL_BASE + (o))
++
++#define Q20_VIDC_AHB_EN		0x0008
++#define Q20_VIDC_AHB_EN2	0x0038
++#define Q20_VIDC_MAXI_EN	0x0018
++#define Q20_VIDC_MAXI_EN2	0x0020
++#define Q20_VIDC_MAXI_EN4	0x0114
++#define Q20_VIDC_SW_RESET_AHB	0x020C
++#define Q20_VIDC_SW_RESET_AXI	0x0208
++#define Q20_VIDC_SW_RESET_CORE	0x0210
++#define Q20_VIDC_VCODEC_CC	0x00F8
++#define Q20_VIDC_VCODEC_NS	0x0100
++#define Q20_VIDC_VCODEC_MD0	0x00FC
++#define Q20_VIDC_VCODEC_MD1	0x0128
++#define Q20_VIDC_VEC_C		0x01D0
++#define Q20_VIDC_VEC_E		0x01D8
++#define Q20_VIDC_VEC_F		0x01DC
++#define Q20_VIDC_VEC_I		0x01E8
++
++/* Source selects of the MMSS mux (clock-8960.c). */
++#define Q20_VIDC_MUX_PXO	0
++#define Q20_VIDC_MUX_PLL2	1
++#define Q20_VIDC_MUX_PLL8	2
++#define Q20_VIDC_MUX_GND	4
++
++/*
++ * The core clock (vcodec_clk): one RCG with a dual-bank M/N, the banks and
++ * the rates of clock-8960.c's clk_tbl_vcodec (F_VCODEC there).  The source
++ * of every row is the ground clock of clock-local.c: set_rate_mnd_banked()
++ * prepares and enables the row's source through the common clock code, and
++ * nothing here turns a PLL on that BB10 left off.
++ */
++#define Q20_VIDC_F(f, mux, m, n)			\
++{							\
++	.freq_hz = f,					\
++	.src_clk = &gnd_clk.c,				\
++	.md_val = MD8(8, m, 0, n),			\
++	.ns_val = NS_MND_BANKED8(11, 19, n, m, 0, 27, mux),	\
++	.ctl_val = CC_BANKED(6, 11, n),			\
++}
++
++static struct clk_freq_tbl q20_vidc_core_freq_tbl[] = {
++	Q20_VIDC_F(        0, Q20_VIDC_MUX_GND, 0,  0),
++	Q20_VIDC_F( 27000000, Q20_VIDC_MUX_PXO, 0,  0),
++	Q20_VIDC_F( 32000000, Q20_VIDC_MUX_PLL8, 1, 12),
++	Q20_VIDC_F( 48000000, Q20_VIDC_MUX_PLL8, 1,  8),
++	Q20_VIDC_F( 54860000, Q20_VIDC_MUX_PLL8, 1,  7),
++	Q20_VIDC_F( 96000000, Q20_VIDC_MUX_PLL8, 1,  4),
++	Q20_VIDC_F(133330000, Q20_VIDC_MUX_PLL2, 1,  6),
++	Q20_VIDC_F(200000000, Q20_VIDC_MUX_PLL2, 1,  4),
++	Q20_VIDC_F(228570000, Q20_VIDC_MUX_PLL2, 2,  7),
++	Q20_VIDC_F(266670000, Q20_VIDC_MUX_PLL2, 1,  3),
++	F_END
++};
++
++static struct bank_masks q20_vidc_core_banks = {
++	.bank_sel_mask = BIT(13),
++	.bank0_mask = {
++		.md_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_MD0),
++		.ns_mask = BM(18, 11) | BM(2, 0),
++		.rst_mask = BIT(31),
++		.mnd_en_mask = BIT(5),
++		.mode_mask = BM(7, 6),
++	},
++	.bank1_mask = {
++		.md_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_MD1),
++		.ns_mask = BM(26, 19) | BM(29, 27),
++		.rst_mask = BIT(30),
++		.mnd_en_mask = BIT(10),
++		.mode_mask = BM(12, 11),
++	},
++};
++
++/* vcodec_iommu1_clk (vcodec_axi_b_clk of clock-8960.c). */
++static struct branch_clk q20_vidc_vcodec_axi_b_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.en_mask = BIT(23),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.hwcg_mask = BIT(22),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_I),
++		.halt_bit = 25,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_b_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_b_clk.c),
++	},
++};
++
++/* vcodec_iommu0_clk (vcodec_axi_a_clk, depends on the b bank). */
++static struct branch_clk q20_vidc_vcodec_axi_a_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.en_mask = BIT(25),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.hwcg_mask = BIT(24),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_I),
++		.halt_bit = 26,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_a_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_a_clk.c),
++		.depends = &q20_vidc_vcodec_axi_b_clk.c,
++	},
++};
++
++/* vcodec_axi_clk, the core clock's dependency. */
++static struct branch_clk q20_vidc_vcodec_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.en_mask = BIT(19),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.hwcg_mask = BIT(13),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 3,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_clk.c),
++		.depends = &q20_vidc_vcodec_axi_a_clk.c,
++	},
++};
++
++/* mdp_iommu_clk (mdp_axi_clk). */
++static struct branch_clk q20_vidc_mdp_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.en_mask = BIT(23),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.hwcg_mask = BIT(16),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 8,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_mdp_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_mdp_axi_clk.c),
++	},
++};
++
++/* rot_iommu_clk (rot_axi_clk). */
++static struct branch_clk q20_vidc_rot_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN2),
++		.en_mask = BIT(24),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN2),
++		.hwcg_mask = BIT(25),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 2,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_rot_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_rot_axi_clk.c),
++	},
++};
++
++/* smmu_iface_clk (smmu_p_clk). */
++static struct branch_clk q20_vidc_smmu_p_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.en_mask = BIT(15),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.hwcg_mask = BIT(26),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_F),
++		.halt_bit = 22,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_smmu_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_smmu_p_clk.c),
++	},
++};
++
++/* iface_clk (vcodec_p_clk), the core clock's AHB side. */
++static struct branch_clk q20_vidc_vcodec_p_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.en_mask = BIT(11),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN2),
++		.hwcg_mask = BIT(26),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_F),
++		.halt_bit = 12,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_p_clk.c),
++	},
++};
++
++/* core_clk (vcodec_clk): the root clock generator of the video core. */
++static struct rcg_clk q20_vidc_core_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_CC),
++		.en_mask = BIT(0),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_C),
++		.halt_bit = 29,
++	},
++	.ns_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_NS),
++	.root_en_mask = BIT(2),
++	.ns_mask = BM(18, 11) | BM(2, 0),
++	.mnd_en_mask = BIT(5),
++	.bank_info = &q20_vidc_core_banks,
++	.set_rate = set_rate_mnd_banked,
++	.freq_tbl = q20_vidc_core_freq_tbl,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20_vidc_core_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20_vidc_core_clk.c),
++		.depends = &q20_vidc_vcodec_axi_clk.c,
++	},
++};
++
++static struct clk_lookup q20_vidc_clk_lookups[] = {
++	CLK_LOOKUP("core_clk",		q20_vidc_core_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("iface_clk",		q20_vidc_vcodec_p_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("vcodec_iommu0_clk",	q20_vidc_vcodec_axi_a_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("vcodec_iommu1_clk",	q20_vidc_vcodec_axi_b_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("mdp_iommu_clk",	q20_vidc_mdp_axi_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("rot_iommu_clk",	q20_vidc_rot_axi_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("smmu_iface_clk",	q20_vidc_smmu_p_clk.c,		"msm_vidc.0"),
++};
++
++/*
++ * Bandwidth requests, the table of devices-8960.c's vidc_bus_client_data:
++ * nine use cases (init, the VGA, 720p, 1080p and turbo rows of the encoder
++ * and the decoder), because res_trk_update_bus_perf_level() indexes it with
++ * (bus_clk_index << 1) + client_type and must not run past its end.
++ * The masters and the slave are the 8960 ones (video decoder, video
++ * encoder, EBI channel 0).
++ */
++static struct msm_bus_vectors q20_vidc_bus_init_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 0,
++		.ib  = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 0,
++		.ib  = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab = 0,
++		.ib = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab = 0,
++		.ib = 0,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_vga_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 54525952,
++		.ib  = 436207616,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 72351744,
++		.ib  = 289406976,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 1000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 1000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_vga_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 40894464,
++		.ib  = 327155712,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 48234496,
++		.ib  = 192937984,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 2000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 2000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_720p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 163577856,
++		.ib  = 1308622848,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 219152384,
++		.ib  = 876609536,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 3500000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 3500000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_720p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 121634816,
++		.ib  = 973078528,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 155189248,
++		.ib  = 620756992,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 7000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 7000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_1080p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 372244480,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 501219328,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 5000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 5000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_1080p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_1080p_turbo_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_1080p_turbo_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++
++static struct msm_bus_paths q20_vidc_bus_client_config[] = {
++	{
++		ARRAY_SIZE(q20_vidc_bus_init_vectors),
++		q20_vidc_bus_init_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_vga_vectors),
++		q20_vidc_bus_venc_vga_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_vga_vectors),
++		q20_vidc_bus_vdec_vga_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_720p_vectors),
++		q20_vidc_bus_venc_720p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_720p_vectors),
++		q20_vidc_bus_vdec_720p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_1080p_vectors),
++		q20_vidc_bus_venc_1080p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_1080p_vectors),
++		q20_vidc_bus_vdec_1080p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_1080p_turbo_vectors),
++		q20_vidc_bus_venc_1080p_turbo_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_1080p_turbo_vectors),
++		q20_vidc_bus_vdec_1080p_turbo_vectors,
++	},
++};
++
++static struct msm_bus_scale_pdata q20_vidc_bus_client_data = {
++	q20_vidc_bus_client_config,
++	ARRAY_SIZE(q20_vidc_bus_client_config),
++	.name = "vidc",
++};
++
++
++static struct resource q20_msm_device_vidc_resources[] = {
++	{
++		.start	= Q20_VIDC_BASE_PHYS,
++		.end	= Q20_VIDC_BASE_PHYS + Q20_VIDC_BASE_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.start	= VCODEC_IRQ,
++		.end	= VCODEC_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct msm_vidc_platform_data q20_vidc_platform_data = {
++	.memtype = ION_CP_MM_HEAP_ID,
++	.enable_ion = 1,
++	.disable_dmx = 0,
++	.disable_fullhd = 0,
++	.cp_enabled = 0,
++	.enable_sec_metadata = 0,
++	.cont_mode_dpb_count = 18,
++	.disable_turbo = 0,
++	.fw_addr = 0,
++	.vidc_bus_client_pdata = &q20_vidc_bus_client_data,
++};
++
++static struct platform_device q20_msm_device_vidc = {
++	.name = "msm_vidc",
++	.id = 0,
++	.num_resources = ARRAY_SIZE(q20_msm_device_vidc_resources),
++	.resource = q20_msm_device_vidc_resources,
++	.dev = {
++		.platform_data	= &q20_vidc_platform_data,
++	},
++};
++
++/*
++ * The bus fabric the driver's power-up needs, from devices-8960.c and
++ * msm_bus_board_8960.c; board-8960.c's msm8960_init_buses() sets the same
++ * registration data and its common_devices adds the same five devices.
++ */
++extern struct platform_device msm_bus_apps_fabric;
++extern struct platform_device msm_bus_sys_fabric;
++extern struct platform_device msm_bus_mm_fabric;
++extern struct platform_device msm_bus_sys_fpb;
++extern struct platform_device msm_bus_cpss_fpb;
++extern struct msm_bus_fabric_registration msm_bus_8960_apps_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_sys_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_mm_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_sys_fpb_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_cpss_fpb_pdata;
++#endif /* CONFIG_MSM_VIDC */
+ /* ------------------------------------------------------------------ */
+ /* Devices                                                             */
+ /* ------------------------------------------------------------------ */
+ static struct platform_device *q20_board_devices[] __initdata = {
++#ifdef CONFIG_MSM_VIDC
++	&q20_msm_device_vidc,
++#endif
+ #ifdef CONFIG_ANDROID_RAM_CONSOLE
+ 	&q20_ramcon_device,
+ #endif
+@@ -556,6 +1208,59 @@ static void __init q20_init_machine(void)
+ 
+ 	pm_power_off = q20_power_off;
+ 
++#ifdef CONFIG_MSM_VIDC
++	/*
++	 * Take the video blocks out of reset, as msm8960_clock_post_init()
++	 * does for the whole MMSS on a stock board.  Read-modify-write:
++	 * every other bit of these registers belongs to another block, and
++	 * board-q20-gpu.c, board-q20-camclk.c and board-q20-display.c write
++	 * their own bits under local_clock_reg_lock.
++	 */
++	{
++		unsigned long flags;
++		u32 v;
++
++		spin_lock_irqsave(&local_clock_reg_lock, flags);
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_AXI));
++		writel_relaxed(v & ~(BIT(4) | BIT(5) | BIT(7)),
++			       Q20_VIDC_MM(Q20_VIDC_SW_RESET_AXI));
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_AHB));
++		writel_relaxed(v & ~BIT(1), Q20_VIDC_MM(Q20_VIDC_SW_RESET_AHB));
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_CORE));
++		writel_relaxed(v & ~BIT(6), Q20_VIDC_MM(Q20_VIDC_SW_RESET_CORE));
++		spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++	}
++
++	/*
++	 * The bus fabric of the section above.  The devices' probe is the
++	 * postcore platform driver of msm_bus/msm_bus_fabric.c, which has
++	 * run by now; the registration data is the stock 8960 one.
++	 */
++	msm_bus_rpm_set_mt_mask();
++	msm_bus_8960_apps_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_sys_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_mm_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_sys_fpb_pdata.rpm_enabled = 1;
++	msm_bus_8960_cpss_fpb_pdata.rpm_enabled = 1;
++	msm_bus_apps_fabric.dev.platform_data = &msm_bus_8960_apps_fabric_pdata;
++	msm_bus_sys_fabric.dev.platform_data = &msm_bus_8960_sys_fabric_pdata;
++	msm_bus_mm_fabric.dev.platform_data = &msm_bus_8960_mm_fabric_pdata;
++	msm_bus_sys_fpb.dev.platform_data = &msm_bus_8960_sys_fpb_pdata;
++	msm_bus_cpss_fpb.dev.platform_data = &msm_bus_8960_cpss_fpb_pdata;
++	platform_device_register(&msm_bus_sys_fabric);
++	platform_device_register(&msm_bus_apps_fabric);
++	platform_device_register(&msm_bus_mm_fabric);
++	platform_device_register(&msm_bus_sys_fpb);
++	platform_device_register(&msm_bus_cpss_fpb);
++
++	/*
++	 * The clocks, before the platform devices below: the driver probes
++	 * when it registers (device_initcall, after init_machine) and takes
++	 * its clocks at the first session.
++	 */
++	clkdev_add_table(q20_vidc_clk_lookups,
++			 ARRAY_SIZE(q20_vidc_clk_lookups));
++#endif /* CONFIG_MSM_VIDC */
+ 	platform_add_devices(q20_board_devices,
+ 			     ARRAY_SIZE(q20_board_devices));
+ 
+diff --git a/drivers/video/msm/mdp4.h b/drivers/video/msm/mdp4.h
+index 2ff25226..f1be814e 100644
+--- a/drivers/video/msm/mdp4.h
++++ b/drivers/video/msm/mdp4.h
+@@ -869,9 +869,7 @@ static inline void mdp4_overlay_dsi_video_start(void)
+ 	/* empty */
+ }
+ 
+-static int mdp4_dsi_video_splash_done(void)
+-{
+-}
++int mdp4_dsi_video_splash_done(void);
+ #endif /* CONFIG_FB_MSM_MIPI_DSI */
+ 
+ void mdp4_dsi_cmd_kickoff_ui(struct msm_fb_data_type *mfd,
+@@ -984,7 +982,7 @@ int mdp4_wfd_pipe_commit(struct msm_fb_data_type *mfd, int cndx, int wait);
+ #ifdef CONFIG_FB_MSM_OVERLAY
+ int mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd);
+ #else
+-static inline void mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd);
++static inline int mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd)
+ {
+ 	/* empty */
+ 	return 0;
+-- 
+2.25.1
+

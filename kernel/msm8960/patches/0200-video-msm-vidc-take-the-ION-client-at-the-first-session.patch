@@ -1,0 +1,99 @@
+From 0200000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Wed, 16 Dec 2026 14:00:00 +0800
+Subject: [PATCH 0200] video: msm: vidc: take the ION client at the first session, not
+ at the driver init (fork)
+
+res_trk_init() runs from the driver's module init (vidc_init.c:
+module_init(vidc_init) -> res_trk_init, called after probe has filled
+in the device and the irq), and it created the ION client there.  On
+this board that is too early: ion-msm is registered by the q20_gpu=
+chain of board-q20-gpu.c (late_initcall plus board_q20_gpu.delay_ms,
+8000 ms by default), so at device_initcall time there is no ION device.
+With CONFIG_Q20_AUDIO_PLAY, msm_ion_client_create() answers -ENODEV
+(patch 0079); res_trk_init()'s check is a plain NULL test, so the error
+pointer stayed in the context and the rest of the setup (the bus client
+of res_trk_power_up(), above all) was skipped by the early return: no
+session could ever run, and the pointer would have been handed to
+ion_alloc().
+
+Take the client at the first use instead.  res_trk_get_ion_client()
+creates it on demand and caches it; every caller (ddl_dev_init and the
+allocation helpers of the resource tracker, vdec_open, venc_open and
+vcd_init_client_context) tests the result for NULL and fails its own
+way, so a missing ION device costs one failed session open, not a
+broken driver.  The error pointer is mapped to NULL at the door,
+because the callers' tests are plain NULL tests.
+
+Nothing else changes: res_trk_init() keeps the ION heap ids of the
+platform data and everything after them, and the platform device stays
+where patch 0198 put it (the driver's module init needs the device
+registered before it: probe fills the irq that request_irq() takes, and
+without a device the init aborts and unregisters the platform driver,
+which is why deferring the device does not help).
+
+The 720p core of this driver has the same shape but is not built
+(MSM_VIDC_720P depends on ARCH_MSM7X30); the 1080p file is the only one
+changed.
+
+Signed-off-by: bb2droid fork <build@localhost>
+---
+ .../1080p/resource_tracker/vcd_res_tracker.c  | 35 ++++++++++++++-----
+ 1 file changed, 27 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/video/msm/vidc/1080p/resource_tracker/vcd_res_tracker.c b/drivers/video/msm/vidc/1080p/resource_tracker/vcd_res_tracker.c
+index 9582ff36..a29bca05 100644
+--- a/drivers/video/msm/vidc/1080p/resource_tracker/vcd_res_tracker.c
++++ b/drivers/video/msm/vidc/1080p/resource_tracker/vcd_res_tracker.c
+@@ -739,13 +739,19 @@ void res_trk_init(struct device *device, u32 irq)
+ 			resource_context.cmd_mem_type =
+ 			resource_context.vidc_platform_data->memtype;
+ 			if (resource_context.vidc_platform_data->enable_ion) {
+-				resource_context.res_ion_client =
+-					res_trk_create_ion_client();
+-				if (!(resource_context.res_ion_client)) {
+-					VCDRES_MSG_ERROR("%s()ION createfail\n",
+-							__func__);
+-					return;
+-				}
++				/*
++				 * The ION client is taken at the first use
++				 * (res_trk_get_ion_client()), not here: this
++				 * initcall runs before the board registers its
++				 * ION device (the q20_gpu= chain of
++				 * board-q20-gpu.c: late_initcall plus a delay),
++				 * and a client made now is an error pointer by
++				 * the time a session runs (msm_ion_client_create
++				 * answers -ENODEV, which the old test below, a
++				 * plain NULL check, does not catch).  Leaving
++				 * res_ion_client NULL also lets the rest of this
++				 * setup finish, the bus client above all.
++				 */
+ 				resource_context.fw_mem_type =
+ 				ION_MM_FIRMWARE_HEAP_ID;
+ 				resource_context.cmd_mem_type =
+@@ -895,7 +901,20 @@ u32 res_trk_get_enable_ion(void)
+ 
+ struct ion_client *res_trk_get_ion_client(void)
+ {
+-	return resource_context.res_ion_client;
++	struct ion_client *client = resource_context.res_ion_client;
++
++	if (!client) {
++		client = res_trk_create_ion_client();
++		/*
++		 * The callers test for NULL only, and an error pointer
++		 * would pass that test; NULL means the ION device is not
++		 * there (yet) and the session fails with its own error.
++		 */
++		if (IS_ERR(client))
++			client = NULL;
++		resource_context.res_ion_client = client;
++	}
++	return client;
+ }
+ 
+ u32 res_trk_get_disable_dmx(void){
+-- 
+2.25.1
+

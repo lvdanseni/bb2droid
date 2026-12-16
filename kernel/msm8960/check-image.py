@@ -75,6 +75,12 @@ Android profile (--android)
     measurement, battery and thermal, vibrator, sensors, Bluetooth UART): their configuration rules, the
     symbols that must be present (PRESENT_DRIVERS), the SDCC3 resource of item 3c, and their roots and
     reviewed calls and I/O map entries for items 7 and 8 (DRIVER_*, applied by apply_driver_notes())
+  - The video codec (CONFIG_MSM_VIDC, patches 0198-0200, both Android configurations): drivers/video/msm/vidc is
+    built without CONFIG_FB_MSM (patch 0199); its platform device, its clocks and its bus fabric come
+    from board-q20.c. Item 7 reviews the fabric registration (msm_bus_rpm_set_mt_mask) and item 8 the
+    MMSS_CLK_CTL reset write of init_machine; the ION client is taken at the first session (patch
+    0200), so no initcall creates one and the item 7c deny list stays clean. The firmware is not built
+    in (it is requested from the file system)
   - Sound (CONFIG_Q20_AUDIO_PROBE, CONFIG_Q20_AUDIO_PLAY, SND_SOC_Q20_CLASSIC with SLIMbus and the wcd9xxx core) is in
     both Android configurations since fork patch 0148, after the speaker and the microphone ran on a phone with the test
     kernel. Both profiles apply the same rules: the configuration items, the symbols that must be present and the ones
@@ -1329,6 +1335,8 @@ CALL_OK_ANDROID = {
     ('regulator_disable', 'msm_hsusb_vbus_power'): _HOST_WHY,
     ('regulator_set_voltage', 'msm_otg_start_host'): _HOST_WHY,
     ('regulator_enable', 'regulator_register'): 'only for a regulator given a supply_regulator (core.c lines 3341-3364). None of the three board rails has one',
+    # The video codec (patches 0198-0200, CONFIG_MSM_VIDC): the bus fabric its power-up needs.
+    ('msm_rpmrs_set_bits_noirq', 'msm_bus_rpm_set_mt_mask'): 'the bus fabric of patch 0198: the RPM multi-tier mask, set once in init_machine before the fabric devices register; stock board-8960.c msm8960_init_buses() does the same',
 }
 for _fn in ('msm_otg_probe', 'msm_otg_remove', 'msm_otg_reset', 'msm_otg_suspend', 'msm_otg_resume'):
     for _c in ('clk_enable', 'clk_disable', 'clk_prepare', 'clk_unprepare', 'clk_set_rate'):
@@ -1878,6 +1886,8 @@ IOMAP_OK_ANDROID = [
     ('TLMM', r'^(q20_touch_.*|q20_oj_.*)$',
      'read only: GPIO_IN_OUT bit 0 of the attention lines TLMM 67 (touch) and 7 (trackpad) (the chip is read only while the line is low), the levels of 11 and 18 for sysfs info'),
     ('CLK_CTL', r'^q20_sd_dbg_set_ios$', 'only with q20_sd=debug or rw-debug, read only: SDC3_HCLK_CTL, CLK_HALT_DFAB_STATE (the controller is read only after seeing the bus clock run), SDC3_APPS_CLK_NS'),
+    # The video codec (patches 0198-0200, CONFIG_MSM_VIDC): board-q20.c.
+    ('MMSS_CLK_CTL', r'^q20_init_machine$', 'patch 0198: the video blocks out of reset, read-modify-write of SW_RESET_AXI bits 4/5/7, SW_RESET_AHB bit 1 and SW_RESET_CORE bit 6 (VCODEC core), as msm8960_clock_post_init() does for the whole MMSS on a stock board; every other bit of those registers belongs to board-q20-gpu.c, board-q20-camclk.c or board-q20-display.c and is left alone'),
 ]
 
 

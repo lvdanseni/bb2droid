@@ -1,0 +1,47 @@
+From 0199000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Wed, 16 Dec 2026 13:00:00 +0800
+Subject: [PATCH 0199] build: video: build the VIDC driver without
+ CONFIG_FB_MSM (fork)
+
+The Q20 kernel has no fb driver of its own (CONFIG_FB_MSM is off; the
+display is board-q20-display.c with CONFIG_Q20_FB), but the video codec
+driver does not need one.  drivers/video/Makefile gates the whole
+drivers/video/msm/ tree -- the codec driver included -- behind
+CONFIG_FB_MSM, so with the gate off CONFIG_MSM_VIDC=y compiles the
+driver into no object at all and the series' board code (patch 0198)
+registers a device whose driver was never linked.
+
+Enter drivers/video/msm/vidc/ directly when the fb gate is off.  When
+FB_MSM is on, drivers/video/msm/Makefile still builds it as part of
+msm/, and the two paths are mutually exclusive here.  Nothing else of
+drivers/video/msm/ is built: the codec driver's own tree (common/,
+1080p/) is what the entry adds, and its dependencies (ION, the IOMMU,
+the clocks, the bus fabric) are all outside that directory.
+
+Signed-off-by: bb2droid fork <build@localhost>
+---
+ drivers/video/Makefile | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/video/Makefile b/drivers/video/Makefile
+index 2b266d7e..a88de04c 100644
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -143,6 +143,13 @@ obj-$(CONFIG_XEN_FBDEV_FRONTEND)  += xen-fbfront.o
+ obj-$(CONFIG_FB_CARMINE)          += carminefb.o
+ obj-$(CONFIG_FB_MB862XX)	  += mb862xx/
+ obj-$(CONFIG_FB_MSM)              += msm/
++# The VIDC video driver is independent of the fb driver: with the fb gate off the
++# msm/ tree (msm_fb.c and the panels) is not built, but the codec driver is wanted
++# on its own.  drivers/video/msm/Makefile builds it as part of msm/ when FB_MSM is on.
++ifneq ($(CONFIG_FB_MSM),y)
++obj-$(CONFIG_MSM_VIDC_1080P)    += msm/vidc/
++obj-$(CONFIG_MSM_VIDC_720P)     += msm/vidc/
++endif
+ obj-$(CONFIG_FB_NUC900)           += nuc900fb.o
+ obj-$(CONFIG_FB_JZ4740)		  += jz4740_fb.o
+ obj-$(CONFIG_FB_PUV3_UNIGFX)      += fb-puv3.o
+-- 
+2.25.1
+
