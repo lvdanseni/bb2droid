@@ -1,0 +1,100 @@
+From 0ffea78fd8a4f6a5004c24f60d37e573d0bcf6a8 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Thu, 17 Dec 2026 02:46:00 +0800
+Subject: [PATCH 0202] ARM: msm: rpm: refuse to run before msm_rpm_init() (fork)
+
+Every entry point of rpm.c already documents "-ENODEV: RPM driver not
+initialized" in its comment, and none of them checks for it.  On a board
+whose msm_rpm_init() never ran (the Q20:  msm_rpm_init() is called from
+board-8960.c only), msm_rpm_data holds zeros and the first caller of
+msm_rpm_get_status() or msm_rpm_set() dereferences the NULL
+msm_rpm_data.reg_base_addrs[page] -- or, in the noirq request path,
+bails out half-way on irq_get_chip() of the unset irq_ack, which is what
+let msm_bus_rpm_set_mt_mask() survive while the fabric probe died in
+msm_rpm_get_status+0x28.
+
+Guard the five entry points that reach the RPM pages or the request
+engine (set_common, clear_common, get_status, register_notification,
+unregister_notification) with the check the comments promise:  before
+msm_rpm_init() has copied the platform data, return -ENODEV.  A non-NULL
+reg_base_addrs means the driver was handed its pages, which
+msm_rpm_init() does before anything else can fail, so the check is exact
+for the "never initialised" case that bit the Q20.
+
+reg_base_addrs is an array, so the check tests its first element:  a
+bare !reg_base_addrs would fold to a constant false (the array itself
+is a BSS object whose address is never zero) and the guard would
+compile away -- exactly what the first attempt of this patch did.
+
+The callers are all ready for this:
+
+- the msm_bus_rpm backend (the interleaving check of msm_bus_rpm_hw_init
+  and the commit-time msm_rpm_set() calls of the fabrics it forces
+  rpm_enabled on) gets its requests rejected and logs them;
+- the clock driver's pll4 handoff (pll4_clk_handoff ->
+  msm_rpm_get_status) already treats a negative return as
+  HANDOFF_DISABLED_CLK;
+- msm_rpm_local_request_is_outstanding() needs no guard:  with the
+  driver uninitialised no request is ever outstanding, which is exactly
+  what it reports.
+---
+ arch/arm/mach-msm/rpm.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/arch/arm/mach-msm/rpm.c b/arch/arm/mach-msm/rpm.c
+index 7c64f14..c5e00ec 100644
+--- a/arch/arm/mach-msm/rpm.c
++++ b/arch/arm/mach-msm/rpm.c
+@@ -446,6 +446,9 @@ static int msm_rpm_set_common(
+ 	uint32_t sel_masks[SEL_MASK_SIZE] = {};
+ 	int rc;
+ 
++	if (!msm_rpm_data.reg_base_addrs[0])
++		return -ENODEV;
++
+ 	if (ctx >= MSM_RPM_CTX_SET_COUNT) {
+ 		rc = -EINVAL;
+ 		goto set_common_exit;
+@@ -485,6 +488,9 @@ static int msm_rpm_clear_common(
+ 	int rc;
+ 	int i;
+ 
++	if (!msm_rpm_data.reg_base_addrs[0])
++		return -ENODEV;
++
+ 	if (ctx >= MSM_RPM_CTX_SET_COUNT) {
+ 		rc = -EINVAL;
+ 		goto clear_common_exit;
+@@ -620,6 +626,9 @@ int msm_rpm_get_status(struct msm_rpm_iv_pair *status, int count)
+ 	int rc;
+ 	int i;
+ 
++	if (!msm_rpm_data.reg_base_addrs[0])
++		return -ENODEV;
++
+ 	seq_begin = msm_rpm_read(MSM_RPM_PAGE_STATUS,
+ 				target_status(MSM_RPM_STATUS_ID_SEQUENCE));
+ 
+@@ -770,6 +779,9 @@ int msm_rpm_register_notification(struct msm_rpm_notification *n,
+ 	int rc;
+ 	int i;
+ 
++	if (!msm_rpm_data.reg_base_addrs[0])
++		return -ENODEV;
++
+ 	INIT_LIST_HEAD(&n->list);
+ 	rc = msm_rpm_fill_sel_masks(n->sel_masks, req, count);
+ 	if (rc)
+@@ -819,6 +831,9 @@ int msm_rpm_unregister_notification(struct msm_rpm_notification *n)
+ 	int rc = 0;
+ 	int i;
+ 
++	if (!msm_rpm_data.reg_base_addrs[0])
++		return -ENODEV;
++
+ 	mutex_lock(&msm_rpm_mutex);
+ 	ctx = MSM_RPM_CTX_SET_0;
+ 	cfg = msm_rpm_notif_cfgs[ctx];
+-- 
+2.7.4
+

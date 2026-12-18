@@ -1,0 +1,71 @@
+From 04c404585775afa69eecef4d5571a4b52f971bbb Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Thu, 17 Dec 2026 02:45:00 +0800
+Subject: [PATCH 0201] ARM: msm: Q20: stop the fabric data from promising RPM
+ requests (fork)
+
+The first boot of the VIDC bundle died in init_machine with the PC in
+msm_rpm_get_status+0x28 and the breadcrumbs at 0x40 with no 0x41.  The
+culprit is the fabric registration of patch 0198:  the fabrics carry no
+hw_sel, which zeroes to MSM_BUS_RPM, so every probe goes through
+msm_bus_rpm_hw_init(), whose memory-interleaving check
+(msm_bus_rpm_is_mem_interleaved -> msm_rpm_get_status) reads the RPM
+status page -- and rpm.c is never initialised on this board:
+msm_rpm_init() is called from board-8960.c only, and this is not one
+(patch 0041 maps the RPM pages its own mmfab request needs by hand for
+the same reason).  With msm_rpm_data zeroed, msm_rpm_read dereferences
+the NULL msm_rpm_data.reg_base_addrs[page] and init_machine dies before
+it can finish.  The earlier msm_bus_rpm_set_mt_mask() request got away
+only because its noirq path bails out with -ENOSPC on the missing chip
+of the unset irq_ack (0).
+
+Drop the RPM side of the fabric registration:  no set_mt_mask request
+and no rpm_enabled in the board data.  The devices themselves stay:  the
+fabrics still arbitrate and throttle locally, which is all the display,
+the GPU and the video decoder need from them here.  The msm_bus_rpm
+backend still forces rpm_enabled for the non-AHB fabrics behind the
+board data's back and still reads the status page for the interleaving
+check, so patch 0202 (a -ENODEV guard in rpm.c for the uninitialised
+driver -- the very thing its function comments already promise) is what
+keeps those probes and updates alive.
+---
+ arch/arm/mach-msm/board-q20.c | 22 ++++++++++++++++------
+ 1 file changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index ec83c2d..3118620 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -1235,13 +1235,23 @@ static void __init q20_init_machine(void)
+ 	 * The bus fabric of the section above.  The devices' probe is the
+ 	 * postcore platform driver of msm_bus/msm_bus_fabric.c, which has
+ 	 * run by now; the registration data is the stock 8960 one.
++	 *
++	 * Nothing here asks the RPM for anything:  rpm.c is never
++	 * initialised on this board (msm_rpm_init() is called by
++	 * board-8960.c only, and this is not one -- patch 0041 maps the
++	 * RPM pages its own mmfab request needs by hand for the same
++	 * reason), so msm_rpm_data holds zeros and msm_rpm_get_status
++	 * faults on its NULL reg_base_addrs -- which is where init_machine
++	 * died after 0198 registered these fabrics (PC
++	 * msm_rpm_get_status+0x28, crumb 0x40, no 0x41; the earlier
++	 * msm_bus_rpm_set_mt_mask() request got away only because its
++	 * noirq path bails out on irq_get_chip() of the unset irq_ack).
++	 * The msm_bus_rpm backend forces rpm_enabled for the non-AHB
++	 * fabrics regardless of the board data and still reads the status
++	 * page for the interleaving check, so the -ENODEV guard in rpm.c
++	 * (patch 0202) is what keeps their probes and updates alive; the
++	 * fabrics keep their local, RPM-less arbitration.
+ 	 */
+-	msm_bus_rpm_set_mt_mask();
+-	msm_bus_8960_apps_fabric_pdata.rpm_enabled = 1;
+-	msm_bus_8960_sys_fabric_pdata.rpm_enabled = 1;
+-	msm_bus_8960_mm_fabric_pdata.rpm_enabled = 1;
+-	msm_bus_8960_sys_fpb_pdata.rpm_enabled = 1;
+-	msm_bus_8960_cpss_fpb_pdata.rpm_enabled = 1;
+ 	msm_bus_apps_fabric.dev.platform_data = &msm_bus_8960_apps_fabric_pdata;
+ 	msm_bus_sys_fabric.dev.platform_data = &msm_bus_8960_sys_fabric_pdata;
+ 	msm_bus_mm_fabric.dev.platform_data = &msm_bus_8960_mm_fabric_pdata;
+-- 
+2.7.4
+
