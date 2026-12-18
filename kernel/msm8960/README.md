@@ -41,14 +41,11 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_SUSPEND_TEST` | off | the bounded test suspend (`q20_suspend=test`), see below |
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
-| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
-| `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
-| `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); not run on this fork's phone |
+| `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); run on this fork's phone on 2026-12-15 with a development boot configuration and the test kernel (a SIM loaded, LTE registration, `rmnet0` up with an IP address) |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
@@ -61,16 +58,31 @@ charge again about every 40 s on the full battery; patch 0152 adds a rest after 
 in 1919 s on a full battery, where there had been 10 in 405 s. The release
 kernel has not been booted on a phone.
 
+`CONFIG_Q20_IDLE` (WFI in the idle loop after a check of the SPMs, `q20_idle=`, patch 0131) is in
+both Android configurations since 2026-12-09, and the screen-off idle set is too since fork patch
+0203 (2026-12-18): upstream's `CONFIG_Q20_SCREENOFF` (slower polls while the backlight is at 0,
+`q20_screenoff=`, patch 0124) and `CONFIG_Q20_CPUFREQ_MUX` (both cores at 384 MHz while the
+screen is off, `q20_cpufreq=`, patch 0188), next to patch 0141's panel sleep, which needs neither
+an option nor a word (see below). All three were test aids until then; the sections below say what
+each reads and writes. The screen-off set has run on a phone with the test kernel since
+2026-12-12 (patch ff95932 gave the development boot configurations the two words that day: the
+`/proc` nodes, the slower polls, the panel's Display Off and Sleep In and both cores at 384 MHz
+were all seen there); `CONFIG_Q20_IDLE` ran on a phone on 2026-12-09 with WFI switched on at run
+time (patch 0131), not through a command line. The release kernel itself has not been booted on a
+phone.
+
 Patches 0154-0178 are upstream's work of 2026-12-09 to 2026-12-11 (its patches 0108, the standby
 half of 0109, 0111-0113 and 0115-0134), taken into this series on 2026-12-11 with upstream's
 `From:` lines: standby while blanked, camera capture, the modem and the voice of calls. They have
-run on upstream's phone, as the sections below say, and not on this fork's; they are in the test
-configuration only. Patch 0179 is this fork's: it keeps the voice code of patch 0169 out of the
-release kernel, which has sound here and not upstream. The release kernel built from patches
-0001-0179 has the symbols of the one built from 0001-0153 (checked with System.map on
-2026-12-11).
+run on upstream's phone, as the sections below say. Standby while blanked, camera capture and the
+voice of calls have not run on this fork's; the modem has, on 2026-12-15, with the development
+boot configurations and the test kernel: a SIM loaded, LTE registration, and `rmnet0` up with an
+IP address and answered pings. They are in the test configuration only. Patch 0179 is this fork's:
+it keeps the voice code of patch 0169 out of the release kernel, which has sound here and not
+upstream. The release kernel built from patches 0001-0179 has the symbols of the one built from
+0001-0153 (checked with System.map on 2026-12-11).
 
-### Finding the audio codec (test configuration)
+### Finding the audio codec (both Android configurations)
 
 Sound is in both Android configurations since fork patch 0148 (2026-12-10): `CONFIG_Q20_AUDIO_PROBE`
 (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) and `CONFIG_Q20_AUDIO_PLAY`
@@ -93,7 +105,7 @@ The register values the file relies on and which of them are assumptions are lis
 top. `tools/audio-probe` has the read-only scripts that go with it, for BB10 and for the
 Linux test shell.
 
-### Speaker playback through the audio DSP (test configuration)
+### Speaker playback through the audio DSP (both Android configurations)
 
 `CONFIG_Q20_AUDIO_PLAY` adds two `q20_audio=` values. BB10 loads the audio DSP and leaves it
 running through the handoff; nothing here loads, stops or restarts it, and nothing is sent to
@@ -274,7 +286,7 @@ phone to BB10), and it addresses no sensor, actuator or flash chip.
 [`docs/hardware/camera.md`](../../docs/hardware/camera.md) has the camera feasibility study and the
 phone test.
 
-### WFI in the idle loop (test configuration, not run on a phone yet)
+### WFI in the idle loop (both Android configurations)
 
 Every configuration has `CONFIG_Q20_NO_WFI`: the idle loop spins, so both cores stay busy at the
 clock BB10 left. On this SoC a WFI also starts whatever sequence the core's power controller
@@ -299,7 +311,16 @@ power collapse modes are marked unsupported in the sleep-mode table at every boo
 GPIO (default 104) every 20 ms for 10 s. While WFI is on, each other CPU gets an IPI every 10 s; a
 CPU that misses a round is logged and WFI goes off again.
 
-### Torch through the MAX77387 (test configuration)
+Patch 0131 (2026-12-09) put the option into the release configuration after it ran on a phone
+with the test kernel: WFI switched on at run time, the SPMs of both cores and of the L2 found off
+and starting at the clock-gating sequence, the cores spent most of an idle phone's time in WFI,
+every IPI round of the WFI watchdog answered, and the SoC ran about 3 C cooler. The boot word
+`q20_idle=wfi` itself has not been used on a phone: the release configurations carry it since
+2026-12-09 and the development ones do not (`development-emmc.json` carried it until 2026-12-13,
+when its command line had to give the room to the storage words; `development.json` never had
+it).
+
+### Torch through the MAX77387 (both Android configurations)
 
 The Classic's flash and torch LED driver is a Maxim MAX77387 at 0x4A on the I2C bus of GSBI8,
 which also carries the NFC controller. BB10 switches its torch over I2C only.
@@ -333,7 +354,7 @@ suspend, reboot and power off, and on a fault or a failed check while lit. `/pro
 registers again, `echo chiptimer` lights the torch once without re-triggers so that the chip's
 timer must end it.
 
-### Camera power and sensor ID probe (test configuration, not run on a phone yet)
+### Camera power and sensor ID probe (test configuration)
 
 `CONFIG_Q20_CAMERA_POWER` (`arch/arm/mach-msm/board-q20-campower.c`, patches 0121-0122) is the first
 step towards the cameras: it powers one camera the way BB10 does, reads the sensor's identification
@@ -448,7 +469,7 @@ The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-fram
 the host and `tools/camera-probe/raw2png.py` makes a PNG.
 
 
-### Krait clock switch (test configuration, not run on a phone yet)
+### Krait clock switch (both Android configurations)
 
 `CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patch 0123) moves both cores
 between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2
@@ -457,7 +478,7 @@ between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), 
 | `q20_cpufreq=` | What happens |
 |---|---|
 | `off` (default) | nothing is read or written |
-| `on` | at boot: each core's L2CPMR, AUX_CLK_SEL, HFPLL and SAW2 VCTL read and logged; `/proc/q20_cpufreq` (root only). The cores stay at 1512 MHz |
+| `on` | at boot: each core's L2CPMR, AUX_CLK_SEL, HFPLL and SAW2 VCTL read and logged; `/proc/q20_cpufreq` (root only). The cores stay at 1512 MHz while the screen is on |
 
 `echo 384`, `echo 756` or `echo 1512 > /proc/q20_cpufreq` switches every online core, each from
 itself (`smp_call_function_single`), with the writes of `acpuclock-krait.c`'s
@@ -475,12 +496,26 @@ idle loop keep their times. `cat` shows each core's mux state and clock, the che
 counts, the time at each clock and the last switches; a reboot puts the cores back on 1512 MHz.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
-### Slower polls while the screen is blanked (test configuration, not run on a phone yet)
+While the screen is off (patch 0188, armed by the same `on`, with no boot word of its own): the
+signal the screen-off polls run on - the backlight reaching 0 and leaving it - drops both cores to
+384 MHz and brings them back to the clock the screen-off found (1512 MHz, or what a manual write
+chose), through `q20_cf_screen()` of `board-q20-cpufreq.c`. The switch is the one
+`/proc/q20_cpufreq` makes, checks included: AUX_CLK_SEL 3 and HFPLL MODE 7, L `0x38` on both
+cores, SAW2 VCTL `0xa4` or more and PLL8 running read first, every field read back, and a failed
+check parks the core on the HFPLL for good instead of switching. A manual write while the screen
+is off still works, and waking the screen puts the remembered clock back. The screen-off key hold
+of the polls (5 s of normal polling after a key while blanked) does not raise the clock: a letter
+key does not light the screen, and 384 MHz reads keys fine. On a phone with the test kernel on
+2026-12-12 (patch ff95932) both cores ran at 384 MHz while blanked and went back with the screen;
+the release kernel has not been booted with the word.
+
+### Slower polls while the screen is blanked (both Android configurations)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the
 board drivers' polls while the panel backlight is at 0, the screen-off signal the kernel already
-gets (Android's lights HAL writes `lcd-backlight`; q20fb has no `fb_blank`, and none is added: no
-panel command, no rail).
+gets: Android's lights HAL writes `lcd-backlight`, and the backlight work of `board-q20-input.c`
+reports a level of 0, or the first level after 0, once the backlight driver took it. The polls
+take no signal from a framebuffer blank, and no panel command and no rail is touched.
 
 | `q20_screenoff=` | What happens |
 |---|---|
@@ -494,6 +529,24 @@ nothing, so those drivers compile to the same code and the release kernel stays 
 same. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
+
+Patch 0141 (upstream) runs on the same signal and needs neither an option nor a word: while the
+backlight is at 0 (or the framebuffer is blanked) the panel sleeps as well - 28h Display Off,
+50 ms, 10h Sleep In - and comes back with the sleepout and dispon steps the driver already had
+(11h, 125 ms, 29h, 50 ms). The DSI host stays up the whole time, so a wake is two DCS packets
+and never needs the init chain; the wake work takes the driver lock, so it finishes before the
+first frame of the screen-on refresh goes out. Both reporters say the same thing - the backlight
+work of `board-q20-input.c` and `q20_fb_blank` - and only the change acts; the reinit and
+takeover chains update the state through their dispon step. The serial shell does the two by hand
+too: `echo diswoff > /sys/class/graphics/fb0/cmd` sleeps the panel, `echo sleepout+dispon >
+/sys/class/graphics/fb0/cmd` brings it back. A wake that fails is logged loudly with the command
+that fixes it by hand, and `board_q20_display.sleep=0` leaves the panel as it is (a wake is still
+honoured).
+
+The whole set ran on a phone with the test kernel on 2026-12-12 (patch ff95932): the log shows
+`diswoff: 28h+10h: 0` at every screen-off, the slower polls were counted in
+`/proc/q20_screenoff`, and both cores ran at 384 MHz next door (the section above). The release
+kernel has not been booted with the words.
 
 ### Standby while blanked (test configuration, from upstream, not run on this fork's phone)
 
@@ -530,7 +583,7 @@ inside `#ifdef CONFIG_Q20_STANDBY` at the end; `board-q20-gpu.c` has an include 
 line and an empty macro on its `.get_rate` line, so the release kernel stays byte for byte the same.
 
 
-### Modem control channels and packet data (test configuration, from upstream, not run on this fork's phone)
+### Modem control channels and packet data (test configuration, from upstream)
 
 BB10 leaves the modem running with its QMUX control channels and its A2 BAM-DMUX open; the modem
 keeps BB10's packet data call on DMUX channel 0 (`DATA5_CNTL`). `CONFIG_Q20_MODEM` (patches
@@ -619,6 +672,49 @@ modem's SMSM word loses `0x2` or gains `0x40`; a BAM or pipe error switches pipe
 and stops the data path. At a panic only the interrupts are disabled; at a restart pipes 4 and 5
 are switched off. The file headers of `board-q20-modem.c` and `board-q20-bamdmux.c` give the
 device semantics, the QMI allow-list and every register written.
+
+Fork patches 0195 and 0196 add to `q20_modem=`: 0195 a read-only dump of every `SMD_APPS_MODEM`
+entry of the SMEM channel allocation table in `/proc/q20_modem` (name, channel id, transfer type,
+reference count, both half-channel states and the FIFO size), which shows what else the modem
+left - DIAG, DS, IPCRTR - and in what state, so that a candidate channel can be judged before any
+adoption code exists for it (nothing is written and no behaviour changes); and 0196, behind
+`q20_diag=on`, the two DIAG channels BB10 left OPENED on this board (DIAG_CNTL cid 7, DIAG cid 8)
+as raw packet streams: `/dev/q20diagcntl` is the DIAG flow control channel and `/dev/q20diag` the
+EFS2 remote file system of the modem, the only write path to its NV items. One `write()` is one
+SMD packet and one `read()` is one: no QMUX parsing and no allow-list applies, the header and the
+HDLC framing belong to the user of the device. A raw channel queues packets of up to 4352 bytes
+(the HDLC of 512-byte EFS2 read chunks, with escapes), where a QMUX channel keeps 2048, and the
+first open adopts a channel only when both halves are OPENED and every index is inside the FIFO,
+the way the QMUX ones are adopted. With `q20_diag=off` (the default) the channels are not
+adopted and nothing is ever written there; `make-atags.py` refuses `q20_diag=on` for a kernel
+without `CONFIG_Q20_MODEM`. On a phone on 2026-12-15, with a
+development boot configuration and the test kernel, both ran: the channel table was read, and the
+first open of `/dev/q20diag` adopted the channel (`DIAG adopted as /dev/q20diag` in the log).
+
+### PMIC RTC (test configuration)
+
+The board has no pm8xxx MFD core: its drivers talk to the PMIC with `msm_ssbi_read()` and
+`msm_ssbi_write()` on the `msm_ssbi.0` bus, the way `board-q20-input.c` does for the keypad, so
+`rtc-pm8xxx.c` cannot bind and Android ran with no RTC at all: AlarmManager logged "no wall clock
+RTC found" every two minutes and every boot reset the clock to the firmware build time.
+`CONFIG_RTC_DRV_Q20` (`drivers/rtc/rtc-q20.c`, fork patch 0197) reads and writes the same RTC
+peripheral the pm8xxx driver would: base `0x11D`, write registers `0x11F`-`0x122`, read registers
+`0x123`-`0x126`, control `0x11D` with bit 7 the RTC enable and bit 1 the alarm enable. One
+`msm_ssbi_read()` with a length reads ONE register that many times, not consecutive registers,
+so every byte gets its own one-byte read; the LSB of the write registers written last commits
+the new time, as in `pm8xxx_rtc_set_time()`.
+
+`q20_rtc=off` keeps the driver from registering; the default is on, and `RTC_HCTOSYS` takes the
+wall clock from the RTC at boot either way (`make-atags.py` refuses `q20_rtc=on` for a kernel
+without the option). The driver also copies the system clock back into the RTC, 30 seconds
+after boot and every 11 minutes, but only when the system is at least two minutes AHEAD of the
+RTC: the system only gets ahead through a user or an NTP correction, while a boot that started
+from the firmware build time is behind a correctly maintained RTC and must never overwrite it.
+The boot probe logs what the RTC holds (`q20: rtc: hardware clock reads ...`), the fact that
+decides whether the other OS maintains the clock. On a phone on 2026-12-15, with the test
+kernel, the driver registered `rtc0` 0.79 s into the boot and read the hardware clock 2026-12-15
+13:22:29 UTC, which matches the boot moment: BB10 maintains the clock, and Android had simply
+had no driver to read it. AlarmManager's line is gone since.
 
 
 ### CPU clock survey (`/proc/q20_clk`, read only)
