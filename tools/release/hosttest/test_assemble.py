@@ -132,7 +132,10 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         ] + ['CONFIG_%s=y' % o for o in (
             'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU',
             'MSM_KGSL', 'KGSL_PER_PROCESS_PAGE_TABLE', 'Q20_CLK_MEASURE', 'Q20_USB_WATCH', 'Q20_BATT', 'Q20_VIB',
-            'Q20_SENSORS', 'Q20_BT', 'Q20_EMMC')] + [
+            'Q20_SENSORS', 'Q20_BT', 'Q20_EMMC',
+            # the BAM path of msm_sdcc (q20_emmc_dma=, q20_wifi_dma=): both Android configurations since
+            # fork patches 0180 and 0181
+            'MMC_MSM_SPS_SUPPORT')] + [
         # the test aids of the test configuration, and what the release configuration has instead
         'CONFIG_Q20_INPUT_LOG=y' if devmem else '# CONFIG_Q20_INPUT_LOG is not set',
         'CONFIG_Q20_TMPFS_USER_XATTR=y' if devmem else '# CONFIG_Q20_TMPFS_USER_XATTR is not set',
@@ -141,6 +144,9 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
         # WFI after the SPM check (q20_idle=): both Android configurations since fork patch 0131
         'CONFIG_Q20_IDLE=y',
+        # the screen-off idle set (q20_screenoff=, q20_cpufreq=): both Android configurations since fork patch
+        # 0203, the test configuration since patch 0125 and ff95932 (2026-12-12, verified on a phone)
+        'CONFIG_Q20_SCREENOFF=y', 'CONFIG_Q20_CPUFREQ_MUX=y',
         # sound (q20_audio=, q20_audio_amp=): both Android configurations since kernel patch 0148
         'CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PLAY=y',
         # the torch and the charge supervisor (q20_torch=, q20_charge=): both Android configurations since kernel patches
@@ -149,6 +155,10 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the camera options a q20_cam= word would need
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
+        # the modem (q20_modem=) and the voice driver (q20_audio_voice=): the test configuration only, since
+        # fork patches 0162 and 0172; the release boot configurations carry neither word
+        'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
+        'CONFIG_SND_SOC_VOICE=y' if devmem else '# CONFIG_SND_SOC_VOICE is not set',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder
@@ -675,7 +685,7 @@ class Accepted(unittest.TestCase):
                          ROOT, 'devices', 'classic', 'boot', 'development-emmc.json'))).hexdigest()):
             self.assertIn(line + '\n', info)
         words = [line for line in info.splitlines() if line.startswith('emmc_command_line=')][0].split()
-        for word in ('q20_emmc=rw', 'q20_sd=off', 'androidboot.q20.usb=acm', 'q20_park=0xbff7b000'):
+        for word in ('q20_emmc=rw', 'q20_sd=off', 'androidboot.q20.usb=acm-first', 'q20_park=0xbff7b000'):
             self.assertIn(word, words)
         self.assertIn('NOTE: no build record of the eMMC images', output)
         self.assertIn('open to anyone with a USB cable', output)
@@ -1191,7 +1201,9 @@ class Refused(unittest.TestCase):
             with open(os.path.join(patches, name), encoding='utf-8', errors='replace') as patch:
                 values += [int(found.group(1)) for found in re.finditer(
                     r'(?m)^\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]+)[ \t]*$', patch.read())]
-        self.assertTrue(values and values[0] == 64, values)
+        # the introduction (patch 0081) was raised from 64 to 256 by 9bf34fe, so every
+        # value the series gives is 256
+        self.assertTrue(values and values[0] == 256 and values[-1] == 256, values)
         self.assertEqual(assemble.fence_entries(ROOT), values[-1])
         for flavour_name in ('dev', 'standard'):
             status, output, out = run(flavour_name, emmc=True)
