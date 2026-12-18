@@ -446,6 +446,9 @@ SWITCH_OPTIONS = {
     'q20_charge': (('Q20_CHARGE',), ('off',)),
     'q20_standby': (('Q20_STANDBY',), ('off',)),
     'q20_modem': (('Q20_MODEM',), ('off',)),
+    'q20_modem_allow': (('Q20_MODEM',), ('off',)),
+    'q20_diag': (('Q20_MODEM',), ('off',)),
+    'q20_rtc': (('RTC_DRV_Q20',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -731,6 +734,26 @@ def check(blob, opt):
     _md = [w.split('=', 1)[1] for w in words if w.startswith('q20_modem=')]
     if _md and _md[-1] not in ('off', 'cntl', 'data', 'dataearly'):
         errs.append('q20_modem must be off, cntl, data or dataearly: q20_modem=%s' % _md[-1])
+    # q20_modem_allow= (fork patch 0191): off, or comma-separated wms, voice, mode and ims: the QMI messages
+    # that pass the kernel's allow-list beside the ones the RIL needs.
+    _ma = [w.split('=', 1)[1] for w in words if w.startswith('q20_modem_allow=')]
+    if _ma and _ma[-1] != 'off':
+        for _mw in _ma[-1].split(','):
+            if _mw not in ('wms', 'voice', 'mode', 'ims'):
+                errs.append('q20_modem_allow takes off, or comma-separated wms, voice, mode and ims: '
+                            'q20_modem_allow=%s' % _ma[-1])
+                break
+    # q20_diag= (fork patch 0196): on or off; on adopts the DIAG channels of the SMEM channel table as
+    # /dev/q20diagcntl and /dev/q20diag (raw streams, behind q20_modem=).
+    _dg = [w.split('=', 1)[1] for w in words if w.startswith('q20_diag=')]
+    if _dg and _dg[-1] not in ('on', 'off'):
+        errs.append('q20_diag must be on or off: q20_diag=%s' % _dg[-1])
+    # q20_rtc= (fork patch 0197): off keeps the PMIC RTC driver from registering, on is the default
+    # (RTC_HCTOSYS takes the wall clock from the RTC at boot either way); the driver is in the test
+    # configuration only, so a word that names it belongs on a test kernel.
+    _rt = [w.split('=', 1)[1] for w in words if w.startswith('q20_rtc=')]
+    if _rt and _rt[-1] not in ('on', 'off'):
+        errs.append('q20_rtc must be on or off: q20_rtc=%s' % _rt[-1])
     # q20_audio_voice= (fork patches 0169-0172, upstream's 0125-0128): on or off; on acts only together with q20_audio=play (the sound card), the kernel
     # takes the last word of each.
     _vo = [w.split('=', 1)[1] for w in words if w.startswith('q20_audio_voice=')]
@@ -1497,6 +1520,18 @@ def cmd_selftest(_args):
        and errs_of(b, 'q20_modem=off', kernel_cfg=kc()) == [] and errs_of(b, 'q20_modem=cntl', kernel_cfg=kc())
        and errs_of(b, 'q20_modem=dataearly', kernel_cfg=kc('Q20_MODEM')) == []
        and errs_of(b, 'q20_modem=on', kernel_cfg=kc('Q20_MODEM')), 'q20_modem: off, cntl, data, dataearly; needs CONFIG_Q20_MODEM; other values refused')
+    ok(errs_of(b, 'q20_modem_allow=ims', kernel_cfg=kc()) and errs_of(b, 'q20_diag=on', kernel_cfg=kc()),
+       'q20_modem_allow= and q20_diag= without CONFIG_Q20_MODEM')
+    ok(errs_of(b, 'q20_modem_allow=off q20_diag=off', kernel_cfg=kc()) == []
+       and errs_of(b, 'q20_modem_allow=wms,voice,mode,ims q20_diag=on', kernel_cfg=kc('Q20_MODEM')) == [],
+       'q20_modem_allow=off and q20_diag=off without the option; the four words and on with it')
+    ok(errs_of(b, 'q20_modem_allow=sms', kernel_cfg=kc('Q20_MODEM'))
+       and errs_of(b, 'q20_modem_allow=wms,sms', kernel_cfg=kc('Q20_MODEM'))
+       and errs_of(b, 'q20_diag=yes', kernel_cfg=kc('Q20_MODEM')), 'an unknown q20_modem_allow word, a bad q20_diag value')
+    ok(errs_of(b, 'q20_rtc=off', kernel_cfg=kc()) == [] and errs_of(b, 'q20_rtc=on', kernel_cfg=kc('RTC_DRV_Q20')) == []
+       and errs_of(b, 'q20_rtc=on', kernel_cfg=kc())
+       and errs_of(b, 'q20_rtc=yes', kernel_cfg=kc('RTC_DRV_Q20')),
+       'q20_rtc: off without the driver, on with CONFIG_RTC_DRV_Q20, on without it and a bad value refused')
     ok(any('gpu part is gone' in x for x in errs_of(b, 'q20_screenoff=on q20_standby=mmfab,gpu'))
        and errs_of(b, 'q20_screenoff=on q20_standby=gpu'), 'q20_standby naming the removed gpu part')
     ok(any('mmfab' in w for w in check(encode(b, 'q20_screenoff=on q20_standby=mmfab'), base)[1]), 'q20_standby=mmfab without q20_mmfab= warns')
