@@ -1,0 +1,77 @@
+From bae53bbc7630e82a647f0055700c04fccc87bfd0 Mon Sep 17 00:00:00 2001
+From: builder <builder@bb2droid>
+Date: Fri, 18 Dec 2026 09:02:46 +0000
+Subject: [PATCH] ARM: msm: Q20: screen-off idle in the release kernel
+ (q20_screenoff=on, q20_cpufreq=on)
+
+The screen-off idle set stays what it is: patch 0124 (slower polls while the backlight is at 0) and patch 0188 (both cores at 384 MHz while the panel is dark).  What changes is where it builds: q20_android_defconfig takes it too, which is what the boot configurations devices/classic/boot/default.json and default-emmc.json have needed since they were given the two words on 2026-12-18.
+
+q20_android_defconfig is not the test configuration: it builds no built-in initramfs (CONFIG_INITRAMFS_SOURCE is empty), so both options drop their test-ramdisk dependency the way patch 0151 did for Q20_CHARGE and patch 0150 for Q20_TORCH, and the prompt no longer calls either a test aid.
+
+No code changes.  With the options off the hooks in the drivers that poll compile to what they were (q20_screenoff.h); with them on the code is the code the test configuration has run since ff95932 (2026-12-12, the development configurations on a phone: the words verified there).  q20_android_defconfig itself has not been booted on a phone: every kernel booted on this device so far used q20_android_test_defconfig, where the set has run with the development boot configurations since that date.
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 61732b3..34bdae8 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -471,3 +471,10 @@ CONFIG_MSM_VIDC=y
+ CONFIG_MSM_VIDC_1080P=y
+ CONFIG_MSM_VIDC_VDEC=y
+ CONFIG_MSM_VIDC_VENC=y
++
++# the screen-off idle set (patches 0124 and 0188): slower polls while the backlight
++# is at 0, and 384 MHz on both cores while the screen is off.  The test configuration
++# has had both since patches 0125 and ff95932 (2026-12-12, verified on a phone), and
++# the development boot configurations carry the two words since then.
++CONFIG_Q20_SCREENOFF=y
++CONFIG_Q20_CPUFREQ_MUX=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index c10b67b..96fddd1 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1680,8 +1680,8 @@ config Q20_CAMERA_CAPTURE
+ 	  See arch/arm/mach-msm/board-q20-camera-capture.c.
+ 
+ config Q20_CPUFREQ_MUX
+-	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	bool "Q20: Krait clock switch between HFPLL and PLL8"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && ARCH_MSM_KRAIT
+ 	help
+ 	  Builds board-q20-cpufreq.c.  With q20_cpufreq=on on the command
+@@ -1692,13 +1692,16 @@ config Q20_CPUFREQ_MUX
+ 	  secondary mux to AUX once, the primary mux per switch, each write
+ 	  read back.  No voltage, HFPLL, L2, RPM, SPM or PLL vote write; the
+ 	  core stays at the voltage BB10 left, which is above what 384 and
+-	  756 MHz need.  No cpufreq driver is registered.  For bringing up
+-	  CPU clock scaling only: visible only with the test initramfs built
+-	  in.  See arch/arm/mach-msm/board-q20-cpufreq.c.
++	  756 MHz need.  No cpufreq driver is registered: this device has no
++	  cpufreq table, and the clock multiplexer is the only frequency
++	  actuator that exists.  With q20_cpufreq=on both cores run at 384 MHz
++	  while the screen is off and go back when it comes on, remembering
++	  the clock the screen-off found; a failed read-back refuses the
++	  switch.  See arch/arm/mach-msm/board-q20-cpufreq.c.
+ 
+ config Q20_SCREENOFF
+-	bool "Q20: slower polls while the screen is blanked (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	bool "Q20: slower polls while the screen is blanked"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC
+ 	help
+ 	  Builds board-q20-screenoff.c.  With q20_screenoff=on on the
+@@ -1710,8 +1713,7 @@ config Q20_SCREENOFF
+ 	  backlight comes back and for 5 s after a key.  The watchdog pets
+ 	  are not changed; nothing here touches hardware.  Without the
+ 	  option the hooks in those drivers compile to what they were.
+-	  /proc/q20_screenoff (root).  For bringing up screen-off idle only:
+-	  visible only with the test initramfs built in.  See
++	  /proc/q20_screenoff (root).  See
+ 	  arch/arm/mach-msm/board-q20-screenoff.c.
+ 
+ config Q20_CHARGE
+-- 
+2.7.4
+
