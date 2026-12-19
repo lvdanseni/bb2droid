@@ -42,7 +42,32 @@ $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
 # no frequency scaling to hide that. The price is a larger odex of clean, evictable pages
 # (docs/performance-research.md, item 9).
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
-PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
+# Apps compiled in full in the image. Android 11 compiles an app of the image only when it is listed
+# here or brings a profile; every other one gets the filter "quicken", which leaves its code to the
+# interpreter and the JIT (build/soong/dexpreopt/dexpreopt.go), and compiled code made on the phone
+# later (the idle job, a night on the charger) is thrown away by every new system image. LineageOS
+# lists SystemUI and Trebuchet (vendor/lineage/config); this adds the home, Mora 10 Launcher, and the
+# apps a user touches most with the providers behind them: Settings and its search, the input
+# method, the file picker, the installer dialogs, contacts and their provider, clock, calculator,
+# the browser and the WebView, the LineageOS settings, the Bluetooth app. Telephony apps are left as
+# they are. Price: more space in the system image (the 0.2.2 image had 211 MiB free) and a longer
+# build. The list is upstream's of its 12L tree (2ea6d6b), with Mora 10 Launcher added.
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    SystemUI \
+    Mora10Launcher \
+    Settings \
+    SettingsIntelligence \
+    LatinIME \
+    DocumentsUI \
+    PackageInstaller \
+    Contacts \
+    ContactsProvider \
+    DeskClock \
+    ExactCalculator \
+    Jelly \
+    Q20WebView \
+    LineageParts \
+    Bluetooth
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 
@@ -70,9 +95,11 @@ PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
 # checks the switches and the signing keys against it and passes the name in BB2DROID_FLAVOUR.
 # A build started without it (a plain `m` in the source tree) is dev.
 #   - ro.vendor.q20.flavour in /vendor/build.prop (flavour/<name>.prop, added by BoardConfig.mk).
-#     init.classic.rc and init.classic.usb.rc take their defaults from it (stay awake, setup
-#     wizard, debugfs, and whether the USB root shell, the logcat copy into the kernel log and the
-#     GL test may start at all), and tools/release/assemble.py reads it back from the image.
+#     init.classic.rc takes its defaults from it (stay awake, setup wizard, debugfs), and
+#     tools/release/assemble.py reads it back from the image.
+#   - rootdir/etc/init.classic.dev.rc (dev only, "Ramdisk and init" below): the services only the
+#     dev flavour starts (the USB root shell and its watcher, the logcat copy into the kernel log,
+#     the GL test). A standard image has no such service.
 #   - ro.lockscreen.disable.default=true (dev only, /system/build.prop): the lock screen is off
 #     after a fresh installation, and Swipe, PIN, password and pattern stay selectable.
 #   - standard refuses Q20_FIRMWARE_IN_IMAGE=true (below) and a build without own signing keys.
@@ -146,6 +173,17 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.rc \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/ueventd.rc
+
+# The dev flavour's root helpers: every service of the device tree that only the dev flavour starts
+# is defined in this file, and only a dev image gets it. init.classic.rc imports it by name; in a
+# standard image the import finds no file, so init knows no such service there and nothing can
+# ask it to start one (a property condition on the action alone would leave the service
+# definition in the image, within reach of "setprop ctl.start"). From upstream's 12L tree
+# (meowingwhitey/bb2droid 0217f42).
+ifeq ($(BB2DROID_FLAVOUR),dev)
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/etc/init.classic.dev.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.dev.rc
+endif
 
 # Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the firmware-import,
 # data-prep, data-check and wifi-mac steps of init.classic.rc).

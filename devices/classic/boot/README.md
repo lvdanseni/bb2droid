@@ -75,7 +75,7 @@ names another. The serial tools (`tools/serial`, and `watch.sh`, `serial-cmd.sh`
 `serial-push.sh` of `tools/host-run`) talk to the USB root shell, so they need a bundle made
 from `development.json` and a `dev` image.
 
-What `default.json` does on the USB port: the action in `init.classic.usb.rc` that sets up
+What `default.json` does on the USB port: the action in `init.classic.dev.rc` that sets up
 the serial gadget and starts the shell is tied to `androidboot.q20.usb=acm` (or `acm-first`)
 and does not run; the shell service stays disabled and its watcher is not started. The port is then
 handled by the ordinary Android USB rules (adb or MTP as the system's USB setting says).
@@ -110,6 +110,39 @@ the command line of `development.json` with three more words: `q20_touch=on,debu
 only the test kernel can do; `q20_clkmeas=on` has no effect next to `q20_mmfab=`, which makes
 the same `/proc` file.
 
+### adb beside the serial shell
+
+With `development.json` and a `dev` image the port starts as the serial port alone (USB ID
+`0525:a4a7`), because that works before `/data` is mounted and adbd cannot run that early. When
+the serial shell froze there was no second way into the phone. So at init's `zygote-start`, the
+first point at which adbd can run, `q20-boot.sh acm-adb` starts adbd and switches the gadget to
+serial port + adb (`0525:a4ab`). The port enumerates again once, and the terminal on the serial
+port gets a fresh shell (it does at that point anyway). When adbd is not ready within 15
+seconds, the serial port comes back alone.
+
+- adb needs **no authorisation** (the debug ramdisk) and adbd **runs as root**: `adb shell` is a
+  root shell and `adb root` answers that it already is. `adb unroot` restarts adbd as `shell`;
+  `adb root` is then LineageOS's "Rooted debugging" switch again (Settings → System → Developer
+  options), or `setprop service.adb.root 1; setprop ctl.restart adbd` in the serial shell.
+- Every restart of adbd takes the whole port off the bus for a moment, the serial port included.
+- `androidboot.q20.acmadb=0` on the command line keeps the serial port alone, as before.
+- The watcher (`q20-acm-guard`, off with `androidboot.q20.acmguard=0`) restores whichever of the
+  two configurations is meant, at most five times per boot. When adbd is gone for more than one
+  ten-second poll (stopped by switching "USB debugging" off, for example), it puts the serial
+  port back alone and leaves it so until the next boot. A configuration typed in by hand is
+  put back as well: stop the watcher first (`stop q20-acm-guard`).
+- `stop`, `restart` and `ctl.restart` did nothing on images built before 2026-12-17 (init could
+  not find a service's processes; see the changelog). On those, end the process with `kill`
+  instead. Images with the process group mount in `init.classic.rc` are expected to stop
+  services; that has not run on a phone from boot.
+- macOS showed the serial port under the same name with adb beside it, so the serial tools need
+  no change.
+
+**What has run on a phone** (2026-12-17): the same steps typed into the serial shell after boot
+had completed; `adb devices`, `adb shell` and `adb push` worked and the serial port kept
+answering. The init rule, the helper, adbd as root and the watcher's part have only been
+checked on the computer (`android/hosttest`).
+
 ## Kernel command-line switches
 
 Switches named `q20_*`, `board_q20_*` and `kgsl.*` are read by the kernel
@@ -122,7 +155,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | Switch | What it does | What it weakens |
 |---|---|---|
 | `androidboot.q20.usb=acm` (only in `development.json`) | The USB port becomes a serial port (CDC ACM) instead of adb/MTP, and init runs a shell on it as root, restarted whenever it exits. `dev` images only; a `standard` image ignores the switch | **Root shell without any authentication** for whoever connects a USB cable, also before `/data` is mounted and while the screen is locked |
-| `androidboot.q20.usb=acm-first` (in the two development files since 2026-12-15; [docs/hardware/usb.md](../../../docs/hardware/usb.md)) | The same root shell on a serial port that stays the first USB function, followed by what Android's USB settings choose (MTP, PTP, MIDI, adb). `dev` images only; a `standard` image ignores the switch | The same as `acm` |
+| `androidboot.q20.usb=acm-first` (in the two development files since 2026-12-15; [docs/hardware/usb.md](../../../docs/hardware/usb.md)) | The same root shell on a serial port that stays the first USB function, followed by what Android's USB settings choose (MTP, PTP, MIDI, adb). `dev` images only; a `standard` image ignores the switch | The same as `acm`, plus **adb without authentication, as root** from the moment adbd runs |
 | `androidboot.selinux=permissive` | SELinux logs denials and blocks nothing (honoured on userdebug builds) | Mandatory access control is off |
 | `androidboot.verifiedbootstate=orange` | Reports the device as unlocked. Nothing verifies the images on this phone. Init then also accepts the debug properties of a debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py`) | No verified boot; enables the debug ramdisk's weakenings |
 | `androidboot.q20.data=sd` (not in `development-emmc.json`) | `/data` is partition 4 of the microSD card (formatted on first use when its first 4 KiB are zero). `ram` would use a tmpfs | User data is **not encrypted**, on a removable card |
@@ -173,7 +206,7 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `q20_fb=takeover` | Takes over the panel as BB10 left it (no panel reset), draws the boot picture and creates the framebuffer device. Accepted: `off`, `takeover`, `reinit`, `snap`, `manual` |
 | `fbcon=map:9` | Standard kernel switch: maps the text console to a framebuffer that does not exist, so that it never draws over the screen |
 | `q20_gpu=kgsl` | Brings up the Adreno 225 and registers the kgsl and ION devices. Accepted: `off`, `probe`, `kgsl`, `manual` |
-| `q20_gpu_mhz=192` | GPU core clock of 192 MHz instead of 128 MHz, only when the core voltage reads high enough |
+| `q20_gpu_mhz=192` | GPU core clock of 192 MHz instead of 128 MHz, only when the core voltage reads high enough. Accepted: `128`, `192`, and `200`, `228`, `266`, `320`, `400`, which start a second clock source (PLL2) and keep it running; those five have not run on a phone yet. See "GPU core clock" in [kernel/msm8960/README.md](../../../kernel/msm8960/README.md); with the test kernel and the `dev` image a rate can also be set after boot and kept across boots with the property `persist.vendor.q20.gpu_mhz` ("GPU clock rate kept across boots" there) |
 | `kgsl.mmutype=gpummu` | The GPU uses its own MMU instead of the IOMMU |
 | `kgsl.perprocess=1` | One GPU page table per process instead of one shared by all (stronger isolation) |
 | `board_q20_display.flip=4` | Reserves four scan-out buffers so that the composer can page-flip instead of copying |
@@ -332,13 +365,14 @@ screen is blanked", says what each part reads and writes).
 |---|---|
 | `q20_kbl=auto` | Keyboard backlight: on with a key press, a touch on the screen or screen-on, off a few seconds later. Accepted: `off`, `auto`, `hal`. `q20_kbl_touch=off` leaves the touches out |
 | `q20_vib=on` | Vibrator |
-| `q20_led=probe` | Notification LED; not in these files yet. `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186), not yet confirmed on a phone. Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
+| `q20_led=on` | Notification LED, driven by Android's lights HAL (`lights.msm8960`) for notifications (fork: in these files since 0.3.1, run on the phone on 2026-12-18; upstream's are without it). `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186). Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
 | `q20_sensors=on` | Accelerometer, gyroscope, magnetometer, light and proximity sensors, holster switch. Accepted: `off`, `probe`, `on` |
 | `q20_batt=on,rt` | Battery gauge and charger status (read-only), with a shutdown request when the cell stays below its low-voltage limit; `rt` adds the charger's live status |
 | `q20_thermal=on` | Shutdown and emergency restart on over-temperature of the SoC or the battery |
-| `q20_rail_pmic=on` | Reads one PMIC regulator setting, used for the 192 MHz GPU clock check |
+| `q20_rail_pmic=on` | Reads one PMIC regulator setting, used for the voltage check of a GPU clock above 128 MHz |
 | `q20_suspend=` (not in these files) | `never` (default) makes the kernel refuse suspend. `test[,<s>][,auto]`, test kernel only: the bounded test suspend, at most `<s>` seconds per `echo mem > /sys/power/state` ([`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), [`docs/hardware/suspend.md`](../../../docs/hardware/suspend.md)). `allow` has never been tried |
 | `androidboot.q20.pwrkey=sleep` | The power key turns the screen off and locks; without it the key only wakes the screen |
+| `androidboot.q20.acmadb=0` | With `androidboot.q20.usb=acm`: keep the serial port alone, without adb beside it ("adb beside the serial shell" above). `dev` images only; in neither file |
 | `androidboot.q20.stayon=0` | In the development files only. After every boot it puts the stay-awake settings back to the stock values: no staying awake while powered, screen time-out 60 s. Without the switch a `dev` image keeps the screen on while powered (`1`) and a `standard` image leaves the user's settings alone (`keep`). The release files had the word until 2026-12-11; with it, a time-out chosen in Settings lasted only until the next start |
 
 ### Android identity and set-up

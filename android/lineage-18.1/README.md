@@ -49,7 +49,7 @@ the fork's launcher, and the CAF audio HAL (for images with sound):
 | Path | Source |
 |---|---|
 | `kernel/sony/msm8x60` | `LineageOS/android_kernel_sony_msm8x60` at `e52cfeafb72d86941552af50afeb21407fb96778` (the base of `kernel/msm8960`), with upstream's patch `android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch` |
-| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `bf3bd94e9767dd36a687bd17c031dd57e6c743f2`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
+| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `7d973e963bfe56f3a6baaa29535bac6a272c1cc1`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
 | `hardware/qcom-caf/msm8960/audio` | `LineageOS/android_hardware_qcom_audio` at `7d62e7d4ccbd600b09210c51bd2ab44853b484de` (branch `lineage-18.1-caf-msm8960`), pinned through the local manifest [`q20-audio-hal.xml`](q20-audio-hal.xml); needed only for images with `Q20_AUDIO_HAL=caf` |
 
 The official 18.1 projects (system/bpf, system/netd, art, frameworks/native,
