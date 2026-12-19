@@ -150,7 +150,7 @@ class CallNet(fake_ims.Pcscf):
         self.given = '<sip:orig%sscscf.%s;lr>' % (AT, DOMAIN)       # what the 200 gives for new requests
         self.extra_200 = ['Service-%s: %s' % (RT, self.given)]
         self.rr = ['<sip:%s:5060;lr>' % FAR, '<sip:mid%s%s:5070;lr;ft=a1>' % (AT, FAR),
-                   '<sip:edge%s%s:%d;lr;pcscf0>' % (AT, LOOPBACK, self.port_ps)]
+                   '<sip:edge%s%s:%d;lr;pcscf0>' % (AT, self.uri_host, self.port_ps)]
         self.drop, self.swap, self.held = set(drop), set(swap), None
         self.media, self.media_rtcp = self.media_pair()
         self.extra[self.media] = self.on_rtp
@@ -216,8 +216,8 @@ class CallNet(fake_ims.Pcscf):
         self.check(req.first == 'REGISTER sip:%s SIP/2.0' % self.home, stage + ': request line')
         self.check(req.one('security-verify') == self.security_server(), stage + ': Security-Verify')
         self.check(src_port == c['port-c'], stage + ': sent from the protected client port in use')
-        self.check(re.fullmatch(r'SIP/2\.0/%s 127\.0\.0\.1:%d;branch=z9hG4bK[0-9a-f]{16};rport'
-                                % (transport.upper(), c['port-s']), req.one('via')) is not None, stage + ': Via')
+        self.check(re.fullmatch(r'SIP/2\.0/%s %s:%d;branch=z9hG4bK[0-9a-f]{16};rport'
+                                % (transport.upper(), self.sent_by, c['port-s']), req.one('via')) is not None, stage + ': Via')
         self.check(req.get('user-agent') == ([] if self.agent is None else [self.agent]), stage + ': User-Agent')
         self.nc += 1
         self.check_digest(req, stage, self.challenges[-1][1], '%08x' % self.nc)
@@ -254,8 +254,8 @@ class CallNet(fake_ims.Pcscf):
         self.log.append(method)
         self.check(where == 'protected' and src_port == c.get('port-c'),
                    method + ': not from the protected client port to the protected server port')
-        self.check(re.fullmatch(r'SIP/2\.0/%s 127\.0\.0\.1:%d;branch=z9hG4bK[0-9a-f]{16};rport'
-                                % (transport.upper(), c.get('port-s', 0)), req.get('via')[0]) is not None, method + ': Via')
+        self.check(re.fullmatch(r'SIP/2\.0/%s %s:%d;branch=z9hG4bK[0-9a-f]{16};rport'
+                                % (transport.upper(), self.sent_by, c.get('port-s', 0)), req.get('via')[0]) is not None, method + ': Via')
         agreed = method not in ('ACK', 'CANCEL')
         self.check(req.get('security-verify') == ([self.security_server()] if agreed else []) and
                    req.get('require') == (['sec-agree'] if agreed else []) and
@@ -281,7 +281,8 @@ class CallNet(fake_ims.Pcscf):
         return False
 
     def preloaded(self):
-        first = '<sip:%s:%d;lr%s>' % (LOOPBACK, self.port_ps, ';transport=TCP' if self.transport == 'tcp' else '')
+        hop = '0.0.0.0' if self.family == socket.AF_INET6 else fake_ims.LOOPBACK
+        first = '<sip:%s:%d;lr%s>' % (hop, self.port_ps, ';transport=TCP' if self.transport == 'tcp' else '')
         return [first, self.given]
 
     def in_dialog(self, req, what):
@@ -294,14 +295,14 @@ class CallNet(fake_ims.Pcscf):
         """A request of the network to the phone's protected server port."""
         port = self.client['port-s']
         if over == 'udp':
-            self.pc.sendto(raw, (LOOPBACK, port))
+            self.pc.sendto(raw, (self.host, port))
             return
         s = self.down
         if s is None or s not in self.conns:         # one connection from the P-CSCF's protected client port
-            s = self.down = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s = self.down = socket.socket(self.family, socket.SOCK_STREAM)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((LOOPBACK, self.port_pc))
-            s.connect((LOOPBACK, port))
+            s.bind((self.host, self.port_pc))
+            s.connect((self.host, port))
             self.conns[s] = ('to-phone', b'')
         s.sendall(raw)
 
@@ -355,7 +356,9 @@ class CallNet(fake_ims.Pcscf):
         if self.mode_set is not None:
             fmtp += ';mode-set=' + ','.join(str(m) for m in self.mode_set)
         rate = 16000 if wb else 8000
-        lines = ['v=0', 'o=- 1 1 IN IP4 ' + LOOPBACK, 's=-', 'c=IN IP4 ' + LOOPBACK, 't=0 0',
+        aff = 'IN IP6' if self.family == socket.AF_INET6 else 'IN IP4'
+        addr = self.host
+        lines = ['v=0', 'o=- 1 1 ' + aff + ' ' + addr, 's=-', 'c=' + aff + ' ' + addr, 't=0 0',
                  'm=audio %d RTP/AVP %d %d' % (self.media.getsockname()[1], pt, dtmf), 'b=AS:41', 'b=RS:0', 'b=RR:2500',
                  'a=rtpmap:%d %s/%d' % (pt, 'AMR-WB' if wb else 'AMR', rate), 'a=fmtp:%d %s' % (pt, fmtp),
                  'a=rtpmap:%d telephone-event/%d' % (dtmf, rate), 'a=fmtp:%d 0-15' % dtmf, 'a=ptime:%d' % self.ptime,
@@ -369,8 +372,9 @@ class CallNet(fake_ims.Pcscf):
         self.check(req.one('to') == '<%s>' % self.target, 'INVITE: To')
         self.check(req.get(RT.lower()) == self.preloaded(), 'INVITE: the proxies')
         tcp = ';transport=tcp' if self.transport == 'tcp' else ''
-        self.check(re.fullmatch(r'<sip:[^@>]+@127\.0\.0\.1:%d%s>;%s;\+sip\.instance="<urn:[^>]+>"'
-                                % (c['port-s'], tcp, re.escape(ICSI)), req.one('contact')) is not None, 'INVITE: Contact')
+        self.check(re.fullmatch(r'<sip:[^@>]+@%s:%d%s>;%s;\+sip\.instance="<urn:[^>]+>"'
+                                % (self.sent_by, c['port-s'], tcp, re.escape(ICSI)), req.one('contact')) is not None,
+                   'INVITE: Contact')
         want = {'accept-contact': '*;' + ICSI, 'p-preferred-identity': '<%s>' % self.impu,
                 'p-preferred-service': 'urn:urn-7:3gpp-service.ims.icsi.mmtel', 'p-early-media': 'supported',
                 'supported': 'timer, 100rel', SE.lower(): '1800', 'min-se': '90',
@@ -380,8 +384,11 @@ class CallNet(fake_ims.Pcscf):
             self.check(req.get(name) == [value], 'INVITE: ' + name)
         self.check(req.get('privacy') == ([] if self.privacy is None else [self.privacy]), 'INVITE: Privacy')
         sdp = req.body.decode().split('\r\n')
-        self.check(sdp[-1] == '' and sdp[0] == 'v=0' and re.fullmatch(r'o=- \d+ \d+ IN IP4 127\.0\.0\.1', sdp[1])
-                   is not None and sdp[2:6] == ['s=-', 'c=IN IP4 ' + LOOPBACK, 'b=AS:49', 't=0 0'], 'INVITE: SDP head')
+        aff = 'IN IP6' if self.family == socket.AF_INET6 else 'IN IP4'
+        addr_literal = fake_ims.LOOPBACK6_LONG if self.family == socket.AF_INET6 else self.host
+        addr_pat = re.escape(addr_literal)
+        self.check(sdp[-1] == '' and sdp[0] == 'v=0' and re.fullmatch(r'o=- \d+ \d+ ' + aff + ' ' + addr_pat, sdp[1])
+                   is not None and sdp[2:6] == ['s=-', 'c=' + aff + ' ' + addr_literal, 'b=AS:49', 't=0 0'], 'INVITE: SDP head')
         m = re.fullmatch(r'm=audio (\d+) (.*)', sdp[6])
         self.check(m is not None and [m.group(2)] + sdp[7:-1] == offer_lines(self.nb_only), 'INVITE: SDP media')
         self.phone_rtp = int(m.group(1)) if m else 0

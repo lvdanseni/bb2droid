@@ -132,6 +132,7 @@ class CallTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'output.txt'), 'w') as f:      # kept for reading after a failure
             f.write(out)
         self.check_output(p.returncode, out, p.stderr)
+        if self.pcscf.errors: print('FULL_ERRORS', self.pcscf.errors)
         self.assertEqual(self.pcscf.errors, [], out)
         self.assertEqual(p.returncode, rc, out)
         return out
@@ -254,6 +255,39 @@ class CallTest(unittest.TestCase):
         self.check_policy()
 
     # --- calls -----------------------------------------------------------------------------------
+    # --- IPv6 call (route 2) --------------------------------------------------------------------
+    def test_call_over_ipv6(self):
+        """A full AMR-WB call where SIP, SDP and RTP/RTCP all use IPv6 loopback.
+
+        The settings file has the IMS APN's IPv6 address and the P-CSCF's
+        IPv6 address, -6 selects that family, and the called party answers
+        with c=IN IP6. The RTP that comes back must be accepted and decoded.
+        """
+        self.write_env(dns=False, pco=['IPV6=' + fake_ims.LOOPBACK6_LONG, 'PREFIX6=64',
+                                       'PCSCF6=' + fake_ims.LOOPBACK6, 'PCSCF4=',
+                                       'PCSCF_FQDN='])
+        data = fake_call.make_file(True, [2] * 20 + [9, 15, 15, 9] + [0, 1, 2] * 4)
+        _, frames = fake_call.storage_frames(data)
+        back = os.path.join(self.dir, 'back6.amr')
+        out = self.run_tool('-6', '-T', 'udp', '-l', '2',
+                            '-c', self.file('number6', NUMBER.encode() + bytes([10])),
+                            '-s', self.file('speech6.awb', data), '-r', back,
+                            target='tel:' + NUMBER, v6=True)
+        self.assertEqual(self.pcscf.log, ['SUBSCRIBE', 'INVITE', 'ACK', 'BYE'])
+        self.assertEqual(self.stages(), ['initial', 'protected', 'deregister'])
+        n = self.check_sent(frames, True, 1, least=40)
+        self.check_received(back, frames, True, 1, n)
+        self.assertGreaterEqual(len(self.pcscf.rtcp), 1)
+        self.lines_in(out, 'IMSC ipv6 register_over=ipv6 address=yes pcscf6=1 '
+                      'after_401=stops_no_sas_over_ipv6',
+                      'IMSC sdp answer=ok codec=amr-wb payload_type=116 octet_align=1 mode_set=not_given ptime=20 '
+                      'maxptime=120 telephone_event=119 rtcp=yes',
+                      'IMSC RESULT rc=0 ok')
+        self.assertRegex(out, r'IMSC call outcome=answered status=200 ms=\d+ sdp=yes ack_sent=yes\n')
+        # The offer and the answer both carried IN IP6, never IN IP4.
+        self.assertNotIn('IN IP4', out)
+
+
     def test_call_octet_aligned_amr_wb(self):
         data = fake_call.make_file(True, [2] * 30 + [9, 15, 15, 9] + [0, 1, 2] * 4)
         _, frames = fake_call.storage_frames(data)
@@ -481,7 +515,7 @@ class CallTest(unittest.TestCase):
 
     def test_usage(self):
         bad = [[], ['-l', '0'], ['-l', '3601'], ['-w', '4'], ['-w', '181'], ['-c', 'relative'], ['-s', 'relative'],
-               ['-r', 'relative'], ['-l'], ['-c'], ['-6'], ['-p', '[::1]'], ['-S', 'extra'], ['-t', '4'], ['-T', 'sctp'], ['-b', '9'], ['-b'],
+               ['-r', 'relative'], ['-l'], ['-c'], ['-S', 'extra'], ['-t', '4'], ['-T', 'sctp'], ['-b', '9'], ['-b'],
                ['-j', '19'], ['-j', '401'], ['-f', 'relative'], ['-a', 'extra'], ['-n', '1']]
         for args in bad:
             p = subprocess.run([TOOL] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)

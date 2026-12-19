@@ -902,7 +902,7 @@ class DaemonTest(unittest.TestCase):
 
     def test_usage(self):
         for args in (['-u', 'relative'], ['-E', '12,,3'], ['-E', 'x'], ['-B', '0'], ['-O', 'root'], ['-X', ''],
-                     ['-c', 'file'], ['-s', 'Bad Name'], ['-M', '601'], ['-6'], ['-k'], ['--nothing']):
+                     ['-c', 'file'], ['-s', 'Bad Name'], ['-M', '601'], ['-k'], ['--nothing']):
             p = subprocess.run([TOOL] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
             out = p.stdout.decode()
             self.assertEqual((p.returncode, p.stderr), (2, b''), args)
@@ -932,7 +932,7 @@ def main():
     if not os.path.isdir(codecs) or not [n for n in os.listdir(codecs) if n.endswith('.o')]:
         subprocess.run(['sh', os.path.join(TOP, 'codecs.sh'), TOP, codecs, cc, '-O2'], check=True)
     objects = sorted(os.path.join(codecs, n) for n in os.listdir(codecs) if n.endswith('.o'))
-    subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-DIMS_REG_HOST', '-o', TOOL,
+    subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-DIMS_REG_HOST', '-o', TOOL,
                     os.path.join(TOP, 'imsd.c')] + objects + ['-lm'], check=True)
     unittest.main(verbosity=2)
 

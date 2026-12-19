@@ -369,6 +369,7 @@ class Pcscf(threading.Thread):
         self.family = socket.AF_INET6 if v6 else socket.AF_INET
         self.host = LOOPBACK6 if v6 else LOOPBACK
         self.sent_by = re.escape('[%s]' % LOOPBACK6_LONG if v6 else LOOPBACK)
+        self.uri_host = '[%s]' % LOOPBACK6_LONG if v6 else LOOPBACK
         self.requests = []       # every request, as a Msg
         self.udp, self.tcp, self.port = self.bind_pair()
         self.ps, self.ps_tcp, self.port_ps = self.bind_pair()
@@ -582,9 +583,10 @@ class Pcscf(threading.Thread):
         contact = self.check_common(req, stage)
         c = self.client or {}
         self.check(src_port == c.get('port-c'), stage + ': sent from the protected client port')
-        self.check(re.fullmatch(r'SIP/2\.0/%s 127\.0\.0\.1:%d;branch=z9hG4bK[0-9a-f]{16};rport'
-                                % (transport.upper(), c.get('port-s', 0)), via) is not None, stage + ': Via port-s')
-        self.check(re.match(r'<sip:[^@>]+@127\.0\.0\.1:%d(;transport=tcp)?>' % c.get('port-s', 0), contact) is not None,
+        self.check(re.fullmatch(r'SIP/2\.0/%s %s:%d;branch=z9hG4bK[0-9a-f]{16};rport'
+                                % (transport.upper(), self.sent_by, c.get('port-s', 0)), via) is not None,
+                   stage + ': Via port-s')
+        self.check(re.match(r'<sip:[^@>]+@%s:%d(;transport=tcp)?>' % (self.sent_by, c.get('port-s', 0)), contact) is not None,
                    stage + ': Contact port-s')
         self.check(req.one('security-verify') == self.security_server(), stage + ': Security-Verify')
         rand, xres, ck, ik = self.challenges[-1]
