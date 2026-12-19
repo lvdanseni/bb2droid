@@ -15,3 +15,6 @@ __pycache__/
 .DS_Store
 /out-emmc/
 /release-dev*/
+
+# Workspace metadata (not project code).
+.workbuddy/
