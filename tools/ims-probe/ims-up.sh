@@ -1,24 +1,30 @@
 #!/system/bin/sh
-# ims-up: bring up mobile data (rmnet0), the IMS data call (rmnet1) and imsd.
+# ims-up: bring up the IMS data call (rmnet3), its IPv6 routes and imsd.
 #
-# Solidified 2026-12-16 from the live Q20 session: China Telecom (46011),
-# IPv6-only IMS, the BB10-era stored profile 2 carries the P-CSCF request
-# flag, so the call is opened with -p 2 -K and imsd runs with -6.
+# Updated 2026-12-20 from the live VoLTE session:
+#   - the modem takes the IMS APN (stored profile 2) on DATA8_CNTL alone
+#     (/dev/smdcntl3); DATA6/7/9 control channels are rejected (error 14/204)
+#   - the call data lands on DMUX channel 3 = rmnet3 (kernel patch 0204)
+#   - table legacy_system is invisible to shell listings but must be
+#     populated by hand with the PDP prefix and link-local gateway
+#   - qmi-query must be killed once the env file is complete, otherwise
+#     imsd fails to open the UIM session (EBUSY)
+#   - imsd does not auto-reconnect: rerun this script after a modem reset
 #
-# Prerequisites (all verified live):
-#   binaries   /data/local/tmp/{qmi-query,imsd}        (tools/ims-probe/out/, tools/modem-sim)
-#   kernel     CONFIG_Q20_MODEM=y, q20_modem_allow contains ims
-#   APN        ctnet inserted and set preferred (rild data path, rmnet0)
-#   channels   smdcntl1 = QMI control (both data calls), smdcntl2 = imsd's QMI
+# Prerequisites (verified live):
+#   binaries   /data/local/tmp/{qmi-query,imsd}   (tools/ims-probe/out)
+#   kernel     q20_android_test_defconfig + patch 0204 (rmnet3 on ch3)
+#   mobile data rmnet0 is rild-built (data gating defaults to on since dev14)
 #
 # Run as root on the phone:  sh /data/local/tmp/ims-up.sh
+# Optional status check:     sh /data/local/tmp/ims-up.sh status
 
 TMP=/data/local/tmp
 MOD=/data/local/modem
 ENVF=$MOD/qmi-ims.env
 PID=$MOD/pids
-CTL=/dev/smdcntl1
-IMSCTL=/dev/smdcntl2
+CTL=/dev/smdcntl3
+RTTAB=legacy_system
 
 mkdir -p "$MOD" "$PID"
 
@@ -28,8 +34,7 @@ alive() {
     [ -n "$p" ] && [ -d "/proc/$p" ]
 }
 
-# The interface has a route (v4) / an address (v6).
-addr4() { grep -q " $1" /proc/net/route 2>/dev/null; }
+# The interface has an IPv6 global address.
 addr6() { grep -q "$1\$" /proc/net/if_inet6 2>/dev/null; }
 
 # The IMS env file has been written and carries the P-CSCF list.
@@ -61,41 +66,42 @@ killpid() {
     rm -f "$1"
 }
 
-echo "== 1. mobile data (rmnet0, apn ctnet)"
-if addr4 rmnet0; then
-    echo "   rmnet0 already up"
-else
-    killpid "$PID/data.pid"
-    runbg "$PID/data.pid" "$MOD/data.log" \
-        "$TMP/qmi-query" data -d "$CTL" -a ctnet -i rmnet0
-    if waitfor addr4 rmnet0 30; then
-        echo "   rmnet0 up"
-    else
-        echo "   TIMEOUT: no route on rmnet0, see $MOD/data.log"
-    fi
+if [ "$1" = "status" ]; then
+    "$TMP/imsd" -X status -W 8 -u "$MOD/imsd.sock"
+    exit $?
 fi
 
-echo "== 2. IMS data call (rmnet1, stored profile 2, -K PCSCF request)"
+echo "== 1. IMS data call (rmnet3, stored profile 2, DATA8_CNTL, -K PCSCF)"
 rm -f "$ENVF" "$ENVF.stop"
-if addr6 rmnet1; then
-    echo "   rmnet1 already has an address; restarting the call anyway for a fresh env"
-fi
 killpid "$PID/ims-call.pid"
 runbg "$PID/ims-call.pid" "$MOD/ims-call.log" \
-    "$TMP/qmi-query" data -d "$CTL" -p 2 -K -i rmnet1 -o "$ENVF" -H 600
+    "$TMP/qmi-query" data -d "$CTL" -p 2 -K -i rmnet3 -o "$ENVF" -H 600
 if waitfor env_ok 60; then
     echo "   env written: $(grep '^PCSCF6=' "$ENVF")"
 else
     echo "   TIMEOUT: no env/PCSCF6, see $MOD/ims-call.log"
     exit 1
 fi
+# qmi-query holds the UIM session; kill it or imsd will fail with EBUSY.
+killpid "$PID/ims-call.pid"
+waitfor addr6 rmnet3 30 || echo "   WARN: no global v6 address on rmnet3 yet"
+
+echo "== 2. IPv6 routes (table $RTTAB, hand-populated)"
+PREFIX6=$(sed -n 's/^PREFIX6=//p' "$ENVF")
+GATEWAY6=$(sed -n 's/^GATEWAY6=//p' "$ENVF")
+if [ -z "$PREFIX6" ] || [ -z "$GATEWAY6" ]; then
+    echo "   FAIL: PREFIX6/GATEWAY6 missing from env"; exit 1
+fi
+ip -6 route replace "$PREFIX6" dev rmnet3 table "$RTTAB"
+ip -6 route replace default via "$GATEWAY6" dev rmnet3 table "$RTTAB"
+echo "   $PREFIX6 via $GATEWAY6 on rmnet3"
 
 echo "== 3. imsd (IPv6)"
 if alive "$PID/imsd.pid"; then
     killpid "$PID/imsd.pid"
 fi
 runbg "$PID/imsd.pid" "$MOD/imsd.log" \
-    "$TMP/imsd" -6 -d "$IMSCTL" -e "$ENVF" -i rmnet1 -u "$MOD/imsd.sock"
+    "$TMP/imsd" -6 -d "$CTL" -e "$ENVF" -i rmnet3 -u "$MOD/imsd.sock"
 sleep 2
 if alive "$PID/imsd.pid"; then
     echo "   imsd running, pid $(cat "$PID/imsd.pid")"
