@@ -18,6 +18,11 @@
 #
 # Run as root on the phone:  sh /data/local/tmp/ims-up.sh
 # Optional status check:     sh /data/local/tmp/ims-up.sh status
+#
+# Also launched at boot by /vendor/etc/init/ims-up.rc (service ims-up,
+# started on sys.boot_completed=1).  After a cold start the modem and
+# SIM take tens of seconds, so the script waits for them and retries
+# the whole bring-up a few times before giving up.
 
 TMP=/data/local/tmp
 MOD=/data/local/modem
@@ -42,7 +47,7 @@ addr6() { grep -q "$1\$" /proc/net/if_inet6 2>/dev/null; }
 env_ok() { [ -s "$ENVF" ] && grep -q '^STATE=up' "$ENVF" 2>/dev/null; }
 
 waitfor() { # <test> <arg> <seconds>
-    n=0
+    local n=0
     while [ "$n" -lt "$3" ]; do
         "$1" "$2" && return 0
         sleep 1
@@ -55,7 +60,7 @@ runbg() { # <pidfile> <logfile> <command...>
     pf=$1; shift
     lf=$1; shift
     rm -f "$lf"
-    nohup "$@" >"$lf" 2>&1 &
+    nohup "$@" >"$lf" 2>&1 </dev/null &
     echo $! >"$pf"
 }
 
@@ -67,11 +72,32 @@ killpid() {
     rm -f "$1"
 }
 
+# The QMI control channel appears late on a cold boot.
+ctl_ready() { [ -e "$CTL" ]; }
+# rild reports SIM readiness through this property.
+sim_loaded() { [ "$(getprop gsm.sim.state)" = "LOADED" ]; }
+
 if [ "$1" = "status" ]; then
     "$TMP/imsd" -X status -W 8 -u "$MOD/imsd.sock"
     exit $?
 fi
 
+# After a cold boot the control channel and the SIM may still be
+# coming up; wait for both before the first QMI attempt.
+waitfor ctl_ready x 120 || { echo "FAIL: $CTL never appeared"; exit 1; }
+waitfor sim_loaded x 90 || echo "WARN: SIM not reported LOADED yet"
+
+attempt() {
+# imsd keeps the control channel open; kill it first or the fresh
+# qmi-query open fails with device_open_failed.  The rild bridge
+# reconnects within 5 s once imsd is back.
+killpid "$PID/imsd.pid"
+# A killed imsd leaves stale SAs with the old PDP address; after a
+# rebuild they shadow the new ones and inbound ESP is dropped.  imsd
+# recreates both states and policies at REGISTER time.
+ip -6 xfrm state flush 2>/dev/null
+ip -6 xfrm policy flush 2>/dev/null
+sleep 3  # let the kernel release the control channel before reopening
 echo "== 1. IMS data call (rmnet3, stored profile 2, DATA8_CNTL, -K PCSCF)"
 rm -f "$ENVF" "$ENVF.stop"
 killpid "$PID/ims-call.pid"
@@ -79,13 +105,13 @@ runbg "$PID/ims-call.pid" "$MOD/ims-call.log" \
     "$TMP/qmi-query" data -d "$CTL" -p 2 -K -i rmnet3 -o "$ENVF" -H 600
 # qmi-query holds the UIM session; kill it or imsd will fail with EBUSY.
 # The modem keeps the PDP session after the kill.
-if waitfor env_ok 90; then
+if waitfor env_ok x 90; then
     killpid "$PID/ims-call.pid"
     echo "   env written: $(grep '^PCSCF6=' "$ENVF")"
 else
     killpid "$PID/ims-call.pid"
     echo "   TIMEOUT: env never reached STATE=up, see $MOD/ims-call.log"
-    exit 1
+    return 1
 fi
 waitfor addr6 rmnet3 30 || echo "   WARN: no global v6 address on rmnet3 yet"
 
@@ -96,7 +122,7 @@ GATEWAY6=$(sed -n 's/^GATEWAY6=//p' "$ENVF")
 ADDR6=$(sed -n 's/^IPV6=//p' "$ENVF")
 SUBNET6=$(echo "$ADDR6" | cut -d: -f1-4)::
 if [ -z "$GATEWAY6" ] || [ -z "$SUBNET6" ]; then
-    echo "   FAIL: GATEWAY6/IPV6 missing from env"; exit 1
+    echo "   FAIL: GATEWAY6/IPV6 missing from env"; return 1
 fi
 ip -6 route replace "$SUBNET6/64" dev rmnet3 table "$RTTAB"
 ip -6 route replace default via "$GATEWAY6" dev rmnet3 table "$RTTAB"
@@ -116,8 +142,24 @@ if alive "$PID/imsd.pid"; then
     echo "   imsd running, pid $(cat "$PID/imsd.pid")"
 else
     echo "   FAILED to start imsd, see $MOD/imsd.log"
-    exit 1
+    return 1
 fi
+
+}
+
+t=1
+while :; do
+    if attempt; then
+        break
+    fi
+    if [ "$t" -ge 3 ]; then
+        echo "== giving up after $t attempts (rerun ims-up.sh or reboot)"
+        exit 1
+    fi
+    echo "== attempt $t failed; retrying in 15 s"
+    t=$((t + 1))
+    sleep 15
+done
 
 echo "== 4. registration status"
 "$TMP/imsd" -X status -W 8 -u "$MOD/imsd.sock"
