@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 06:23:01 +0000
+Subject: [PATCH] ARM: msm: Q20: modem: rmnet2 and rmnet3 on DMUX channels 2
+ and 3
+
+A packet data call that a WDS client starts on DATA7_CNTL or DATA8_CNTL
+is carried on DMUX channels 2 and 3, which board-q20-bamdmux.c counted
+and dropped: only rmnet0 and rmnet1 existed.  The modem now takes the
+IMS APN's call (profile 2, the P-CSCF request) on DATA8_CNTL and refuses
+it on DATA6_CNTL and every other control channel tried (QMI error 14,
+call end internal reason 204), so a call on DATA8_CNTL is the only way
+to a working IMS data plane; its downlink needs an interface for
+channel 3.
+
+rmnet2 and rmnet3 are DMUX channels 2 and 3, the data channels of
+DATA7_CNTL and DATA8_CNTL.  They work exactly as rmnet1 does, with their
+own mode, QoS header, carrier, OPEN state and counters: OPEN (command 4)
+only in reply to the modem's OPEN for the channel, never CLOSE, "down"
+only stops the queue.  All interfaces share pipes 4 and 5 and the
+receive and uplink buffers; no BAM register beyond those of rmnet0.
+/proc/q20_modem gives rmnet1-rmnet3 their own counter lines.
+
+Channel 0 works as before.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                  |  6 +-
+ arch/arm/mach-msm/board-q20-bamdmux.c      | 91 +++++++++++++++++-------------
+ arch/arm/mach-msm/board-q20-modem.c        |  6 +-
+ arch/arm/mach-msm/include/mach/q20_modem.h |  2 +-
+ 4 files changed, 58 insertions(+), 47 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index bd2e610..5a783b4 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1795,9 +1795,9 @@ config Q20_MODEM
+ 	  built with this option.
+ 	  q20_modem=data also takes over the A2 BAM-DMUX pipes 4 and 5 the
+ 	  way BB10 runs them (board-q20-bamdmux.c: no SMSM write, no global
+-	  BAM reset, OPEN as command 4, never CLOSE) and offers rmnet0 and
+-	  rmnet1 on DMUX channels 0 and 1 (the data channels of DATA5_CNTL
+-	  and DATA6_CNTL) with msm_rmnet_bam.c's ioctls (raw IP, QoS header).
++	  BAM reset, OPEN as command 4, never CLOSE) and offers rmnet0-rmnet3
++	  on DMUX channels 0-3 (the data channels of DATA5_CNTL-DATA8_CNTL)
++	  with msm_rmnet_bam.c's ioctls (raw IP, QoS header).
+ 	  bam_dmux.c and msm_rmnet_bam.c are not built with this option.
+ 	  Visible only with the test initramfs built in.
+ 
+diff --git a/arch/arm/mach-msm/board-q20-bamdmux.c b/arch/arm/mach-msm/board-q20-bamdmux.c
+index 4722f1a..15244da 100644
+--- a/arch/arm/mach-msm/board-q20-bamdmux.c
++++ b/arch/arm/mach-msm/board-q20-bamdmux.c
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the modem's packet data path, A2 BAM-DMUX, taken
+- * over as BB10 left it, and rmnet0 and rmnet1 on DMUX channels 0 and 1
++ * over as BB10 left it, and rmnet0-rmnet3 on DMUX channels 0-3
+  * (CONFIG_Q20_MODEM, q20_modem=data, test configuration only).
+  *
+  * BB10 runs the same protocol as Linux's bam_dmux.c
+@@ -21,7 +21,7 @@
+  * At boot (map_io, with any q20_modem= other than off) QNX's posted downlink
+  * buffers are reserved read-only before the page allocator runs (see
+  * q20_a2_map_io() below); the takeover is refused unless that succeeded.
+- * At the first "ip link set rmnet0 up" or rmnet1 (q20_modem=data; at
++ * At the first "ip link set rmnet0 up" (or rmnet1-rmnet3; q20_modem=data; at
+  * arch_initcall with q20_modem=dataearly, so that the A2 stops writing into
+  * QNX's buffers sooner), after read-only checks
+  * (the modem's SMSM word has 0x2 and not 0x40 (reset), ours has 0x2, the
+@@ -52,7 +52,8 @@
+  * own OPEN, so the modem holds channel 0 open from BB10, and a second OPEN
+  * for an open channel is a transition neither BB10 nor bam_dmux.c makes
+  * (msm_bam_dmux_open() returns early for an open channel).  OPEN (command 4)
+- * is sent only in reply to an OPEN from the modem for channel 0.  "down"
++ * is sent only in reply to an OPEN from the modem (BB10 opened channel 0,
++ * which therefore needs no OPEN of ours).  "down"
+  * only stops the queue (BB10 never sends CLOSE).
+  *
+  * Uplink frames are framed as bam_dmux.c's msm_bam_dmux_write() frames
+@@ -80,21 +81,21 @@
+  * IP version nibble after 6 bytes) has it removed.  Carrier is on while the
+  * path is attached and channel 0 is not closed by the modem.
+  *
+- * rmnet1 is DMUX channel 1, the data channel of the QMUX control channel
+- * DATA6_CNTL (/dev/smdcntl1): msm_rmnet_bam.c gives rmnetN DMUX channel N
+- * (BAM_DMUX_DATA_RMNET_N, ch_id = N), and smd_pkt.c's smdcntlN and
+- * msm_rmnet.c's rmnetN use the control channel of the same index
+- * (DATA5_CNTL, DATA6_CNTL, ...), so a packet data call that a WDS client
+- * starts on DATA6_CNTL is carried on DMUX channel 1, as 0118 maps
+- * DATA5_CNTL to channel 0.  rmnet1 works exactly as rmnet0 does, with its
+- * own mode, QoS header, carrier, OPEN state and counters: "up" sends no
+- * OPEN, OPEN (command 4) goes only in reply to the modem's OPEN for
+- * channel 1, "down" only stops the queue, never CLOSE.  Like channel 0,
+- * channel 1 counts as open until the modem sends CLOSE for it.  Both
+- * interfaces share pipes 4 and 5, the 32 receive buffers and the 32 uplink
+- * buffers (no BAM register beyond those of rmnet0); the first "up" of
+- * either takes the BAM over.  Frames for any other channel are counted
+- * ("other channels") and dropped.
++ * rmnet1-rmnet3 are DMUX channels 1-3, the data channels of the QMUX control
++ * channels DATA6_CNTL-DATA8_CNTL (/dev/smdcntl1-smdcntl3): msm_rmnet_bam.c
++ * gives rmnetN DMUX channel N (BAM_DMUX_DATA_RMNET_N, ch_id = N), and
++ * smd_pkt.c's smdcntlN and msm_rmnet.c's rmnetN use the control channel of
++ * the same index (DATA5_CNTL, DATA6_CNTL, ...), so a packet data call that a
++ * WDS client starts on DATA6_CNTL, DATA7_CNTL or DATA8_CNTL is carried on
++ * DMUX channel 1, 2 or 3, as 0118 maps DATA5_CNTL to channel 0.  Each of
++ * them works exactly as rmnet0 does, with its own mode, QoS header, carrier,
++ * OPEN state and counters: "up" sends no OPEN, OPEN (command 4) goes only in
++ * reply to the modem's OPEN for its channel, "down" only stops the queue,
++ * never CLOSE.  Like channel 0, channels 1-3 count as open until the modem
++ * sends CLOSE for them.  All interfaces share pipes 4 and 5, the 32 receive
++ * buffers and the 32 uplink buffers (no BAM register beyond those of
++ * rmnet0); the first "up" of any takes the BAM over.  Frames for any other
++ * channel are counted ("other channels") and dropped.
+  *
+  * Fail-safe: before every BAM access the modem's SMSM word must still have
+  * 0x2 and not 0x40; if not, the BAM is never touched again (a powered-down
+@@ -193,7 +194,7 @@
+ #define Q20_MUX_OPEN_NO_A2_PC	4
+ #define Q20_MUX_HDR		8
+ #define Q20_QOS_HDR		6
+-#define Q20_NCH			2			/* rmnetN: DMUX channel N, DATA(5+N)_CNTL */
++#define Q20_NCH			4			/* rmnetN: DMUX channel N, DATA(5+N)_CNTL */
+ 
+ struct q20_bd_desc {
+ 	u32 addr;
+@@ -210,8 +211,10 @@ struct q20_bd_ch {
+ 	unsigned long tx_frames, tx_busy, tx_drop, opens_sent;
+ };
+ 
+-static const char *const q20_bd_names[Q20_NCH] = { "rmnet0", "rmnet1" };
+-static const char *const q20_bd_cntl[Q20_NCH] = { "DATA5_CNTL", "DATA6_CNTL" };
++static const char *const q20_bd_names[Q20_NCH] = {
++	"rmnet0", "rmnet1", "rmnet2", "rmnet3" };
++static const char *const q20_bd_cntl[Q20_NCH] = {
++	"DATA5_CNTL", "DATA6_CNTL", "DATA7_CNTL", "DATA8_CNTL" };
+ 
+ /* The only offsets q20_bd_w() writes (item 8h of check-image.py compares this list). */
+ static const u16 q20_bd_wr_ok[] = {
+@@ -240,13 +243,14 @@ static struct {
+ 	u32 dl_rd, dl_wr, ul_wr, ul_done;
+ 	unsigned ul_inflight;
+ 	unsigned bad_run;
+-	struct q20_bd_ch ch[Q20_NCH];	/* rmnet0, rmnet1 */
++	struct q20_bd_ch ch[Q20_NCH];	/* rmnet0-rmnet3 */
+ 	struct timer_list watch;
+ 	/* all channels: rx_open and rx_close count every channel's OPEN and CLOSE */
+ 	unsigned long irqs, rx_frames, rx_bad, rx_other_ch, rx_open, rx_close, errors;
+ } q20bd = {
+ 	.lock = __SPIN_LOCK_UNLOCKED(q20bd.lock),
+-	.ch = { { .mode = RMNET_MODE_LLP_ETH }, { .mode = RMNET_MODE_LLP_ETH } },
++	.ch = { { .mode = RMNET_MODE_LLP_ETH }, { .mode = RMNET_MODE_LLP_ETH },
++		{ .mode = RMNET_MODE_LLP_ETH }, { .mode = RMNET_MODE_LLP_ETH } },
+ };
+ 
+ /* ---- register access ------------------------------------------------------------ */
+@@ -453,13 +457,17 @@ static void q20_bd_diag_fn(struct work_struct *w)
+ static void q20_bd_stop(const char *why, bool pipes_off)
+ {
+ 	u32 m = q20_bd_sm(SMSM_MODEM_STATE), ap = q20_bd_sm(SMSM_APPS_STATE);
++	unsigned long tx;
+ 	unsigned c;
+ 
+ 	if (q20bd.stopped)
+ 		return;
+ 	q20bd.stopped = true;
+ 	q20bd.why = why;
+-	q20_bd_ev('X', m, ap, q20bd.ch[0].tx_frames + q20bd.ch[1].tx_frames);
++	tx = 0;
++	for (c = 0; c < Q20_NCH; c++)
++		tx += q20bd.ch[c].tx_frames;
++	q20_bd_ev('X', m, ap, tx);
+ 	if (pipes_off && q20bd.a2 && q20_bd_a2_ok())
+ 		q20_bd_pipes_off();
+ 	if (q20bd.irq_on) {
+@@ -683,7 +691,7 @@ static void q20_bd_rx_frame(const u8 *b, u32 n)
+ 		return;
+ 	}
+ 	q20bd.bad_run = 0;
+-	cp = ch < Q20_NCH ? &q20bd.ch[ch] : NULL;	/* rmnet0 or rmnet1, else no interface */
++	cp = ch < Q20_NCH ? &q20bd.ch[ch] : NULL;	/* rmnet0-rmnet3, else no interface */
+ 	dev = cp ? cp->ndev : NULL;
+ 	switch (cmd) {
+ 	case Q20_MUX_OPEN:
+@@ -1091,7 +1099,7 @@ static noinline int q20_bd_prepare(void)
+ 
+ /*
+  * The takeover: read-only checks, QNX's pipes off, ours on, the interrupt.
+- * Process context, once (q20_modem=data: the first "up" of rmnet0 or rmnet1;
++ * Process context, once (q20_modem=data: the first "up" of rmnet0-rmnet3;
+  * q20_modem=dataearly: arch_initcall).
+  */
+ static noinline int q20_bd_attach(void)
+@@ -1218,7 +1226,7 @@ static int __init q20_bd_early(void)
+ }
+ arch_initcall(q20_bd_early);
+ 
+-/* ---- rmnet0 and rmnet1 ------------------------------------------------------------------ */
++/* ---- rmnet0-rmnet3 ---------------------------------------------------------------------- */
+ 
+ /* The interface's channel (set before register_netdev()); its index in q20bd.ch[] is its DMUX channel. */
+ static struct q20_bd_ch *q20_bd_ch_of(struct net_device *dev)
+@@ -1245,8 +1253,8 @@ static int q20_bd_open(struct net_device *dev)
+ 		/*
+ 		 * No OPEN: the modem holds channel 0 open since BB10's OPEN
+ 		 * (command 4), and BB10 never opens it twice; OPEN goes only in
+-		 * reply to the modem's own OPEN (q20_bd_rx_frame()).  Channel 1
+-		 * is handled the same way.
++		 * reply to the modem's own OPEN (q20_bd_rx_frame()).  Channels
++		 * 1-3 are handled the same way.
+ 		 */
+ 		pr_info("%s up: channel %u %s; no OPEN sent (%s)\n", dev->name, c,
+ 			cp->remote_closed ? "closed by the modem" : "open",
+@@ -1434,7 +1442,7 @@ static int q20_bd_reboot_event(struct notifier_block *nb, unsigned long ev, void
+ 
+ static struct notifier_block q20_bd_reboot_nb = { .notifier_call = q20_bd_reboot_event };
+ 
+-/* late_initcall (board-q20-modem.c, q20_modem=data): rmnet0 and rmnet1. */
++/* late_initcall (board-q20-modem.c, q20_modem=data): rmnet0-rmnet3. */
+ void __init q20_bd_init(void)
+ {
+ 	struct net_device *dev;
+@@ -1444,7 +1452,7 @@ void __init q20_bd_init(void)
+ 	register_reboot_notifier(&q20_bd_reboot_nb);
+ 	q20_bd_snap(Q20_SNAP_BOOT);	/* the modem's failure records at late_initcall: the baseline */
+ 	if (!q20bd.a2 && q20_bd_prepare())
+-		pr_err("%s: rmnet0 and rmnet1 will not attach\n", q20bd.why);
++		pr_err("%s: rmnet0-rmnet3 will not attach\n", q20bd.why);
+ 	for (c = 0; c < Q20_NCH; c++) {
+ 		dev = alloc_netdev(0, q20_bd_names[c], q20_bd_setup);
+ 		if (!dev) {
+@@ -1478,7 +1486,7 @@ void q20_bd_proc_show(struct seq_file *m)
+ {
+ 	struct q20_bd_ch *cp;
+ 	unsigned long flags;
+-	unsigned s, i;
++	unsigned s, i, c;
+ 
+ 	seq_printf(m, "a2 boot reservation: %s; %u buffer(s) posted by QNX (%u bytes), %u range(s), %u in Linux memory, %u bytes reserved, %u in use; uplink %u pending\n",
+ 		   q20_rsv_words[q20_rsv_state], q20_rsv_posted, q20_rsv_bytes, q20_rsv_ranges, q20_rsv_linux,
+@@ -1506,14 +1514,17 @@ void q20_bd_proc_show(struct seq_file *m)
+ 		   q20bd.rx_frames, cp->rx_data, cp->rx_drop, q20bd.rx_bad, q20bd.rx_other_ch,
+ 		   q20bd.rx_open, q20bd.rx_close, cp->rx_qos_strip, cp->tx_frames, cp->tx_busy,
+ 		   cp->tx_drop, q20bd.errors);
+-	/* rmnet1: its own counters; rx frames, bad, other channels (not 0 or 1), open and close (all channels) above */
+-	cp = &q20bd.ch[1];
+-	seq_printf(m, "dmux: rmnet1 mode 0x%x (%s%s), channel 1 %s, OPEN sent %lu; rx data %lu dropped %lu open %lu close %lu qos stripped %lu; tx %lu busy %lu dropped %lu\n",
+-		   cp->mode, (cp->mode & RMNET_MODE_LLP_IP) ? "raw IP" : "Ethernet",
+-		   (cp->mode & RMNET_MODE_QOS) ? ", QoS header" : "",
+-		   cp->remote_closed ? "closed by the modem" : "open", cp->opens_sent,
+-		   cp->rx_data, cp->rx_drop, cp->rx_open, cp->rx_close, cp->rx_qos_strip,
+-		   cp->tx_frames, cp->tx_busy, cp->tx_drop);
++	/* rmnet1-rmnet3: their own counters; rx frames, bad, other channels (4-7, 10, 11),
++	 * open and close (all channels) above */
++	for (c = 1; c < Q20_NCH; c++) {
++		cp = &q20bd.ch[c];
++		seq_printf(m, "dmux: rmnet%u mode 0x%x (%s%s), channel %u %s, OPEN sent %lu; rx data %lu dropped %lu open %lu close %lu qos stripped %lu; tx %lu busy %lu dropped %lu\n",
++			   c, cp->mode, (cp->mode & RMNET_MODE_LLP_IP) ? "raw IP" : "Ethernet",
++			   (cp->mode & RMNET_MODE_QOS) ? ", QoS header" : "",
++			   c, cp->remote_closed ? "closed by the modem" : "open", cp->opens_sent,
++			   cp->rx_data, cp->rx_drop, cp->rx_open, cp->rx_close, cp->rx_qos_strip,
++			   cp->tx_frames, cp->tx_busy, cp->tx_drop);
++	}
+ 	seq_printf(m, "a2 events: %lu since boot, the last %lu below; SMSM sampler %u ms left\n",
+ 		   q20_ev_n, min_t(unsigned long, q20_ev_n, Q20_EV_N), q20_bd_smp_left);
+ 	spin_unlock_irqrestore(&q20bd.lock, flags);
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index d93b20b..d4651cb 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -23,9 +23,9 @@
+  *                      devices and /proc/q20_modem.  Nothing is written
+  *                      and no interrupt is taken until a device is opened.
+  * q20_modem=data       the same, and the packet data path of
+- *                      board-q20-bamdmux.c (rmnet0 and rmnet1 over A2 BAM-DMUX,
+- *                      DMUX channels 0 and 1 for DATA5_CNTL and DATA6_CNTL; the
+- *                      BAM is taken over at the first "up" of either).
++ *                      board-q20-bamdmux.c (rmnet0-rmnet3 over A2 BAM-DMUX,
++ *                      DMUX channels 0-3 for DATA5_CNTL-DATA8_CNTL; the
++ *                      BAM is taken over at the first "up" of any).
+  * q20_modem=dataearly  data, with the BAM taken over at arch_initcall.
+  *
+  * The first open of a device adopts its channel:
+diff --git a/arch/arm/mach-msm/include/mach/q20_modem.h b/arch/arm/mach-msm/include/mach/q20_modem.h
+index 62e6be8..ed2672f 100644
+--- a/arch/arm/mach-msm/include/mach/q20_modem.h
++++ b/arch/arm/mach-msm/include/mach/q20_modem.h
+@@ -21,7 +21,7 @@ extern int q20_mdm_mode;
+ extern bool q20_mdm_early;	/* q20_modem=dataearly */
+ 
+ struct seq_file;
+-/* board-q20-bamdmux.c: the packet data path (A2 BAM-DMUX, rmnet0 and rmnet1). */
++/* board-q20-bamdmux.c: the packet data path (A2 BAM-DMUX, rmnet0-rmnet3). */
+ void q20_bd_init(void);				/* late_initcall, q20_modem=data */
+ void q20_bd_quiesce(void);			/* panic and restart: no write */
+ void q20_bd_proc_show(struct seq_file *m);	/* /proc/q20_modem */
