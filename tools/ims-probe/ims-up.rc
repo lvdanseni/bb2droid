@@ -1,0 +1,17 @@
+# ims-up: bring up the user-space IMS stack (PDP on rmnet3, the IPv6
+# routes in table legacy_system and imsd) at boot.  See
+# tools/ims-probe/ims-up.sh in the bb2droid tree; the script itself
+# waits for the modem/SIM and retries, so starting it on
+# boot_completed is enough.  Logs land in /data/local/modem/.
+
+service ims-up /system/bin/sh /data/local/tmp/ims-up.sh
+    user root
+    group root radio inet
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+    stdout /data/local/modem/ims-up.log
+    stderr /data/local/modem/ims-up.log
+
+on property:sys.boot_completed=1
+    start ims-up
