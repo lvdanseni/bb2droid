@@ -49,7 +49,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
@@ -1517,6 +1519,274 @@ static int parse_calls(const uint8_t *v, uint16_t l, const uint8_t *nums, uint16
     return n;
 }
 
+// ------------------------------------------------------------------------------------------
+// The IMS bridge. The user-space IMS stack (imsd, tools/ims-probe) owns the VoLTE call: the
+// carrier has no CS voice, so the QMI voice path below can only ever be refused. The control
+// socket carries a line protocol: commands ("dial number=..", "hangup id=..", "answer",
+// "dtmf digits=..") answered with "ok cmd=.." / "error cmd=.. reason=..", and unsolicited
+// lines ("registration state=..", "call id=.. state=.."). While the bridge holds a call the
+// call requests are routed there; a refused stack fails the request, a dead bridge falls
+// back to the QMI path (which the modem refuses, as it always did).
+
+#define IMS_SOCK_PATH "/data/local/modem/imsd.sock"
+#define IMS_CMD_S 10                                   // seconds to wait for a command answer
+
+static int s_ims_fd = -1;
+static int s_ims_reg;                                  // imsd's registration is registered
+static int s_ims_has_call;
+static int s_ims_state = -1;                           // RIL_CallState, while s_ims_has_call
+static int s_ims_id = -1;                              // imsd's call id, used as the RIL index
+static int s_ims_mt;
+static char s_ims_number[80];
+static pthread_mutex_t s_ims_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t s_ims_cmd_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_ims_cmd_cv = PTHREAD_COND_INITIALIZER;
+static int s_ims_wait;                                 // a command answer is awaited
+static int s_ims_cmd_ok = -1;                          // -1 none, 1 ok, 0 error
+static int s_ims_cmd_id = -1;
+static char s_ims_err[48];
+static char s_ims_rep[130];                            // the command line on the wire
+
+static const char *ims_kv(char **kv, int nk, const char *key)
+{
+    size_t kl = strlen(key);
+    for (int i = 0; i < nk; i++)
+        if (!strncmp(kv[i], key, kl) && kv[i][kl] == '=')
+            return kv[i] + kl + 1;
+    return NULL;
+}
+
+static void ims_changed(void)
+{
+    pthread_mutex_lock(&s_voice_mu);
+    s_last_end = 0x1D;                                 // ended by the client: the normal cause
+    s_last_was_up = 1;
+    pthread_mutex_unlock(&s_voice_mu);
+    RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_CALL_STATE_CHANGED, NULL, 0);
+}
+
+// Maps imsd's call_state line onto the bridge's call record and wakes the framework.
+static void ims_set_call(const char *state, const char *dir, const char *number)
+{
+    static const char *const words[] = { "setup", "dialing", "alerting", "incoming", "active", "held" };
+    static const int rils[] = { 2, 2, 3, 4, 0, 1 };    // DIALING, DIALING, ALERTING, INCOMING, ACTIVE, HOLDING
+    int st = -1;
+    for (size_t i = 0; st < 0 && i < sizeof(rils) / sizeof(rils[0]); i++)
+        if (!strcmp(state, words[i]))
+            st = rils[i];
+    pthread_mutex_lock(&s_ims_mu);
+    int was = s_ims_has_call;
+    s_ims_has_call = st >= 0;
+    s_ims_state = st;
+    s_ims_mt = st >= 0 && dir && !strcmp(dir, "mt");
+    if (st >= 0) {
+        if (number && number[0])
+            snprintf(s_ims_number, sizeof(s_ims_number), "%s", number);
+    } else
+        s_ims_number[0] = 0;
+    pthread_mutex_unlock(&s_ims_mu);
+    if (was || st >= 0)
+        ims_changed();
+    if (st == 4)
+        RIL_onUnsolicitedResponse(RIL_UNSOL_CALL_RING, NULL, 0);
+}
+
+static void ims_down(void)                             // the connection is gone
+{
+    pthread_mutex_lock(&s_ims_mu);
+    int had = s_ims_has_call;
+    s_ims_has_call = 0;
+    s_ims_state = -1;
+    s_ims_id = -1;
+    s_ims_reg = 0;
+    s_ims_number[0] = 0;
+    pthread_mutex_unlock(&s_ims_mu);
+    if (had)
+        ims_changed();
+}
+
+// One line from imsd: the first word is the kind, then key=value words (values may carry %xx).
+static void ims_line(char *l)
+{
+    char *kv[16];
+    int nk = 0;
+    char *sp = strchr(l, ' ');
+    char *kind = l, *tok = 0;
+    if (sp) {
+        *sp = 0;
+        tok = sp + 1;
+    }
+    while (tok && nk < 16) {
+        char *nx = strchr(tok, ' ');
+        if (nx)
+            *nx = 0;
+        if (*tok)
+            kv[nk++] = tok;
+        tok = nx ? nx + 1 : 0;
+    }
+    const char *cmd = ims_kv(kv, nk, "cmd");
+    if (!strcmp(kind, "ok") && cmd) {                  // the answer to a command of ours
+        const char *id = ims_kv(kv, nk, "id");
+        pthread_mutex_lock(&s_ims_cmd_mu);
+        s_ims_cmd_ok = 1;
+        s_ims_cmd_id = id ? atoi(id) : -1;
+        s_ims_err[0] = 0;
+        pthread_cond_signal(&s_ims_cmd_cv);
+        pthread_mutex_unlock(&s_ims_cmd_mu);
+        return;
+    }
+    if (!strcmp(kind, "error")) {
+        const char *why = ims_kv(kv, nk, "reason");
+        if (cmd) {
+            pthread_mutex_lock(&s_ims_cmd_mu);
+            s_ims_cmd_ok = 0;
+            s_ims_cmd_id = -1;
+            snprintf(s_ims_err, sizeof(s_ims_err), "%s", why ? why : "error");
+            pthread_cond_signal(&s_ims_cmd_cv);
+            pthread_mutex_unlock(&s_ims_cmd_mu);
+            return;
+        }
+        QLOG("ims: the stack reports an error (%s)", why ? why : "?");
+        return;
+    }
+    if (!strcmp(kind, "call")) {
+        const char *id = ims_kv(kv, nk, "id"), *st = ims_kv(kv, nk, "state");
+        const char *dir = ims_kv(kv, nk, "direction"), *num = ims_kv(kv, nk, "number");
+        if (id) {
+            pthread_mutex_lock(&s_ims_mu);
+            s_ims_id = atoi(id);
+            pthread_mutex_unlock(&s_ims_mu);
+        }
+        char dec[160];                                 // number= values are percent-escaped
+        if (num) {
+            size_t o = 0;
+            for (const char *p = num; *p && o + 1 < sizeof(dec); p++) {
+                if (p[0] == '%' && p[1] && p[2]) {
+                    char e[3] = { p[1], p[2], 0 };
+                    dec[o++] = (char)strtol(e, 0, 16);
+                    p += 2;
+                } else
+                    dec[o++] = *p;
+            }
+            dec[o] = 0;
+        }
+        ims_set_call(st ? st : "none", dir, num ? dec : 0);
+        return;
+    }
+    if (!strcmp(kind, "registration")) {
+        const char *st = ims_kv(kv, nk, "state");
+        pthread_mutex_lock(&s_ims_mu);
+        s_ims_reg = st && !strcmp(st, "registered");
+        pthread_mutex_unlock(&s_ims_mu);
+        return;
+    }
+    // audio, datacall, emergency: nothing the call path needs
+}
+
+// Sends one command and waits for the answer. 0 ok, 1 the stack refused (err has the reason
+// word), -1 the bridge is down (err says so).
+static int ims_cmd(const char *cmd, int *id_out, char *err, size_t errn)
+{
+    pthread_mutex_lock(&s_ims_cmd_mu);
+    pthread_mutex_lock(&s_ims_mu);
+    int fd = s_ims_fd;
+    pthread_mutex_unlock(&s_ims_mu);
+    if (fd < 0 || s_ims_wait) {                        // one command at a time
+        pthread_mutex_unlock(&s_ims_cmd_mu);
+        if (errn)
+            snprintf(err, errn, "bridge down");
+        return -1;
+    }
+    snprintf(s_ims_rep, sizeof(s_ims_rep), "%s seq=ril\r\n", cmd);
+    size_t len = strlen(s_ims_rep);
+    ssize_t w = write(fd, s_ims_rep, len);
+    if (w != (ssize_t)len) {
+        pthread_mutex_unlock(&s_ims_cmd_mu);
+        if (errn)
+            snprintf(err, errn, "write failed");
+        return -1;
+    }
+    s_ims_wait = 1;
+    s_ims_cmd_ok = -1;
+    s_ims_cmd_id = -1;
+    s_ims_err[0] = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += IMS_CMD_S;
+    int done = 0;
+    while (!done && s_ims_cmd_ok == -1)
+        done = pthread_cond_timedwait(&s_ims_cmd_cv, &s_ims_cmd_mu, &ts) == ETIMEDOUT;
+    int rc = s_ims_cmd_ok == 1 ? 0 : s_ims_cmd_ok == 0 ? 1 : -1;
+    if (id_out)
+        *id_out = s_ims_cmd_id;
+    if (errn)
+        snprintf(err, errn, "%s", s_ims_err[0] ? s_ims_err : rc < 0 ? "bridge down" : "?");
+    s_ims_wait = 0;
+    pthread_mutex_unlock(&s_ims_cmd_mu);
+    return rc;
+}
+
+static void *ims_worker(void *arg)
+{
+    (void)arg;
+    static char buf[4096];
+    size_t n = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_mu);
+        int stop = g_shutdown;
+        pthread_mutex_unlock(&g_mu);
+        if (stop)
+            return NULL;
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            struct sockaddr_un a;
+            memset(&a, 0, sizeof(a));
+            a.sun_family = AF_UNIX;
+            memcpy(a.sun_path, IMS_SOCK_PATH, sizeof(IMS_SOCK_PATH));
+            if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+                pthread_mutex_lock(&s_ims_mu);
+                s_ims_fd = fd;
+                pthread_mutex_unlock(&s_ims_mu);
+                n = 0;
+                ims_cmd("status", NULL, NULL, 0);      // pull the snapshot; events stream after it
+                QLOG("ims bridge: connected to " IMS_SOCK_PATH);
+                int dead = 0;
+                while (!dead) {
+                    ssize_t r = recv(fd, buf + n, sizeof(buf) - 1 - n, 0);
+                    if (r <= 0)
+                        break;
+                    n += (size_t)r;
+                    char *p = buf;
+                    for (;;) {
+                        char *nl = memchr(p, '\n', n - (size_t)(p - buf));
+                        if (!nl)
+                            break;
+                        *nl = 0;
+                        if (nl > p && nl[-1] == '\r')
+                            nl[-1] = 0;
+                        if (p[0])
+                            ims_line(p);
+                        p = nl + 1;
+                    }
+                    size_t rest = n - (size_t)(p - buf);
+                    memmove(buf, p, rest);
+                    n = rest;
+                }
+            } else
+                close(fd);
+        }
+        pthread_mutex_lock(&s_ims_mu);
+        if (s_ims_fd >= 0) {
+            close(s_ims_fd);
+            s_ims_fd = -1;
+        }
+        pthread_mutex_unlock(&s_ims_mu);
+        ims_down();
+        sleep(5);
+    }
+    return NULL;
+}
+
 // The modem's call list: the number of calls, or -1.
 static int call_list(struct qcall *c)
 {
@@ -1536,6 +1806,26 @@ static void current_calls(RIL_Token t)
     struct qcall q[MAX_CALLS];
     RIL_Call calls[MAX_CALLS];
     RIL_Call *ptrs[MAX_CALLS];
+    pthread_mutex_lock(&s_ims_mu);
+    int ihas = s_ims_has_call, ist = s_ims_state, iid = s_ims_id, imt = s_ims_mt;
+    char inumber[80];
+    memcpy(inumber, s_ims_number, sizeof(inumber));
+    pthread_mutex_unlock(&s_ims_mu);
+    if (ihas) {
+        RIL_Call *c = &calls[0];
+        memset(c, 0, sizeof(*c));
+        c->state = (RIL_CallState)ist;
+        c->index = iid;
+        c->toa = 129;
+        c->isVoice = 1;
+        c->isMT = (char)imt;
+        c->number = inumber;
+        c->numberPresentation = inumber[0] ? 0 : 2;
+        c->namePresentation = 2;
+        ptrs[0] = c;
+        RIL_onRequestComplete(t, RIL_E_SUCCESS, ptrs, sizeof(RIL_Call *));
+        return;
+    }
     int n = call_list(q), k = 0;
     if (n < 0) {
         RIL_onRequestComplete(t, RIL_E_MODEM_ERR, NULL, 0);
@@ -1661,6 +1951,30 @@ static void dial(const RIL_Dial *d, size_t len, RIL_Token t)
         RIL_onRequestComplete(t, RIL_E_GENERIC_FAILURE, NULL, 0);
         return;
     }
+    pthread_mutex_lock(&s_ims_mu);
+    int ims_reg = s_ims_reg;
+    pthread_mutex_unlock(&s_ims_mu);
+    if (ims_reg) {
+        char icmd[110], ierr[48];
+        int iid = -1;
+        snprintf(icmd, sizeof(icmd), "dial number=%s", d->address);
+        int irc = ims_cmd(icmd, &iid, ierr, sizeof(ierr));
+        if (irc == 0) {
+            QLOG("dial: ims call %d started (%zu digits)", iid, n);
+            RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
+            return;
+        }
+        QLOG("dial: ims refused (%s)", ierr);
+        if (irc > 0) {
+            pthread_mutex_lock(&s_voice_mu);
+            s_last_end = -2;
+            s_last_was_up = 0;
+            pthread_mutex_unlock(&s_voice_mu);
+            RIL_onRequestComplete(t, RIL_E_GENERIC_FAILURE, NULL, 0);
+            return;
+        }
+        // the bridge is down: the CS path below runs and fails as it always does
+    }
     qmi_put_tlv(req, sizeof(req), &k, 0x01, d->address, (uint16_t)n);
     if (d->clir == 1 || d->clir == 2) {                // RIL: 1 invocation, 2 suppression; QMI: 2, 1
         clir = d->clir == 1 ? 2 : 1;
@@ -1710,6 +2024,17 @@ static int end_calls(const uint8_t *states, size_t ns, int *failed)
 
 static void hangup_states(const char *what, const uint8_t *states, size_t ns, RIL_Token t)
 {
+    pthread_mutex_lock(&s_ims_mu);
+    int ihas = s_ims_has_call, iid = s_ims_id;
+    pthread_mutex_unlock(&s_ims_mu);
+    if (ihas) {                                        // one IMS call: the variants all hang it up
+        char icmd[40], ierr[48];
+        snprintf(icmd, sizeof(icmd), "hangup id=%d", iid);
+        int irc = ims_cmd(icmd, NULL, ierr, sizeof(ierr));
+        QLOG("%s: ims call %d %s", what, iid, irc ? "refused" : "ended");
+        RIL_onRequestComplete(t, irc ? RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+        return;
+    }
     int failed, done = end_calls(states, ns, &failed);
     QLOG("%s: %d call(s) ended%s", what, done < 0 ? 0 : done, failed ? ", the modem refused some" : "");
     RIL_onRequestComplete(t, done < 0 || failed ? RIL_E_GENERIC_FAILURE : done == 0 ? RIL_E_INVALID_STATE : RIL_E_SUCCESS,
@@ -1731,6 +2056,16 @@ static void hangup_waiting_or_background(RIL_Token t)
 
 static void answer(RIL_Token t)
 {
+    pthread_mutex_lock(&s_ims_mu);
+    int ihas = s_ims_has_call && s_ims_state == 4;     // incoming
+    pthread_mutex_unlock(&s_ims_mu);
+    if (ihas) {
+        char ierr[48];
+        int irc = ims_cmd("answer", NULL, ierr, sizeof(ierr));
+        QLOG("answer: ims %s", irc ? ierr : "answered");
+        RIL_onRequestComplete(t, irc ? RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+        return;
+    }
     struct qcall q[MAX_CALLS];
     int n = call_list(q), id = -1;
     for (int i = 0; i < n && id < 0; i++)
@@ -1771,6 +2106,25 @@ static int dtmf_digit_ok(const char *s)
 
 static void dtmf(int request, const char *digit, RIL_Token t)
 {
+    pthread_mutex_lock(&s_ims_mu);
+    int ihas = s_ims_has_call && s_ims_state == 0;     // in conversation
+    pthread_mutex_unlock(&s_ims_mu);
+    if (ihas) {
+        if (request == RIL_REQUEST_DTMF_STOP) {
+            RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
+            return;
+        }
+        if (!dtmf_digit_ok(digit)) {
+            RIL_onRequestComplete(t, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+            return;
+        }
+        char icmd[48], ierr[48];
+        snprintf(icmd, sizeof(icmd), "dtmf digits=%c duration=160", digit[0]);
+        int irc = ims_cmd(icmd, NULL, ierr, sizeof(ierr));
+        QLOG("dtmf: ims digit %c %s", digit[0], irc ? "refused" : "sent");
+        RIL_onRequestComplete(t, irc ? RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+        return;
+    }
     int id = -1, rc;
     if (request != RIL_REQUEST_DTMF_STOP) {
         struct qcall q[MAX_CALLS];
@@ -2071,6 +2425,8 @@ static void *starter(void *arg)
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_SIM_STATUS_CHANGED, NULL, 0);
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, NULL, 0);
     pthread_create(&p, NULL, poller, NULL);
+    pthread_detach(p);
+    pthread_create(&p, NULL, ims_worker, NULL);
     pthread_detach(p);
     return NULL;
 }
@@ -2437,6 +2793,17 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
     case RIL_REQUEST_HANGUP: {
         if (!o_voice || c_voice <= 0)
             break;
+        pthread_mutex_lock(&s_ims_mu);
+        int ihas = s_ims_has_call, iid = s_ims_id;
+        pthread_mutex_unlock(&s_ims_mu);
+        if (ihas) {
+            char icmd[40], ierr[48];
+            snprintf(icmd, sizeof(icmd), "hangup id=%d", iid);
+            int irc = ims_cmd(icmd, NULL, ierr, sizeof(ierr));
+            QLOG("hangup: ims call %d %s", iid, irc ? "not ended" : "ended");
+            RIL_onRequestComplete(t, irc ? RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+            return;
+        }
         int id = data && datalen >= sizeof(int) ? ((const int *)data)[0] : -1;
         int rc = call_op(0x0021, id, -1);
         QLOG("hangup: call %d %s", id, rc ? "not ended (refused)" : "ended");
