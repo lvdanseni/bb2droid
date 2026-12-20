@@ -106,8 +106,11 @@ echo "== 3. imsd (IPv6)"
 if alive "$PID/imsd.pid"; then
     killpid "$PID/imsd.pid"
 fi
+# -O 1001 (AID_RADIO): rild connects to this socket as the radio user.
+# Without it imsd chowns the socket to root:root 0660 and refuses the peer,
+# and the rild bridge silently retries forever (no ims routing, CS dial).
 runbg "$PID/imsd.pid" "$MOD/imsd.log" \
-    "$TMP/imsd" -6 -d "$CTL" -e "$ENVF" -i rmnet3 -u "$MOD/imsd.sock"
+    "$TMP/imsd" -6 -d "$CTL" -e "$ENVF" -i rmnet3 -u "$MOD/imsd.sock" -O 1001
 sleep 2
 if alive "$PID/imsd.pid"; then
     echo "   imsd running, pid $(cat "$PID/imsd.pid")"
