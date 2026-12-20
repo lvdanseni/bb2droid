@@ -184,7 +184,7 @@ static int out_raw(const char *m, size_t len)
 {
     if (!use_tcp) {
         struct sockaddr_storage to;
-        socklen_t tl = addr_of(&to, 0, 0, sec.port_s);
+        socklen_t tl = addr_of(&to, v6, 0, sec.port_s);
         return sendto(fd_uc, m, len, 0, (struct sockaddr *)&to, tl) == (ssize_t)len ? 0 : -1;
     }
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -572,7 +572,9 @@ static int amr_unpack(const u8 *p, size_t n, int wb, int octet, u8 *out, size_t 
 
 struct neg {
     int ok, pt, wb, octet, dtmf_pt, rtcp, has_set, dir; // dir: as remote_dir
+    int v6;                 // the answer's c= line was IN IP6
     u32 ip, mode_set, ptime, maxptime;
+    u8 ip6[16];             // the answer's IPv6 address (when v6)
     u16 port, rtcp_port;
 };
 static struct neg N;
@@ -608,10 +610,17 @@ static size_t sdp_build(char *out, size_t cap, int agreed)
     tb_u(&b, sdp_id);
     tb_s(&b, " ");
     tb_u(&b, ++sdp_ver);
-    tb_s(&b, " IN IP4 ");
-    tb_ip(&b, E.ip);
-    tb_s(&b, "\r\ns=-\r\nc=IN IP4 ");
-    tb_ip(&b, E.ip);
+    if (v6) {
+        tb_s(&b, " IN IP6 ");
+        tb_ip6(&b, E.ip6);
+        tb_s(&b, "\r\ns=-\r\nc=IN IP6 ");
+        tb_ip6(&b, E.ip6);
+    } else {
+        tb_s(&b, " IN IP4 ");
+        tb_ip(&b, E.ip);
+        tb_s(&b, "\r\ns=-\r\nc=IN IP4 ");
+        tb_ip(&b, E.ip);
+    }
     tb_s(&b, "\r\nb=AS:49\r\nt=0 0\r\nm=audio ");
     tb_u(&b, rtp_port);
     tb_s(&b, " RTP/AVP");
@@ -666,6 +675,8 @@ static int sdp_parse(const char *s, size_t n, struct neg *g)
     } p[16];
     int np = 0, in_audio = 0, after = 0, rs = -1, rr = -1;
     u32 ip = 0, v;
+    u8 ip6[16];
+    memset(ip6, 0, sizeof(ip6));
     memset(g, 0, sizeof(*g));
     memset(p, 0, sizeof(p));
     g->ptime = 20;
@@ -703,6 +714,12 @@ static int sdp_parse(const char *s, size_t n, struct neg *g)
                 if (word++ && e > k && np < 16 && parse_u32(l + k, e - k, &v))
                     p[np++].pt = v;
             }
+        } else if (starts(l, ll, "c=IN IP6 ")) {
+            size_t e = 9;
+            while (e < ll && l[e] != ' ' && l[e] != '/')
+                e++;
+            if (parse_ipv6(l + 9, e - 9u, ip6) && ipv6_set(ip6))
+                g->v6 = 1;
         } else if (starts(l, ll, "c=IN IP4 ")) {
             size_t e = 9;
             while (e < ll && l[e] != ' ' && l[e] != '/')
@@ -774,10 +791,13 @@ static int sdp_parse(const char *s, size_t n, struct neg *g)
         if (g->ok && p[j].kind == (g->wb ? 3 : 4))
             g->dtmf_pt = (int)p[j].pt;
     g->ip = ip;
+    if (g->v6)
+        memcpy(g->ip6, ip6, 16);
     g->rtcp = !(rs == 0 && rr == 0);
     if (!g->rtcp_port)
         g->rtcp_port = (u16)(g->port + 1u);
-    if (!g->ok || !g->port || !ip || g->ptime < 20u || g->ptime > 20u * FRAMES_MAX || g->ptime % 20u)
+    if (!g->ok || !g->port || (!(g->v6 && ipv6_set(g->ip6)) && !ip)
+        || g->ptime < 20u || g->ptime > 20u * FRAMES_MAX || g->ptime % 20u)
         g->ok = 0;
     return g->ok;
 }
@@ -872,10 +892,11 @@ static int rtp_open(void)
 {
     for (int i = 0; i < 40 && R.fd < 0; i++) {
         u16 p = (u16)((33000u + rnd32() % 28000u) & ~1u), got;
-        R.fd = sock_new_family(0, SOCK_DGRAM, p, &got);
+        // Route 2: media follows SIP's family. The IMS APN is IPv6-only.
+        R.fd = sock_new_family(v6, SOCK_DGRAM, p, &got);
         if (R.fd < 0)
             continue;
-        R.fd_rtcp = sock_new_family(0, SOCK_DGRAM, (u16)(p + 1u), 0);
+        R.fd_rtcp = sock_new_family(v6, SOCK_DGRAM, (u16)(p + 1u), 0);
         if (R.fd_rtcp < 0) {
             close_fd(&R.fd);
             continue;
@@ -892,7 +913,20 @@ static int rtp_open(void)
     return 0;
 }
 
-static void rtp_to(struct sockaddr_in *a, u16 port) { sin_of(a, N.ip, port); }
+// Destination of RTP/RTCP: the SDP answer's media address (not the P-CSCF's).
+static socklen_t rtp_to(struct sockaddr_storage *a, u16 port)
+{
+    memset(a, 0, sizeof(*a));
+    if (N.v6) {
+        struct sockaddr_in6 *x = (struct sockaddr_in6 *)a;
+        x->sin6_family = AF_INET6;
+        x->sin6_port = htons(port);
+        memcpy(&x->sin6_addr, N.ip6, 16);
+        return sizeof(*x);
+    }
+    sin_of((struct sockaddr_in *)a, N.ip, port);
+    return sizeof(struct sockaddr_in);
+}
 
 // The next frame to send and whether it may go out as it is.
 static const u8 *next_frame(void)
@@ -1004,7 +1038,7 @@ static int dtmf_queue(const char *d, size_t n, u32 ms)
 static int dtmf_tick(u32 samples)
 {
     u8 pkt[16];
-    struct sockaddr_in to;
+    struct sockaddr_storage to;
     if (DT.at >= DT.n) {
         if (DT.n) {
             wipe(DT.q, sizeof(DT.q));
@@ -1024,7 +1058,7 @@ static int dtmf_tick(u32 samples)
     DT.ticks++;
     int end = DT.ticks >= DT.total;
     u32 dur = DT.ticks * samples > 0xFFFFu ? 0xFFFFu : DT.ticks * samples;
-    rtp_to(&to, N.port);
+    socklen_t tl = rtp_to(&to, N.port);
     for (int k = 0; k < (end ? 3 : 1); k++) {
         pkt[0] = 0x80;
         pkt[1] = (u8)((DT.ticks == 1u ? 0x80u : 0u) | (u32)N.dtmf_pt);
@@ -1036,7 +1070,7 @@ static int dtmf_tick(u32 samples)
         pkt[13] = (u8)((end ? 0x80u : 0u) | 10u);
         pkt[14] = (u8)(dur >> 8);
         pkt[15] = (u8)dur;
-        if (sendto(R.fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)sizeof(pkt)) {
+        if (sendto(R.fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&to, tl) == (ssize_t)sizeof(pkt)) {
             R.sent++;
             DT.packets++;
         } else {
@@ -1079,7 +1113,7 @@ static void rtp_send_due(u32 now)
         else if (dtmf_tick(samples))
             send = 0;
         if (send) {
-            struct sockaddr_in to;
+            struct sockaddr_storage to;
             pkt[0] = 0x80;
             pkt[1] = (u8)((start ? 0x80u : 0u) | (u32)N.pt);
             pkt[2] = (u8)(R.seq >> 8);
@@ -1087,8 +1121,8 @@ static void rtp_send_due(u32 now)
             put32(pkt + 4, R.ts);
             put32(pkt + 8, R.ssrc);
             size_t pl = amr_pack(pkt + 12, sizeof(pkt) - 12u, fr, nf, N.wb, N.octet);
-            rtp_to(&to, N.port);
-            if (sendto(R.fd, pkt, 12u + pl, 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)(12u + pl)) {
+            socklen_t tl = rtp_to(&to, N.port);
+            if (sendto(R.fd, pkt, 12u + pl, 0, (struct sockaddr *)&to, tl) == (ssize_t)(12u + pl)) {
                 R.sent++;
                 R.sent_octets += (u32)pl;
             } else {
@@ -1112,7 +1146,7 @@ static void rtcp_send(int bye)
     static char cname[9];
     u8 p[96];
     struct timespec ts;
-    struct sockaddr_in to;
+    struct sockaddr_storage to;
     u32 n = 0, rc = R.recv ? 1u : 0u;
     if (!N.rtcp || !N.ok)
         return;
@@ -1161,8 +1195,8 @@ static void rtcp_send(int bye)
         put32(p + n, R.ssrc);
         n += 4u;
     }
-    rtp_to(&to, N.rtcp_port);
-    if (sendto(R.fd_rtcp, p, n, 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)n)
+    socklen_t tl = rtp_to(&to, N.rtcp_port);
+    if (sendto(R.fd_rtcp, p, n, 0, (struct sockaddr *)&to, tl) == (ssize_t)n)
         R.rtcp_sent++;
 }
 
@@ -1184,7 +1218,7 @@ static void rec_write(const u8 *p, size_t n)
 static void rtp_receive(u32 now)
 {
     u8 p[1600], frames[FRAMES_MAX * 62], ft[FRAMES_MAX];
-    struct sockaddr_in from;
+    struct sockaddr_storage from, want;
     socklen_t fl = sizeof(from);
     ssize_t r = recvfrom(R.fd, p, sizeof(p), 0, (struct sockaddr *)&from, &fl);
     size_t n = r > 0 ? (size_t)r : 0, hl, fn;
@@ -1195,7 +1229,8 @@ static void rtp_receive(u32 now)
         R.early++;
         return;
     }
-    if (ntohl(from.sin_addr.s_addr) != N.ip) {
+    rtp_to(&want, 0);
+    if (!same_host(&from, &want)) {
         R.other_source++;
         return;
     }
@@ -1345,10 +1380,11 @@ static void sound_stop(void)
 static void rtcp_receive(void)
 {
     u8 p[1600];
-    struct sockaddr_in from;
+    struct sockaddr_storage from, want;
     socklen_t fl = sizeof(from);
     ssize_t r = recvfrom(R.fd_rtcp, p, sizeof(p), 0, (struct sockaddr *)&from, &fl);
-    if (r >= 8 && N.ok && ntohl(from.sin_addr.s_addr) == N.ip && (p[0] >> 6) == 2u && (p[1] == 200 || p[1] == 201))
+    rtp_to(&want, 0);
+    if (r >= 8 && N.ok && same_host(&from, &want) && (p[0] >> 6) == 2u && (p[1] == 200 || p[1] == 201))
         R.rtcp_recv++;
 }
 
@@ -2164,7 +2200,7 @@ static void respond(const struct sipm *rq, int from, int code, const char *phras
             tcp_abort(&tcp_prot);
     } else {
         struct sockaddr_storage to;
-        socklen_t tl = addr_of(&to, 0, 0, sec.port_s);
+        socklen_t tl = addr_of(&to, v6, 0, sec.port_s);
         if (sendto(fd_uc, out, b.n, 0, (struct sockaddr *)&to, tl) < 0)
             sip_ignored++;
     }
@@ -2391,7 +2427,7 @@ static void udp_read(int fd)
     ssize_t r = recvfrom(fd, dg, sizeof(dg) - 1u, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
     if (r <= 0)
         return;
-    addr_of(&want, 0, 0, 0);
+    addr_of(&want, v6, 0, 0);
     if (!same_host(&from, &want) || !frame(dg, (size_t)r, &head)) {
         sip_ignored++;
         return;
@@ -2407,7 +2443,7 @@ static void accept_one(void)
     if (fd < 0)
         return;
     set_cloexec(fd);
-    addr_of(&want, 0, 0, 0);
+    addr_of(&want, v6, 0, 0);
     for (int i = 1; i < CONNS; i++)
         if (cn[i].fd < 0 && same_host(&from, &want)) {
             cn[i].fd = fd;
@@ -2804,7 +2840,8 @@ int main(int argc, char **argv)
     if (argc < 2)
         return usage();
 #endif
-    if (!parse_args_with(argc, argv, call_arg) || O.want6 || O.pcscf_is6)
+    // Route 2: -6 / -p IPv6 is supported end to end (SIP, SDP, RTP, RTCP).
+    if (!parse_args_with(argc, argv, call_arg))
         return usage();
     return O.cleanup ? cleanup_only() : run();
 }
