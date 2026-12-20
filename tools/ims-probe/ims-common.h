@@ -2696,6 +2696,7 @@ static size_t build_register(int stage, const char *branch, const u8 *auts)
     tb_s(&b, ">;+sip.instance=\"<");
     tb_s(&b, id_instance);
     tb_s(&b, ">\";+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\"");
+    tb_s(&b, ";audio;+g.3gpp.ims-voice");
     if (stage == STAGE_DEREGISTER)
         tb_s(&b, ";expires=0");
     tb_s(&b, "\r\nExpires: ");
