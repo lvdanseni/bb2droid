@@ -1698,6 +1698,9 @@ static void media_read(const char *body, size_t n)
 {
     struct neg g;
     int ok = sdp_parse(body, n, &g);
+    // An IPv6 run binds its RTP/RTCP sockets to IPv6: an IPv4 media answer cannot be used.
+    if (ok && v6 && !g.v6)
+        ok = 0;
     if (ok || !media_ok) {
         N = g;
         if (ok && !media_ok)
@@ -2306,8 +2309,11 @@ static void on_request(const char *method, size_t ml, const struct sipm *m, cons
             int was = remote_dir;
             if (is_sdp(m, blen) && media_ok && sdp_parse(body, blen, &g)) {
                 remote_dir = g.dir;
-                if (g.pt == N.pt && g.wb == N.wb && g.octet == N.octet) {
+                if (g.pt == N.pt && g.wb == N.wb && g.octet == N.octet && g.v6 == (v6 != 0)) {
                     N.ip = g.ip;
+                    N.v6 = g.v6;
+                    if (g.v6)
+                        memcpy(N.ip6, g.ip6, 16);
                     N.port = g.port;
                     N.rtcp_port = g.rtcp_port;
                 }
