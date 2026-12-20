@@ -132,6 +132,7 @@ class CallTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'output.txt'), 'w') as f:      # kept for reading after a failure
             f.write(out)
         self.check_output(p.returncode, out, p.stderr)
+        if self.pcscf.errors: print('FULL_ERRORS', self.pcscf.errors)
         self.assertEqual(self.pcscf.errors, [], out)
         self.assertEqual(p.returncode, rc, out)
         return out
