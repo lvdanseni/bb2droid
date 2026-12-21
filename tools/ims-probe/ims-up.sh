@@ -9,7 +9,10 @@
 #     populated by hand with the PDP prefix and link-local gateway
 #   - qmi-query must be killed once the env file is complete, otherwise
 #     imsd fails to open the UIM session (EBUSY)
-#   - imsd does not auto-reconnect: rerun this script after a modem reset
+#   - imsd re-registers on its own when its SIP TCP connection dies, when
+#     the IMS data call goes down or its address changes, and again before
+#     the security associations' lifetime ends; rerun this script only
+#     after a full modem reset or when the daemon itself is gone
 #
 # Prerequisites (verified live):
 #   binaries   /data/local/tmp/{qmi-query,imsd}   (tools/ims-probe/out)
@@ -97,6 +100,14 @@ killpid "$PID/imsd.pid"
 # recreates both states and policies at REGISTER time.
 ip -6 xfrm state flush 2>/dev/null
 ip -6 xfrm policy flush 2>/dev/null
+# A killed imsd also leaves its policy rules and table entry (both 9050)
+# behind, and the fresh run then fails with EEXIST (seen live 2026-12-21:
+# even the daemon's own leftover removal missed a rule whose source was a
+# stale PDP address).  Flushing here is safe: imsd is not running, and it
+# recreates the rule and the entry at REGISTER time.  table 9050 is not
+# the table legacy_system the routes of step 2 go into.
+ip -6 route flush table 9050 2>/dev/null
+while ip -6 rule del pref 9050 2>/dev/null; do :; done
 sleep 3  # let the kernel release the control channel before reopening
 echo "== 1. IMS data call (rmnet3, stored profile 2, DATA8_CNTL, -K PCSCF)"
 rm -f "$ENVF" "$ENVF.stop"
