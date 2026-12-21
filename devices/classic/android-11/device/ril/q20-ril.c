@@ -1748,7 +1748,13 @@ static void *ims_worker(void *arg)
                 s_ims_fd = fd;
                 pthread_mutex_unlock(&s_ims_mu);
                 n = 0;
-                ims_cmd("status", NULL, NULL, 0);      // pull the snapshot; events stream after it
+                // The status snapshot is requested with a raw write, not
+                // ims_cmd: its answer is signalled only from the recv loop
+                // below, so ims_cmd here would wait out its full timeout
+                // against itself (10 s dead time on every connect).
+                static const char snap[] = "status seq=ril\r\n";
+                ssize_t w = write(fd, snap, sizeof(snap) - 1);
+                (void)w;
                 QLOG("ims bridge: connected to " IMS_SOCK_PATH);
                 int dead = 0;
                 while (!dead) {
