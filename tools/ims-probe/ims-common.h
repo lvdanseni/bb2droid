@@ -35,6 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
@@ -1707,6 +1708,16 @@ static int tcp_connect_once(u16 lport, u16 port)
         errno = err;
         return -1;
     }
+    // Keepalive turns a connection whose peer died without a FIN (a modem
+    // reset, a security association dropped at the network) into a dead
+    // one within about four minutes; over IPSec the probes also keep that
+    // path warm.  A FIN-carrying close is seen without it.
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+    int idle = 120, intvl = 30, cnt = 5;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
     return fd;
 }
 
