@@ -16,14 +16,14 @@
 #	                          add-on and state folders 0700 root, manifest with state=installing, and the off file
 #	                          state/disable so that nothing starts Android from a half-placed installation
 #	stage / unstage           make the upload folder stage/ (0700 root, emptied) / delete it
-#	trust-stage card.sh       make the uploaded card writer executable and register it as trusted
+#	trust-stage card.sh|emmc.sh
+#	                          make the uploaded card writer (or eMMC file writer) executable and register it as trusted
 #	pre-files <name>=<sha256> ...     manifest records (done=0) of the files device-install.sh is about to place
 #	check-files <name>=<sha256> ...   read-only: file name=<name> state=ok|missing|differs for each; the result line
 #	                          has state=ok only when, besides, the manifest records every file as done and the
 #	                          marker key exists (that is: the tools step has nothing left to do)
 #	done-files <name>=<sha256> ...    the same check; on success the records become done=1
-#	marker-key                create the secret key of the card markers when there is none (the value never leaves
-#	                          the phone; firmware.sh copies it into the card's firmware area, for Android)
+#	marker-key                create the secret key of the card markers when there is none (the value never leaves)
 #	firmware                  SHA-256 and size of the two stock programs (the installer compares them)
 #	sticky-check / sticky     is /var/rootdata sticky / set the bit, recording the mode it had
 #	app-check <sha256:size>   is the app of that package installed (current|other|absent), or installed but not
@@ -43,7 +43,16 @@
 #	fw-begin <header> <area> / fw-done <header> <area>
 #	                          the manifest's firmware record: state=writing (the card's firmware area is being given
 #	                          the image of hash <area>, made on the phone by firmware.sh for the header <header>),
-#	                          state=written (card.sh read it back)
+#	                          state=written (card.sh read it back). On the internal storage the area is the file
+#	                          firmware.img, written by emmc.sh area
+#	emmc-state                read-only: the manifest's eMMC record (emmc-manifest state=writing|written|none ...)
+#	emmc-begin <system> <vendor> <userdata bytes> / emmc-done <system> <vendor> <userdata bytes> <map>
+#	                          (fork, internal storage) the manifest's eMMC record: state=writing (the image files in
+#	                          /var/bb2droid/emmc are being made or written; emmc-begin also records whether
+#	                          /var/bb2droid existed before), state=written (system and vendor read back, the map of hash
+#	                          <map> verified); <map> may be `none` until the map step
+#	storage sd|emmc           the chooser's setting storage= (state/settings): where Android's images are
+#	storage-state             read-only: storage result=ok storage=sd|emmc (no line, or no settings file, is sd)
 #	phone-lock                read-only: phone-lock state=unlocked|locked|unknown. The stock app installer answers no
 #	                          install job while the phone is locked (seen on a phone), so the app step asks first
 #	finish                    turn the chooser back on if the installer turned it off, state=installed; then start
@@ -66,6 +75,7 @@
 #	un-sticky                 clear the sticky bit only if the manifest says the installer set it
 #	fw-drop                   take the firmware record out of the manifest (after the area was cleared, or when the
 #	                          card is not there to clear)
+#	emmc-drop                 take the eMMC record out of the manifest (after emmc.sh remove deleted the files)
 #	un-dirs                   delete the folders outside the add-on that the manifest says did not exist before
 #	un-final                  delete /var/addons/bb2droid (the manifest goes last, with it)
 #	un-empty                  remove an add-on folder that holds nothing (an interrupted run left it); never one
@@ -77,12 +87,18 @@ path_of() {
 	sha256-file | boot-chooser.sh | handoff-loader | pmem-object | tzwdt-state | physmem-read) print -r - "$DATA/$1" ;;
 	start.sh) print -r - "$A/init/start.sh" ;;
 	boot.bundle) print -r - "$S/boot.bundle" ;;
+	emmc-map) print -r - "$DATA/emmc-map" ;;
+	emmc.map) print -r - "$S/emmc.map" ;;
 	*) return 1 ;;
 	esac
 }
-mode_of() { case $1 in boot.bundle) print 600 ;; *) print 755 ;; esac; }
-ADDON_FILES=" $DATA/sha256-file $DATA/boot-chooser.sh $DATA/handoff-loader $DATA/pmem-object $DATA/tzwdt-state $DATA/physmem-read $A/init/start.sh $S/boot.bundle $DATA/sums $DATA/trusted $DATA/trusted.full $S/settings $S/marker.key "
-OUTSIDE_DIRS=" $RD/bb2droid $RD/bb2droid-install "
+mode_of() { case $1 in boot.bundle | emmc.map) print 600 ;; *) print 755 ;; esac; }
+ADDON_FILES=" $DATA/sha256-file $DATA/boot-chooser.sh $DATA/handoff-loader $DATA/pmem-object $DATA/tzwdt-state $DATA/physmem-read $A/init/start.sh $S/boot.bundle $DATA/sums $DATA/trusted $DATA/trusted.full $S/settings $S/marker.key $DATA/emmc-map $S/emmc.map "
+# The image files of the internal storage live outside the add-on, in this folder (installer/phone/emmc.sh).
+EMMC_DIR=/var/bb2droid
+# Folders outside the add-on: `prepare` records the first two at every installation, `emmc-begin` the third.
+PREP_DIRS=" $RD/bb2droid $RD/bb2droid-install "
+OUTSIDE_DIRS=" $RD/bb2droid $RD/bb2droid-install $EMMC_DIR "
 
 # every line of the manifest must be one the installer writes, and every path one it may own
 manifest_ok() {
@@ -138,6 +154,13 @@ manifest_ok() {
 			for (n = 4; n <= 5; n++) { v = substr($n, index($n, "=") + 1); if (length(v) != 64 || v ~ /[^0-9a-f]/) ok = 0 }
 			if (f["header"] == "" || f["area"] == "") ok = 0
 			next }
+		$1 == "emmc" {
+			s = f["state"]; m = f["map"]; u = f["userdata"]
+			if (NF != 7 || $2 != "-" || (s != "writing" && s != "written")) ok = 0
+			for (n = 4; n <= 5; n++) { v = substr($n, index($n, "=") + 1); if (length(v) != 64 || v ~ /[^0-9a-f]/) ok = 0 }
+			if (f["system"] == "" || f["vendor"] == "" || u == "" || u ~ /[^0-9]/ || length(u) > 12) ok = 0
+			if (m != "none" && (length(m) != 64 || m ~ /[^0-9a-f]/)) ok = 0
+			next }
 		{ ok = 0 }
 		END { exit ok ? 0 : 1 }' "$MAN"
 }
@@ -186,7 +209,7 @@ prepare)
 		fi
 		: > "$S/disable"
 	fi
-	for st_d in $OUTSIDE_DIRS; do
+	for st_d in $PREP_DIRS; do
 		[ -n "$(man_rec dir "$st_d")" ] && continue
 		if [ -e "$st_d" ]; then man_put dir "$st_d" created=0; else man_put dir "$st_d" created=1; fi
 	done
@@ -210,12 +233,12 @@ unstage)
 	rec "unstage result=ok"
 	;;
 trust-stage)
-	[ "${1:-}" = card.sh ] || fail name
+	case ${1:-} in card.sh | emmc.sh) ;; *) fail name ;; esac
 	root_dir_ok "$STG" || fail perms
-	[ -f "$STG/card.sh" ] || fail missing
-	chown 0:0 "$STG/card.sh"; chmod 700 "$STG/card.sh"
-	$PT "!$STG/card.sh" > /dev/null 2>&1
-	$PT -t "$STG/card.sh" > /dev/null 2>&1 || fail untrusted
+	[ -f "$STG/$1" ] || fail missing
+	chown 0:0 "$STG/$1"; chmod 700 "$STG/$1"
+	$PT "!$STG/$1" > /dev/null 2>&1
+	$PT -t "$STG/$1" > /dev/null 2>&1 || fail untrusted
 	rec "trust-stage result=ok"
 	;;
 pre-files)
@@ -274,8 +297,7 @@ marker-key)
 	if [ -f "$S/marker.key" ]; then
 		rec "marker-key result=ok action=kept"
 	else
-		# 32 bytes from the system's random source, hashed: 64 hexadecimal digits. Made here and never sent to the
-		# computer (firmware.sh copies it into the card's firmware area, where Android reads it).
+		# 32 bytes from the system's random source, hashed: 64 hexadecimal digits. Made here and never sent anywhere.
 		st_k=$("$SUMT" -n 32 /dev/urandom 2> /dev/null < /dev/null | awk '$1 == "SHA256FILE" && index($2, "sha256=") == 1 { print substr($2, 8) }')
 		is_hex64 "$st_k" || fail random
 		rm -f "$S/marker.key.new"
@@ -406,6 +428,63 @@ fw-drop)
 	man_drop firmware
 	sync
 	rec "fw-drop result=ok"
+	;;
+emmc-state)
+	st_r=
+	[ -f "$MAN" ] && manifest_ok && st_r=$(man_rec emmc)
+	if [ -n "$st_r" ]; then
+		rec "emmc-manifest state=$(man_field "$st_r" state) system=$(man_field "$st_r" system) vendor=$(man_field "$st_r" vendor) userdata=$(man_field "$st_r" userdata) map=$(man_field "$st_r" map)"
+	else
+		rec "emmc-manifest state=none"
+	fi
+	;;
+emmc-begin | emmc-done)
+	need_manifest
+	is_hex64 "${1:-}" && is_hex64 "${2:-}" && is_uint "${3:-}" && [ ${#3} -le 12 ] || fail usage
+	if [ "$STEP" = emmc-begin ]; then
+		st_s=writing; st_m=none
+		# whether the folder of the image files was there before: removal deletes it only when the installer made it
+		if [ -z "$(man_rec dir "$EMMC_DIR")" ]; then
+			if [ -e "$EMMC_DIR" ]; then man_put dir "$EMMC_DIR" created=0; else man_put dir "$EMMC_DIR" created=1; fi
+		fi
+	else
+		st_s=written; st_m=${4:-}
+		[ "$st_m" = none ] || is_hex64 "$st_m" || fail usage
+	fi
+	man_put emmc - "state=$st_s" "system=$1" "vendor=$2" "userdata=$3" "map=$st_m"
+	sync
+	rec "$STEP result=ok"
+	;;
+emmc-drop)
+	need_manifest
+	man_drop emmc
+	sync
+	rec "emmc-drop result=ok"
+	;;
+armed-state)
+	# read only: what the chooser's settings say, for a run that goes on after an interrupted one
+	STEP=armed
+	case $(kv "$S/settings" armed) in
+	1) rec "armed result=ok state=set" ;;
+	0) rec "armed result=ok state=unset" ;;
+	*) rec "armed result=ok state=none" ;;
+	esac
+	;;
+storage-state)
+	STEP=storage
+	st_v=$(kv "$S/settings" storage)
+	[ "$st_v" = emmc ] || st_v=sd
+	rec "storage result=ok storage=$st_v"
+	;;
+storage)
+	case ${1:-} in sd | emmc) ;; *) fail usage ;; esac
+	[ -f "$S/settings" ] || fail missing
+	# the line storage= is replaced, or added; every other line stays as it is
+	awk -v v="$1" 'index($0, "storage=") == 1 { if (!d) print "storage=" v; d = 1; next } { print } END { if (!d) print "storage=" v }' "$S/settings" > "$S/settings.new" || fail write
+	chmod 600 "$S/settings.new" && mv -f "$S/settings.new" "$S/settings" || fail write
+	[ "$(kv "$S/settings" storage)" = "$1" ] || fail write
+	sync
+	rec "storage result=ok storage=$1"
 	;;
 phone-lock)
 	# isDeviceLocked of the navigator's state object (seen on a phone: notLocked, passwordLocked). Nothing else of the
@@ -565,6 +644,7 @@ leftovers)
 	lo channel /pps/services/bb2droid
 	lo rundir "$RD/bb2droid"
 	lo appdir "$RD/bb2droid-install"
+	lo emmc "$EMMC_DIR"
 	st_n=0
 	for st_d in /apps/org.bb2droid.bootchooser.*; do [ -e "$st_d" ] && st_n=1; done
 	rec "leftover name=app present=$st_n"

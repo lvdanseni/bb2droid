@@ -520,7 +520,8 @@ class QueryTest(unittest.TestCase):
         self.assertIn('QMIQ dataformat qos_header=no link=raw_ip', out)
         self.assertEqual(image.snapshot(), before)           # shared memory not touched
         self.assertEqual(modem.requests[-1], (0, 0, 0x23))  # clients given back
-        no_identifiers(self, out)
+        # Fork: the socket path can hold a process ID of seven digits (Linux), which is not an identifier.
+        no_identifiers(self, out.replace(sock, '<sock>'))
         for p in (sock, sock + '.client'):
             if os.path.exists(p):
                 os.remove(p)

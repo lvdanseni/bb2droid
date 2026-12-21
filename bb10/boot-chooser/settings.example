@@ -28,6 +28,11 @@ armed=0
 pmem=bfefb000
 park=bff7b000
 
+# where Android's images are, written by the installer (not changed from the app or with set):
+#   sd   = the microSD card (also when there is no storage= line, as here)
+#   emmc = files in BB10's data partition (/var/bb2droid/emmc); every launch compares their map with state/emmc.map first
+# Any other value is not replaced by a default: the flow stops in the preflight, before anything is changed
+
 # safety
 # (boot_dialog=1) when the Android attempts that ended without a success marker reach this number, automatic start stops and the chooser only asks (1..9)
 max_fails=2
@@ -47,6 +52,16 @@ ask_timeout=600
 # (boot_dialog=1) if the phone is locked at boot (navigator/state isDeviceLocked), seconds to wait for the unlock. After that, this boot is BB10.
 # When the lock state is unknown there is no wait and only automatic start is turned off (the chooser asks)
 unlock_wait_s=900
+# test phones only (0 = off). 1 = no wait for the unlock: the automatic start goes on behind the lock screen, and a lock during
+# the countdown does not stop it. An unknown lock state still never starts Android by itself. Right before the switch the
+# screen is read again and woken if it went off. Off by default because whoever holds the locked phone could then start Android,
+# and nobody may be watching the countdown. Not changed from the app (README.md, "Settings for test phones")
+locked_ok=0
+# test phones only (0 = off). 1 = switch Development Mode on again at every boot (BB10 switches it off at each restart), so
+# a computer can come back in over SSH without anyone touching the phone. It sends the command Settings sends after asking
+# for the device password; the boot flow sends it without one. blackberry-connect still needs the password on the computer.
+# Not changed from the app (README.md, "Settings for test phones")
+devmode_on=0
 # seconds the system confirmation dialog of go_confirm=system waits (then the request is cancelled)
 confirm_timeout=60
 # 1 = put the app icon (file:///apps/<dname>/native/icon.png) into the chooser dialog. Whether the dialog service can read that file
@@ -60,20 +75,24 @@ selftest=once
 min_left_export=455
 # --min-left-s given to the loader at launch (60..480). The loader's default is 420
 launch_min_left=420
+# Fork: start without waiting for the pet (0 or 1). Before waiting, the chooser exports at once: with the buffer still
+# holding the last pet the export is MATCH, after another TrustZone command it is VERIFIED-H when the H saved from an
+# earlier MATCH export (state/tzwdt.h) is equal; the loader then gets --accept-verified-h. A refused export of this
+# kind falls back to waiting for the pet. H was the same in every BB10 boot looked at (docs/boot-time.md)
+verified_h=1
+# seconds that must remain until the next pet for such an export (90..480): the flow to the switch takes about 30 s
+min_left_export_vh=150
+# --min-left-s given to the loader after such an export (60..480). The loader refuses less than 60 in a real run
+launch_min_left_vh=90
 # number of stock pets to wait for when the conditions are not met (1..3, 480 s each)
 tz_cycles=2
 # how many seconds before the launch the card read starts (1..10)
 sd_prefetch_s=2
 # retries of the dry run (for example when CPU1 was not parked in time)
 dry_tries=3
-# how often a launch is repeated when the loader backed out because CPU1 was not parked in time (0..2). Nothing was switched
-# then; the repeat runs in the same watchdog window, with every check from the card marker on, while the time left allows it
-launch_retries=2
-# 0 = the loader's two threads keep the priority they are started with. 11..20 = handoff-loader --prio for the dry run and
-# the launch (SCHED_FIFO at that level around the masked section). Not run on a phone, so 0
-loader_prio=0
-# pause after start, in seconds. Leaves time to come in over SSH and run 'sh /var/addons/bb2droid/data/boot-chooser.sh disable'
-settle_s=25
+# pause after start, in seconds. Leaves time to come in over SSH and run 'sh /var/addons/bb2droid/data/boot-chooser.sh disable'.
+# Fork: 3 (25 upstream). The disable file is also looked at during the lock-screen wait, and the skip key and the dialog stay
+settle_s=3
 # rewrite the countdown and the time left in the dialog every second / every 5 s (msg::update). With 0 the first text stays
 countdown_update=1
 # confirmation after Start Android in the (full-screen) app: app = only the confirmation on the app screen, system = once more with a system dialog (which an app cannot imitate)

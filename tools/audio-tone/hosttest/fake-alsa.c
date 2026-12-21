@@ -32,6 +32,8 @@
 // FAKE_ALSA_PCM names a file that receives every frame written or delivered; FAKE_ALSA_LOG a
 // file that receives one line per open and per PCM or control ioctl.
 
+// usleep() below: glibc declares it under -std=c11 only with _DEFAULT_SOURCE.
+#define _DEFAULT_SOURCE 1
 #define AUDIO_TONE_HOST 1
 #define AUDIO_TONE_FAKE 1
 #define AUDIO_TONE_SND_DIR "/fake-snd"

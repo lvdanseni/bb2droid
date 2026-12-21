@@ -31,6 +31,10 @@ Refused (exit status 3, nothing left behind):
     a debug ramdisk, images signed with the public AOSP test certificate, a kernel with /dev/mem
     or with a225p5_pm4.fw, or files that must not be published. Such a zip is for your own
     phone: its README.txt says so in its first lines. Never publish it;
+  - fork: a standard release that says it is signed with the public AOSP test keys
+    (signing=aosp-test-keys in release-info.txt, written by assemble.py --test-keys) is for
+    publication with those keys. Its top folder gets -test-keys at the end, README.txt says what
+    the signature is worth, and a zip whose own name does not contain test-keys is refused;
   - an output that exists already.
 
 The same inputs give the same bytes: the entries are in the order of their names, every entry
@@ -74,7 +78,11 @@ STORED = ('.xz', '.bar')
 FIRST = (1980, 1, 1, 0, 0, 0)
 # GitHub takes no release asset of 2 GiB or more.
 ASSET_LIMIT = 2 << 30
-REPOSITORY = 'https://github.com/meowingwhitey/bb2droid'
+REPOSITORY = 'https://github.com/giannoccarol/bb2droid'
+# Fork: a standard release that tools/release/assemble.py made with --test-keys says so in release-info.txt. It is
+# for publication (docs/security.md, item 1 of the minimum bar), and its zip says what it is in its names.
+TEST_KEYS_SIGNING = 'aosp-test-keys'
+TEST_KEYS_NAME = 'test-keys'
 # release-info.txt: key, the value a release for publication has, what another value means
 PUBLISHABLE = (
     ('usb_root_shell', '0', 'a root shell on the USB port'),
@@ -107,18 +115,32 @@ def key_values(text):
     return values
 
 
+def signed_with_test_keys(flavours, info):
+    """Is this a release that says it is signed with the public AOSP test keys (assemble.py --test-keys)."""
+    return 'dev' not in flavours and info.get('signing') == TEST_KEYS_SIGNING
+
+
 def not_for_publication(flavours, info):
     """Why a release must not be published (an empty list when nothing says so)."""
     reasons = ['the dev flavour'] if 'dev' in flavours else []
+    test_keys = signed_with_test_keys(flavours, info)
     for key, good, what in PUBLISHABLE:
-        if info.get(key) != good:
+        if key == 'platform_cert_is_aosp_test' and test_keys:
+            # The release names its keys; what must not happen is the name without the keys.
+            if info.get(key) != '1':
+                reasons.append('signing=%s in release-info.txt without the public AOSP test certificate'
+                               % TEST_KEYS_SIGNING)
+        elif info.get(key) != good:
             reasons.append(what)
     if 'a225p5_pm4.fw' in info.get('kernel_builtin_firmware', '').split():
         reasons.append('the GPU microcode a225p5_pm4.fw in the kernel')
     return reasons
 
 
-def readme(release, flavour, top, reasons):
+def readme(release, flavour, top, reasons, info=None):
+    info = info or {}
+    android_11 = 'android-11' in info.get('device_tree', '')
+    emmc = 'emmc_command_line' in info
     lines = []
     if reasons:
         lines += ['NOT FOR PUBLICATION. This zip was made with --allow-dev from a release for the maker\'s own phone:',
@@ -126,11 +148,37 @@ def readme(release, flavour, top, reasons):
     lines += [
         'bb2droid %s (%s flavour)' % (release, flavour),
         '',
-        'bb2droid runs Android 12L (LineageOS 19.1) on a BlackBerry Classic (SQC100-1) with BB10 10.3.3.3216 that',
-        'is rooted with AutoRoot. BB10 stays on the phone; Android runs from the microSD card, which is erased.',
+        'bb2droid runs %s on a BlackBerry Classic (SQC100-1) with BB10 10.3.3.3216 that'
+        % ('Android 11 (LineageOS 18.1)' if android_11 else 'Android 12L (LineageOS 19.1)'),
+        'is rooted with AutoRoot. BB10 stays on the phone; Android runs from the microSD card, which is erased%s'
+        % (',' if emmc else '.'),
+    ]
+    if emmc:
+        lines += ['or from the phone\'s internal storage, as files next to BB10\'s own (install --storage emmc, below).']
+    lines += [
         'Read the risks first: docs/install.md of the bb2droid repository,',
         '%s/blob/main/docs/install.md' % REPOSITORY,
         '',
+    ]
+    if flavour != 'dev':
+        lines += [
+            'The GPU driver is not in this zip. Its ten files (Qualcomm\'s Adreno 225 driver) come from a place that',
+            'states no licence for them, so the installer fetches them on this computer, from',
+            'https://github.com/AdrianDC/proprietary_vendor_sony at the commits the build uses, checks each',
+            'against its own SHA-256 values, and has the phone store them next to its own Wi-Fi files. That needs',
+            'a network connection the first time. With  --without-gpu-driver  nothing is fetched and Android',
+            'renders in software; docs/install.md, "The GPU driver".',
+            '',
+        ]
+    if info.get('signing') == TEST_KEYS_SIGNING:
+        lines += [
+            'This release is signed with the public AOSP test keys (release-info.txt: signing=%s).' % TEST_KEYS_SIGNING,
+            'Anyone can sign an app or an update that this system takes as its own, so the signature says nothing',
+            'about who built it; docs/security.md of the repository, "Build and signing". Moving later to a',
+            'release signed with other keys means erasing the Android user data.',
+            '',
+        ]
+    lines += [
         'Installing, on a Mac',
         '',
         '1. Check the download: in the folder that holds the zip and the .sha256 file published with it,',
@@ -309,8 +357,14 @@ def make(options, root=ROOT):
     release = description['release']
     flavour = info['flavour']
     top = 'bb2droid-%s-%s' % (release, flavour) if len(flavours) == 1 else 'bb2droid-%s' % release
+    if signed_with_test_keys(flavours, info):
+        # The folder the zip unpacks to and the zip itself say it, as the release folder does.
+        top += '-' + TEST_KEYS_NAME
+        if TEST_KEYS_NAME not in os.path.basename(out):
+            raise Refused('this release is signed with the public AOSP test keys: the name of the zip must contain %s '
+                          '(e.g. %s.zip), got %s' % (TEST_KEYS_NAME, top, os.path.basename(out)))
     files = contents(folder, hashes, root)
-    extra = {packagelib.README: readme(release, flavour, top, reasons)}
+    extra = {packagelib.README: readme(release, flavour, top, reasons, info)}
     sums = dict((relative, sha256) for relative, (_path, sha256) in files.items())
     sums[packagelib.README] = hashlib.sha256(extra[packagelib.README]).hexdigest()
     extra[packagelib.SUMS] = packagelib.sums_text(sums).encode('ascii')

@@ -11,7 +11,7 @@ reads it for android/build/build.sh (inside the build container) and for tools/r
   flavour.py get FLAVOUR KEY                 one string value of a flavour (e.g. ramdisk)
   flavour.py switches FLAVOUR                check the Q20_* build switches in the environment
                                              against the flavour; print NAME=value lines to export
-  flavour.py check-keys FLAVOUR KEYS --root SOURCE
+  flavour.py check-keys FLAVOUR KEYS --root SOURCE [--test-keys]
                                              check a signing key folder for the flavour; print
                                              what was found as NAME=value lines
   flavour.py link-aosp-test-keys --root SOURCE
@@ -30,6 +30,12 @@ name in signing.key_names of flavours.json, as development/tools/make_key writes
 Of a key folder only the certificates (*.x509.pem) are read; of the private keys (*.pk8) only
 their presence is checked.
 
+A flavour signed with own keys (standard) refuses the AOSP test keys. --test-keys, or
+BB2DROID_TEST_KEYS=1 in the environment of record, is the one way round it, for a release that
+says it is signed with them (tools/release/assemble.py --test-keys; docs/security.md, item 1 of
+the minimum bar): KEYS must then be empty, so that the build signs with its default keys and
+the images say ro.build.tags=test-keys.
+
 The build record (bb2droid-build.json next to the images) says which flavour, switches and keys an
 image was built with, the SHA-256 of each image built, the file lists of those images, the
 certificate of every app and the state of the device tree. tools/release/assemble.py compares it
@@ -47,6 +53,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 DEFINITION = os.path.join('devices', 'classic', 'android', 'flavours.json')
+# The device tree install-device-tree.sh installs unless BB2DROID_DEVICE_TREE names another.
+DEVICE_TREE = os.path.join('devices', 'classic', 'android', 'device')
 # What install-device-tree.sh puts into device/blackberry/classic of the source tree besides the
 # device folder itself: two files of devices/classic/android/graphics, in graphics/, and the files
 # of tools/hwtest-app that the build compiles into the hardware test app (folders whole), in
@@ -65,8 +73,13 @@ IMAGE_GOALS = {'systemimage': ('system.img',), 'vendorimage': ('vendor.img',), '
                'droidcore': ('system.img', 'vendor.img', 'ramdisk.img')}
 FILE_LISTS = {'system.img': 'installed-files.txt', 'vendor.img': 'installed-files-vendor.txt',
               'ramdisk.img': 'installed-files-ramdisk.txt'}
+# Fork: the build's list of the vendor image's files with the SHA-256 of each, for the record. tools/release/
+# assemble.py looks there for the files of the Adreno user-space driver, which a standard image must not carry
+# (the paths alone do not tell: such an image has links at them).
+FILE_HASHES = {'vendor.img': 'installed-files-vendor.json'}
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 NAME = re.compile(r'[a-z][a-z0-9_]{0,31}\Z')
+COMMAND_LINE_WORD = re.compile(r'[A-Za-z0-9_.]+=[!-~]+\Z')
 BLOCK = 1 << 24
 
 
@@ -122,6 +135,17 @@ def load(path=None):
                         re.compile(entry['pattern'])
                     except re.error:
                         raise Refused('%s: bad pattern %r' % (where, entry['pattern']))
+        # Words the command line must have, each exactly once and as the only word of its name.
+        entries = flavour.get('required_command_line')
+        if not isinstance(entries, list) or not all(
+                isinstance(entry, dict) and set(entry) == {'word', 'why'} and isinstance(entry['why'], str)
+                and entry['why'] and isinstance(entry['word'], str) and COMMAND_LINE_WORD.match(entry['word'])
+                for entry in entries):
+            raise Refused('%s: required_command_line must be a list of {word, why}, each word of the form name=value'
+                          % where)
+        names = [entry['word'].split('=', 1)[0] for entry in entries]
+        if len(set(names)) != len(names):
+            raise Refused('%s: required_command_line names a word twice' % where)
     signing = data.get('signing')
     if not isinstance(signing, dict):
         raise Refused('%s: no signing section' % path)
@@ -210,13 +234,24 @@ def key_files(definition, keys, root):
     return kind, folder, files
 
 
-def check_keys(definition, name, keys, root):
-    """What a key folder holds, checked for the flavour. Never opens a private key."""
+def check_keys(definition, name, keys, root, test_keys=False):
+    """What a key folder holds, checked for the flavour. Never opens a private key.
+
+    test_keys: the builder asked for the public AOSP test keys on a flavour signed with own keys
+    (BB2DROID_TEST_KEYS=1). Only the build's default keys do then: no folder, no folder of links."""
     policy = flavour(definition, name)['signing']
     signing = definition['signing']
+    if test_keys:
+        if policy != 'own-keys':
+            raise Refused('BB2DROID_TEST_KEYS is for a flavour signed with own keys; %s takes the AOSP test keys '
+                          'as it is' % name)
+        if keys != '':
+            raise Refused('BB2DROID_TEST_KEYS=1 signs with the build\'s default keys, the public AOSP test keys: '
+                          'give no key folder with it (BB2DROID_SIGNING_KEYS=%s)' % keys)
+        policy = 'any'
     if policy == 'own-keys' and keys in ('', 'aosp-test'):
         raise Refused('the %s flavour is signed with your own keys: give the key folder (BB2DROID_SIGNING_KEYS). '
-                      'android/README.md says how to make one' % name)
+                      'android/README.md says how to make one, and what BB2DROID_TEST_KEYS=1 is for' % name)
     kind, folder, files = key_files(definition, keys, root)
     missing = sorted(os.path.basename(path) for pair in files.values() for path in pair if not os.path.isfile(path))
     if missing:
@@ -285,9 +320,11 @@ def installed_tree_entries(folder):
     return entries
 
 
-def repository_tree_entries(repository=REPOSITORY):
-    """The same files as install-device-tree.sh would install them from this repository."""
-    entries = installed_tree_entries(os.path.join(repository, 'devices', 'classic', 'android', 'device'))
+def repository_tree_entries(repository=REPOSITORY, device=DEVICE_TREE):
+    """The same files as install-device-tree.sh would install them from this repository. device is the device
+    tree's folder in the repository (BB2DROID_DEVICE_TREE of install-device-tree.sh; the fork's Android 11 tree is
+    devices/classic/android-11/device); the graphics files and the hardware test app are the same for every tree."""
+    entries = installed_tree_entries(os.path.join(repository, device))
     graphics = os.path.join(repository, 'devices', 'classic', 'android', 'graphics')
     entries += [(os.path.join('graphics', entry), os.path.join(graphics, entry)) for entry in GRAPHICS_FILES]
     for tools_folder, tree_folder in APP_FOLDERS:
@@ -358,6 +395,17 @@ def apk_certificates(product_out, installed=None):
     return result
 
 
+def file_hashes(path):
+    """{path in the image: sha256} of an installed-files*.json ([{"Name", "SHA256", "Size"}, ...]); None when
+    the file is not such a list."""
+    try:
+        with open(path, encoding='utf-8') as source:
+            data = json.load(source)
+        return dict((str(entry['Name']), str(entry['SHA256'])) for entry in data if SHA256.match(str(entry['SHA256'])))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def installed_apks(images):
     """File names of the apps in the file lists of the images."""
     return set(os.path.basename(path) for entry in images.values() for path in (entry['files'] or [])
@@ -366,7 +414,7 @@ def installed_apks(images):
 
 def record(definition, name, root, product_out, keys, lunch, targets, environ):
     flavour(definition, name)
-    signing = check_keys(definition, name, keys, root)
+    signing = check_keys(definition, name, keys, root, environ.get('BB2DROID_TEST_KEYS') == '1')
     images = {}
     for goal in targets:
         for image in IMAGE_GOALS.get(goal, ()):
@@ -376,6 +424,9 @@ def record(definition, name, root, product_out, keys, lunch, targets, environ):
                 listed = os.path.join(product_out, FILE_LISTS[image])
                 images[image] = {'sha256': sha256, 'size': size,
                                  'files': file_list(listed) if os.path.isfile(listed) else None}
+                hashed = os.path.join(product_out, FILE_HASHES.get(image, ''))
+                if image in FILE_HASHES and os.path.isfile(hashed):
+                    images[image]['file_sha256'] = file_hashes(hashed)
     system = read_properties(os.path.join(product_out, 'system', 'build.prop'))
     vendor = read_properties(os.path.join(product_out, 'vendor', 'build.prop'))
     properties = dict((key, system[key]) for key in ('ro.build.type', 'ro.build.tags') if key in system)
@@ -383,7 +434,8 @@ def record(definition, name, root, product_out, keys, lunch, targets, environ):
         if key in vendor or key in system:
             properties[key] = vendor.get(key, system.get(key))
     switches_used = dict((key, value) for key, value in environ.items()
-                         if key.startswith('Q20_') or key in ('BB2DROID_FLAVOUR', 'BB2DROID_SIGNING_KEYS'))
+                         if key.startswith('Q20_')
+                         or key in ('BB2DROID_FLAVOUR', 'BB2DROID_SIGNING_KEYS', 'BB2DROID_TEST_KEYS'))
     tree = os.path.join(root, 'device', 'blackberry', 'classic')
     return {
         'schema': 1,
@@ -413,6 +465,10 @@ def read_record(path):
         if not isinstance(entry, dict) or not SHA256.match(str(entry.get('sha256', ''))) \
                 or not isinstance(entry.get('size'), int):
             raise Refused('the build record %s has a malformed entry for %s' % (path, image))
+        hashes = entry.get('file_sha256')
+        if hashes is not None and not (isinstance(hashes, dict) and all(
+                isinstance(name, str) and isinstance(value, str) and SHA256.match(value) for name, value in hashes.items())):
+            raise Refused('the build record %s has malformed file hashes for %s' % (path, image))
     return data
 
 
@@ -449,8 +505,8 @@ def main(arguments=None):
         elif command == 'switches' and len(arguments) == 1:
             for key, value in sorted(switches(definition, arguments[0], os.environ).items()):
                 print('%s=%s' % (key, value))
-        elif command == 'check-keys' and len(arguments) == 2:
-            found = check_keys(definition, arguments[0], arguments[1], root)
+        elif command == 'check-keys' and len(arguments) in (2, 3) and arguments[2:] in ([], ['--test-keys']):
+            found = check_keys(definition, arguments[0], arguments[1], root, len(arguments) == 3)
             print('kind=%s' % found['kind'])
             print('folder=%s' % found['folder'])
             print('platform_cert_sha256=%s' % found['platform_cert_sha256'])

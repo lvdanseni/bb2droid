@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): genfs_contexts.
+# sysfs paths are to be filled in from `ls -lZ` and the audit log on the phone.
+# Examples (3.4 CAF paths, not confirmed):
+#genfscon sysfs /devices/platform/msm_sdcc.3/mmc_host                 u:object_r:sysfs_mmc_host:s0
+#genfscon sysfs /module/dhd/parameters                                 u:object_r:sysfs_wifi:s0
+
+# Sensors (kernel q20_sensors=on; commented out, to be enabled with an enforcing policy):
+#   sensors.q20 writes enable and poll_delay in the inputN directory of each sensor's I2C client and reads
+#   name, min_delay_us, max_delay_us, range, resolution, power_ua and chip (following the /sys/class/input/inputN link).
+#   The real path on the phone is /sys/devices/i2c-12/12-00XX/input/inputN (see rootdir/etc/ueventd.classic.rc);
+#   the line below still has the platform/qup_i2c.12 form and must be corrected before it is enabled.
+#   A label on the whole bus would open the other attributes of the I2C chips as well, so narrow the range with
+#   `ls -lZ` on the phone at that point.
+#   The type q20_sysfs_sensors must first be enabled in file.te.
+#genfscon sysfs /devices/platform/qup_i2c.12/i2c-12                   u:object_r:q20_sysfs_sensors:s0
+# Allow rules needed (to go into a new vendor/hal_sensors_default.te at the same time):
+#   allow hal_sensors_default q20_sysfs_sensors:dir r_dir_perms;
+#   allow hal_sensors_default q20_sysfs_sensors:file rw_file_perms;
+#   allow hal_sensors_default sysfs:dir r_dir_perms;                  # walking /sys/class/input
+#   allow hal_sensors_default q20_sensors_data_file:dir create_dir_perms;
+#   allow hal_sensors_default q20_sensors_data_file:file create_file_perms;
+#   Reading /dev/input/event* (input_device) is already in AOSP system/sepolicy/vendor/hal_sensors_default.te.
+#   The label of the service executable (hal_sensors_default_exec) is in AOSP vendor/file_contexts as well.
+
+# Notification LED (board-q20-led.c, kernel patch 0186 (upstream 0142), patch 0095, present only with q20_led=on): the platform
+# device q20-led, the LED class devices red, green and blue below it (led_classdev_register() with that device
+# as parent, so /sys/devices/platform/q20-led/leds/<colour>) and, on the device itself, the four files
+# lights.msm8960 writes for a blinking light through /sys/class/leds/red/device/. From the kernel source; not
+# in the audit log (that phone had no driver). hal_light may read and write sysfs_leds in AOSP, vendor_init may
+# chown it. The device's other files keep the type sysfs, which the lights HAL may not open: state (what was
+# asked for and written, world-readable by mode) and regs (root only; a read makes the driver read the PMIC).
+genfscon sysfs /devices/platform/q20-led/leds                         u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/lock                         u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/grpfreq                      u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/grppwm                       u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/blink                        u:object_r:sysfs_leds:s0
+
+# SoC temperature calibration word of the kernel (patch 0089, board-q20-batt.c, 0444; present while q20_thermal is not
+# off), read by the Thermal HAL. The zones themselves are labelled sysfs_thermal by device/qcom/sepolicy-legacy
+# (/devices/virtual/thermal).
+genfscon sysfs /devices/platform/q20-batt/tsens_calibration          u:object_r:sysfs_thermal:s0

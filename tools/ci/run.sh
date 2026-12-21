@@ -11,8 +11,7 @@
 #                   licence headers, wording, tracked files, Markdown links and paths, YAML
 #                   under .github/, shell and Python lint
 #   host-tests      the host tests that need only Python, a C compiler, ksh and dash (on a
-#                   machine other than Linux the sensors and camera HAL tests run themselves in
-#                   Docker)
+#                   machine other than Linux the sensors HAL test runs itself in Docker)
 #   bb10-host       the payload build and its emulator test, the host tests that need the
 #                   payload (the boot bundle script's, and the release assembly's
 #                   tools/release/hosttest/run.sh), and the BB10-side host tests that need no
@@ -100,6 +99,9 @@ host-tests)
     step "make-atags.py selftest" python3 kernel/msm8960/make-atags.py selftest
     step "patch-crumb-addr.py selftest" python3 kernel/msm8960/patch-crumb-addr.py selftest
     step "tz-proto-test.py" python3 kernel/msm8960/tz-proto-test.py
+    step "chg-policy-test.py" python3 kernel/msm8960/chg-policy-test.py
+    step "charge-rest-test.py" python3 kernel/msm8960/charge-rest-test.py
+    step "tsens-cal-test.py" python3 kernel/msm8960/tsens-cal-test.py
     step "make-payload.py selftest" python3 bb10/payload/make-payload.py --selftest
     step "pack-bundle.py selftest" python3 bb10/loader/pack-bundle.py selftest
     step "sdcard.py selftest" python3 -I installer/sdcard/sdcard.py selftest
@@ -107,27 +109,37 @@ host-tests)
     step "register dump host test" tools/register-dump/host-test.sh
     step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
     step "camera probe host test" sh tools/camera-probe/hosttest/run.sh
+    step "thermal probe host test" sh tools/thermal-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "modem SIM tools host test" sh tools/modem-sim/hosttest/run.sh
     step "IMS probe host test" sh tools/ims-probe/hosttest/run.sh
+    step "calibration check host test" sh tools/cal-check/hosttest/run.sh
+    step "charge probe host test" sh tools/charge-probe/hosttest/run.sh
+    step "LED probe host test" sh tools/led-probe/hosttest/run.sh
+    step "GNSS report host test" sh tools/gnss-probe/hosttest/run.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
     step "autostart hook failsafe host test" bb10/autostart-hook/hosttest/run.sh
     step "android host tests" android/hosttest/run.sh
+    step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
-    step "lights HAL host test" devices/classic/android/device/lights/hosttest/run.sh
-    step "audio HAL configuration host test" sh devices/classic/android/device/audio/hosttest/run.sh
-    step "camera HAL host test" sh devices/classic/android/device/camera/hosttest/run.sh
+    step "12L audio HAL configuration host test" sh devices/classic/android/device/audio/hosttest/run.sh
+    step "12L QMI RIL host test" sh devices/classic/android/device/modem/ril/hosttest/run.sh
+    step "12L modem agent settings checks host test" python3 -I devices/classic/android/device/modem/agent/hosttest/test_envcheck.py
+    step "12L device performance properties host test" python3 -I devices/classic/android/device/perf/hosttest/test_perf_props.py
+    step "12L WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
+    step "thermal HAL host test" devices/classic/android-11/device/thermal/hosttest/run.sh
+    step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
+    step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
+    step "Android 11 WebView change host test" python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
+    step "Android 11 camera HAL host test" sh devices/classic/android-11/device/camera/hosttest/run.sh
+    step "Android 11 camera HAL3 host test" sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh
     step "camera test app host test" sh tools/camera-test-app/hosttest/run.sh
-    step "QMI RIL host test" sh devices/classic/android/device/modem/ril/hosttest/run.sh
-    step "modem agent settings checks host test" python3 -I devices/classic/android/device/modem/agent/hosttest/test_envcheck.py
-    step "device performance properties host test" python3 -I devices/classic/android/device/perf/hosttest/test_perf_props.py
-    step "WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "SELinux denial list host test" sh tools/selinux/hosttest/run.sh
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
-    step "installer window host test" installer/hosttest/run-gui.sh
+    step "desktop installer host test" installer/gui/hosttest/run.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
     ;;
 bb10-host)
@@ -142,6 +154,7 @@ bb10-host)
     step "loader flow test" bb10/loader/hosttest/flow.sh
     step "preserved-memory host test" bb10/preserved-memory/hosttest/build-and-run.sh
     step "physmem-read host test" bb10/physmem-read/hosttest/build-and-run.sh
+    step "emmc-map host test" bb10/emmc-map/hosttest/build-and-run.sh
     step "boot chooser app host test" sh bb10/boot-chooser-app/hosttest.sh
     if [ -f "${BB2DROID_STOCK_DIR:-local/stock}/bide-msm8x60" ]; then
         step "tz-watchdog-state host test" bb10/tz-watchdog-state/hosttest/build-and-run.sh

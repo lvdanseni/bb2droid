@@ -6,7 +6,7 @@
 A small Android app for checking the cameras of the BlackBerry Classic by hand: package
 `org.bb2droid.camtest`, label **Q20 Camera Test**. It shows what the camera service reports,
 lets you find the true orientation of each camera by eye, switches between the cameras and
-takes a JPEG still. Plain framework Java, no libraries, no network use; minSdk 31, targetSdk 32,
+takes a JPEG still. Plain framework Java, no libraries, no network use; minSdk 30 (31 upstream: this fork builds it into Android 11), targetSdk 32,
 an ordinary app (not platform-signed, not privileged, no shared user id). The APK is about 30 KB,
 small enough to send over a slow serial line.
 

@@ -34,6 +34,7 @@ def _either(*checks):
 
 
 _sha256 = re.compile(r'[0-9a-f]{64}\Z')
+_crc32 = re.compile(r'[0-9a-f]{8}\Z')
 _mode = re.compile(r'[d-][rwxsStT-]{9}\Z')
 _release = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 _bit = _words('0', '1')
@@ -46,6 +47,8 @@ _WHY = _words(
     'record', 'armed', 'enable', 'state', 'rm', 'no-card', 'size', 'mounted', 'read', 'beyond-card',
     'readback', 'noapp', 'staged-differs', 'exists', 'no-native', 'owner', 'copy', 'external',
     'not-placed', 'moved', 'unverifiable', 'changed', 'unlock',
+    # the internal storage (eMMC) of the fork
+    'not-file', 'prepare', 'map', 'beyond-file', 'no-key', 'grow',
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
@@ -62,10 +65,10 @@ GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
     'why': _WHY,
     'action': _words('none', 'kept', 'created', 'set', 'cleared', 'placed', 'removed', 'left',
-                     'noted-external', 'noted-none', 'written', 'verified', 'blanked'),
+                     'noted-external', 'noted-none', 'written', 'verified', 'blanked', 'grown'),
     'state': _words('ok', 'missing', 'differs', 'absent', 'empty', 'managed', 'unmanaged', 'set', 'unset',
                     'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing',
-                    'unknown', 'locked', 'unlocked'),
+                    'unknown', 'locked', 'unlocked', 'present', 'offered'),
     'mstate': _words('installing', 'installed', 'removing', 'none', 'bad'),
     'name': _words('bide-msm8x60', 'trustzone-msm8x60', 'sha256-file', 'boot-chooser.sh', 'start.sh',
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
@@ -88,6 +91,7 @@ GRAMMAR = {
     'class': _words('same', 'other-layout', 'blank', 'foreign'),
     'command': _words('install', 'uninstall', 'status', 'logs', 'go'),
     'flavour': _words('standard', 'dev'),
+    'storage': _words('sd', 'emmc'),
     'usb': _words('ok', 'override'),
     'serve': _words('running', 'stopped', 'off'),
     'last': _words('none', 'rehearsal-ok', 'launch', 'android-ok', 'stopped'),
@@ -161,6 +165,24 @@ STEPS = {
     'fw-check': _COMMON + ('header', 'area'), 'fw-compose': _COMMON + ('header', 'area'),
     'fw-manifest': ('state', 'header', 'area'),
     'fw-state': _COMMON, 'fw-begin': _COMMON, 'fw-done': _COMMON, 'fw-drop': _COMMON,
+    # the internal storage (installer/phone/emmc.sh, step.sh)
+    'emmc': _COMMON + ('free_kb',),
+    'emmc-file': ('name', 'state', 'bytes'),
+    'emmc-create': _COMMON + ('name', 'action'),
+    'emmc-range': ('id', 'sha256'),
+    'emmc-put': _COMMON + ('seek', 'mib'),
+    'emmc-area': _COMMON,
+    'emmc-marker': _COMMON + ('state',),
+    'emmc-grow': _COMMON + ('action',),
+    'emmc-device': ('offset', 'size'),
+    'emmc-mfile': ('name', 'bytes', 'inplace'),
+    'emmc-extent': ('name', 'first', 'sector', 'sectors'),
+    'emmc-map-crc': ('crc32', 'extents'),
+    'emmc-map': _COMMON + ('sha256',),
+    'emmc-remove': _COMMON,
+    'emmc-manifest': ('state', 'system', 'vendor', 'userdata', 'map'),
+    'emmc-state': _COMMON, 'emmc-begin': _COMMON, 'emmc-done': _COMMON, 'emmc-drop': _COMMON,
+    'storage': _COMMON + ('storage',), 'storage-state': _COMMON,
     'phone-lock': _COMMON + ('state',),
     'hook': _COMMON + ('found', 'record', 'same', 'action'),
     'finish': _COMMON,
@@ -172,7 +194,7 @@ STEPS = {
     'leftover': ('name', 'present'),
     'leftovers': _COMMON,
     # written by the installer itself
-    'run': ('command', 'version', 'dry', 'flavour'),
+    'run': ('command', 'version', 'dry', 'flavour', 'storage'),
     'transport': ('usb',),
     'release': ('result', 'why', 'release', 'flavour', 'assets'),
     'step': ('name', 'result', 'why', 'seconds'),

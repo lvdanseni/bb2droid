@@ -3,7 +3,7 @@
 # Copyright The bb2droid Authors
 #
 # Start the serial watcher for the Android root shell (the first /dev/cu.usbmodem* port, normally
-# /dev/cu.usbmodemQ20LINEAGE1). It runs in the background and waits for the port, so you can start
+# /dev/cu.usbmodemQ20LINEAGE1; on a Linux host the first /dev/ttyACM*). It runs in the background and waits for the port, so you can start
 # this before the handoff (also for handoffs started from the boot chooser app). It sends ":" when
 # nothing was sent for 20 s, and reopens the port when the phone stops answering (README.md).
 #
@@ -22,6 +22,9 @@ STALL=${BB2DROID_SERIAL_STALL:-30}
 case $STALL in ''|*[!0-9]*) echo "BB2DROID_SERIAL_STALL must be a whole number of seconds: $STALL"; exit 2 ;; esac
 rm -f "$HOST/cmd.txt"
 # The lifetime counts from the moment a port first shows; the watcher finds it again by the same
-# pattern at every open.
-nohup sh -c 'i=0; while [ $i -lt 3600 ]; do ls /dev/cu.usbmodem* >/dev/null 2>&1 && break; i=$((i+1)); python3 -c "import time; time.sleep(1)"; done; python3 '"'$REPO/$S'"' --glob "/dev/cu.usbmodem*" -o '"'$RAW'"' -c '"'$HOST'"'/cmd.txt -t '"$T"' -p 300 --keepalive 20 --stall '"$STALL"'; '"$(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
+# pattern at every open. Fork: the pattern is /dev/cu.usbmodem* on macOS and /dev/ttyACM* on a
+# Linux host, or BB2DROID_SERIAL_PORT when that is set.
+case $(uname -s) in Darwin) PAT='/dev/cu.usbmodem*' ;; *) PAT='/dev/ttyACM*' ;; esac
+PAT=${BB2DROID_SERIAL_PORT:-$PAT}
+nohup sh -c 'i=0; while [ $i -lt 3600 ]; do ls '"$PAT"' >/dev/null 2>&1 && break; i=$((i+1)); python3 -c "import time; time.sleep(1)"; done; python3 '"'$REPO/$S'"' --glob "'"$PAT"'" -o '"'$RAW'"' -c '"'$HOST'"'/cmd.txt -t '"$T"' -p 300 --keepalive 20 --stall '"$STALL"'; '"$(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
 echo "watcher: $HOST/watch.out, log $LOG (written when the watcher ends)"
