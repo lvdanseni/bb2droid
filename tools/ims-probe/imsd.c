@@ -1685,16 +1685,26 @@ static void media_watch(u32 now)
 // connection is only dropped, the next request reconnects (out_raw).
 static void tcp_watch(u32 now)
 {
-    if (!use_tcp || tcp_prot < 0 || !due(&DS.tcp_check, now))
+    if (!use_tcp || !due(&DS.tcp_check, now))
         return;
     arm(&DS.tcp_check, now + 5000u);
-    if (!tcp_dead(tcp_prot))
-        return;
-    tcp_abort(&tcp_prot);
-    conn_why = "closed_by_peer";
-    o_begin("tcp");
-    o_kv_s("closed_by", "watch");
-    o_end();
+    if (tcp_prot >= 0) {
+        if (!tcp_dead(tcp_prot))
+            return;
+        tcp_abort(&tcp_prot);
+        conn_why = "closed_by_peer";
+        o_begin("tcp");
+        o_kv_s("closed_by", "watch");
+        o_end();
+    } else {
+        // The io loop read the EOF and closed the socket (closed_by=peer)
+        // before this watch ran: from here on nothing sends while idle, so
+        // nothing would ever reconnect and the registration would stay up
+        // over nothing -- no INVITE of ours leaves, none of theirs arrives.
+        o_begin("tcp");
+        o_kv_s("closed_by", "gone");
+        o_end();
+    }
     if (DS.state == ST_NONE && MT.stage == MS_NONE && cs == CS_IDLE)
         DS.lost = "sip_tcp_dead";
 }
