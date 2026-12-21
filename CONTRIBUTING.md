@@ -57,7 +57,6 @@ These need only Python 3 and a C compiler:
 python3 kernel/msm8960/make-atags.py selftest
 python3 kernel/msm8960/patch-crumb-addr.py selftest
 python3 kernel/msm8960/tz-proto-test.py
-python3 kernel/msm8960/chg-policy-test.py         # q20_chg=limit; needs a C compiler
 python3 bb10/payload/make-payload.py --selftest
 python3 bb10/loader/pack-bundle.py selftest
 python3 -I installer/sdcard/sdcard.py selftest
@@ -65,12 +64,6 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # the audio probe scripts; also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
-sh tools/modem-sim/hosttest/run.sh                  # the modem SIM and QMI tools against a simulated modem
-sh tools/ims-probe/hosttest/run.sh                  # the IMS probe against a simulated modem and P-CSCF
-sh tools/camera-probe/hosttest/run.sh               # the camera finder and the frame tools; also needs ksh
-python3 -I tools/serial/hosttest/test_watch.py      # the serial watcher
-sh tools/charge-probe/hosttest/run.sh               # the charge probe scripts
-sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # the autostart hook's boot-loop failsafe
 android/hosttest/run.sh                             # flavour definition, flavour.py, ramdisk tool,
@@ -86,8 +79,9 @@ These need more:
 | `BB2DROID_EMU_PYTHON=<python> bb10/payload/hosttest/run.sh` | the payload under a CPU emulator | a built payload (`bb10/payload/build.sh`), Python with the `unicorn` package |
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
 | `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, what the log may hold | Python 3, a C compiler, `ksh`; several minutes |
+| `installer/hosttest/run-gui.sh` | the installer's window (`installer/bb2droid gui`) against the same fake phone: what its choices stand for, the installer run as the window runs it, and the window itself where one can be opened | Python 3, a C compiler, `ksh`; for the window itself, `tkinter` with Tk 8.6 or later and a display (skipped otherwise) |
 | `bb10/loader/hosttest/bundle-test.sh` | the boot bundle script with made-up kernel builds and the real boot configurations: its defaults, and the refusal of a command line whose switches the kernel has no code for | a built payload (`bb10/payload/build.sh`) |
-| `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, with and without the files of the internal storage, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
+| `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
 | `sh bb10/boot-chooser/host-test.sh` | the boot chooser and its installer in a fake phone tree | Docker, network access |
 | `sh bb10/boot-chooser-app/hosttest.sh` | the app's screens, input and package format | a C compiler, Python with Pillow, the DejaVu fonts in `local/dejavu` |
 | `bb10/physmem-read/hosttest/build-and-run.sh` | the register reader | Docker (`bb2droid-bb10-build` image) |
@@ -95,6 +89,9 @@ These need more:
 | `bb10/tz-watchdog-state/hosttest/build-and-run.sh` | the TrustZone watchdog state reader | Docker; three stock files from your own phone in `local/stock/`, otherwise it is skipped with a notice |
 | `sh tools/bluetooth-hci/host-test.sh` | the Bluetooth controller tool against a fake controller | Docker (`bb2droid-kernel-build` image) |
 | `devices/classic/android/device/sensors/hosttest/run.sh` | the sensors HAL against a fake sysfs and event FIFOs | Linux and a C compiler; elsewhere Docker (`bb2droid-kernel-build` image) |
+| `sh devices/classic/android/device/audio/hosttest/run.sh` | the CAF audio HAL's mixer settings, platform table and policy module against the sound card's control list (names, items, ranges, gain caps), and the build switches and patch that go with them | Python 3 |
+| `sh devices/classic/android/device/camera/hosttest/run.sh` | the torch-only camera HAL: its characteristics, return values, node path, init script, SELinux files, VINTF fragment, feature file and build switches; the torch logic against a fake kernel and the node I/O against files | Python 3; Linux and a C compiler, elsewhere Docker (`bb2droid-kernel-build` image) |
+| `python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py` | the WebView changes (`patch-webview.py`) on a made-up APK of the real one's shape: the exact result, alignment, CRC-32s, idempotence, every refusal; the description of the real changes (ES 2.0 fallback, WebGL and WebGPU off); the module, `device.mk` and the provider overlay. Not the real 99 MB APK: run `patch-webview.py check` on it in the source tree | Python 3 |
 | `sh tools/modem-probe/hosttest/run.sh --busybox` | the modem probe script under the test kernel's own busybox | Docker, `bb2droid-kernel-build` image and the kernel volume after a test-configuration kernel build |
 | `python3 kernel/msm8960/check-image.py [--android [--test]] [out name]` | static safety check of a built kernel | a kernel build |
 | `python3 kernel/msm8960/check-android-config.py [--test] [out name]` | a built kernel configuration against what Android and the Classic's hardware need, and that the test aids are off (`--test` lists them instead) | a kernel build |
@@ -121,7 +118,7 @@ tools/ci/run.sh meta
 tools/ci/run.sh host-tests
 ```
 
-`setup.sh` installs the pinned packages of `tools/ci/requirements.txt` (pyflakes, PyYAML,
+`setup.sh` installs the pinned packages of `tools/ci/requirements.txt` (ruff, PyYAML,
 Pillow, Unicorn) and, on a hosted runner, `ksh`. On your machine it tells you which of `ksh`,
 `shellcheck`, `patch`, `curl`, `unzip`, `bzip2` and a C compiler are missing. Every step of a job runs even when an
 earlier one failed, and the job ends with a list of its steps, their results and times.
@@ -129,7 +126,7 @@ earlier one failed, and the job ends with a list of its steps, their results and
 | Job | What it runs | Runs | Needs on your machine |
 |---|---|---|---|
 | `meta` | the checks of the tree listed below | always | Python 3, ShellCheck |
-| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler (among them the autostart hook's failsafe test, `android/hosttest`, the `tools/perf` test, the audio and modem probe tests and the GNSS report test), the sensors HAL host test and the installer host test | always | Python 3, a C compiler, `ksh`; `dash` (without it the modem probe test skips its `dash` cases); on a machine other than Linux, Docker for the sensors HAL test |
+| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler (among them the autostart hook's failsafe test, `android/hosttest`, the `tools/perf` test and the audio and modem probe tests), the sensors HAL host test, the audio HAL configuration test and the installer host test | always | Python 3, a C compiler, `ksh`; `dash` (without it the modem probe test skips its `dash` cases); on a machine other than Linux, Docker for the sensors HAL test |
 | `bb10-host` | the payload build with its static checks and its emulator test; the boot bundle script's host test; the release assembly host test; the host test of the start-up code and of the link-map check; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed, or a file the boot bundle or release assembly tests read (`tools/release/`, `installer/lib/`, `android/ramdisk/`, `android/build/flavour.py`, `devices/*/boot/`, a device's `android/flavours.json`, a device tree's `fstab`, the kernel's `make-atags.py`, `patch-crumb-addr.py` or `build.sh`) | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
 | `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access |
 | `kernel-series` | applies `kernel/msm8960/patches/` to the pinned base commit and compares the tree with `kernel/msm8960/series.tree` | when `kernel/` changed | git, network access for the first run (130 MB) |
@@ -158,7 +155,7 @@ The checks of `meta`, each of which you can also run by itself:
 | `python3 -I tools/ci/check-tree.py` | something under `local/` or in an `out/` folder is tracked, or an XML file is not well-formed |
 | `python3 -I tools/ci/check-links.py` | a relative Markdown link, a heading anchor or a repository path in backticks leads nowhere |
 | `python3 -I tools/ci/check-yaml.py` | a workflow or issue form under `.github/` is not valid, or a workflow breaks the rules at the top of `ci.yml` |
-| `python3 -I tools/ci/lint.py` | a shell script fails `sh -n`/`bash -n` or ShellCheck at severity `error`, or a Python script does not compile or has a pyflakes finding |
+| `python3 -I tools/ci/lint.py` | a shell script fails `sh -n`/`bash -n` or ShellCheck at severity `error`, or a Python script does not compile or has a ruff finding under the pyflakes rules of `ruff.toml` |
 
 `check-yaml.py` and `lint.py` need the Python of `tools/ci/out/venv`; `run.sh` uses it by
 itself. The checks print paths, line numbers and counts, never the text they matched, because

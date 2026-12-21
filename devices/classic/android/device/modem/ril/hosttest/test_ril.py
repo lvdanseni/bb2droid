@@ -1074,9 +1074,7 @@ class RilTest(unittest.TestCase):
 
     def test_kernel_allow_list(self):
         # Patch 0124 opens exactly the messages these tests let the library send, with the same TLV rules.
-        # Fork: found by its name, which keeps upstream's subject (the fork's series numbers it 0168).
-        found = glob.glob(os.path.join(ROOT, 'kernel', 'msm8960', 'patches',
-                                       '*-ARM-msm-Q20-modem-SMS-and-call-control-messages-beh*.patch'))
+        found = glob.glob(os.path.join(ROOT, 'kernel', 'msm8960', 'patches', '0124-*.patch'))
         self.assertEqual(len(found), 1, found)
         with open(found[0], encoding='utf-8') as f:
             text = f.read()

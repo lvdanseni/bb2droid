@@ -21,21 +21,6 @@ kernel/msm8960/series.tree no-header 1
 devices/classic/android/device/lineage.dependencies no-header 1
 # Binary files. List each one, so that a new one is noticed.
 artwork/boot-picture/q20_logo.png no-header 1
-# Fork: screenshots of the desktop installer in docs/emmc-install-guide.md (covered by the repository licence).
-docs/images/emmc-guide/1-phone.png no-header 1
-docs/images/emmc-guide/2-install.png no-header 1
-docs/images/emmc-guide/3-userdata.png no-header 1
-docs/images/emmc-guide/4-confirm.png no-header 1
-docs/images/emmc-guide/5-dev-phrase.png no-header 1
-docs/images/emmc-guide/6-running.png no-header 1
-docs/images/emmc-guide/7-done.png no-header 1
-docs/images/emmc-guide/8-status.png no-header 1
-docs/images/quick-settings/dark-closed.png no-header 1
-docs/images/quick-settings/dark-open.png no-header 1
-docs/images/quick-settings/light-brightness-right.png no-header 1
-docs/images/quick-settings/light-closed.png no-header 1
-docs/images/quick-settings/light-editor.png no-header 1
-docs/images/quick-settings/light-open.png no-header 1
 # Patch files carry the licence of the project they change.
 kernel/msm8960/patches/*.patch no-header 1
 android/patches/*.patch no-header 1
@@ -51,6 +36,7 @@ CODE_OF_CONDUCT.md no-header 1
 # Adapted from Android Open Source Project code; the original notice is kept whole.
 devices/classic/android/device/bluetooth/audio_policy_configuration_bt.xml no-header 1
 devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml no-header 1
+devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/default_workspace_5x4.xml no-header 1
 devices/classic/android/device/gralloc/framebuffer.cpp no-header 1
 devices/classic/android/device/gralloc/gr.h no-header 1
 # AOSP's RIL interface headers, copied unchanged for the RIL host test (THIRD-PARTY-NOTICES.md A8).
@@ -82,28 +68,3 @@ kernel/msm8960/initramfs/test/init word:session 1
 # --- paths ---------------------------------------------------------------------------------
 # A file of the linux-firmware repository.
 THIRD-PARTY-NOTICES.md missing-path 1
-# Research imported from giannoccarol/blackberry-classic-android names tools of that repository
-docs/research/bb10-access.md missing-path 3
-docs/research/bb10-boot.md missing-path 6
-docs/research/display.md missing-path 2
-docs/research/hardware-inventory.md missing-path 3
-docs/research/own-loader-attempt.md missing-path 5
-# The plan for bringing the fork upstream names upstream's macOS installer folder and a shared
-# device-tree folder that does not exist yet.
-docs/upstream-merge-plan.md missing-path 2
-
-# The fork's Android 11 copy of the device tree: the same files as in the 12L tree above.
-devices/classic/android-11/device/lineage.dependencies no-header 1
-devices/classic/android-11/device/bluetooth/audio_policy_configuration_bt.xml no-header 1
-devices/classic/android-11/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml no-header 1
-devices/classic/android-11/device/gralloc/framebuffer.cpp no-header 1
-devices/classic/android-11/device/gralloc/gr.h no-header 1
-devices/classic/android-11/device/gralloc/gralloc.cpp no-header 1
-devices/classic/android-11/device/gralloc/gralloc_priv.h no-header 1
-devices/classic/android-11/device/gralloc/mapper.cpp no-header 1
-devices/classic/android-11/device/gralloc-ion/framebuffer.cpp no-header 1
-devices/classic/android-11/device/gralloc-ion/gralloc.cpp no-header 1
-devices/classic/android-11/device/gralloc-ion/gralloc_priv.h no-header 1
-devices/classic/android-11/device/gralloc-ion/q20_ion.h no-copyright 1
-android/lineage-18.1/README.md missing-path 1
-docs/performance-research.md missing-path 6

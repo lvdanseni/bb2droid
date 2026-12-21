@@ -25,11 +25,7 @@ QNX.
      (`loader-table.h`);
    - with `--tzwdt-state <file>` (written by `tzwdt-state export`, `bb10/tz-watchdog-state`) places this
      boot's TrustZone watchdog state where the payload or the kernel needs it to keep petting the
-     TrustZone watchdog. The export must say `tzbuf_check=MATCH`; with `--accept-verified-h` (fork) it
-     may also say `VERIFIED-H`, an export made between two stock pets with an H that an earlier `MATCH`
-     export had (`tzwdt-state --verified-h`, [docs/boot-time.md](../../docs/boot-time.md)). Every other
-     check stays as it is: the counter read again right before the launch, `--min-left-s` (at least
-     60 s in a real run), and the buffer shared with TrustZone holding a stock pet's answer;
+     TrustZone watchdog;
    - pets the AP watchdog once, masks interrupts, sends CPU1 to the park stub in the park page
      (MMU and data cache off; the parked core stays there until the kernel writes an entry address
      into the stub's release word), and on CPU0 switches the table, turns the data cache and the
@@ -39,6 +35,38 @@ QNX.
 `--check` runs every check and the copy without masking anything. `--dry` is a rehearsal: the real
 masked code runs, including the park of CPU1 and MMU off on CPU0, but it turns everything back on
 and returns to QNX.
+
+A real run can still come back before the point of no return. The one seen on a phone (twice,
+2026-12-19 and 2026-12-20, both with the version before this one) is `LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts and
+written GO, the loader's second thread, which waits on CPU1 with interrupts enabled, did not park
+within the 50 ms CPU0 polls for it, and CPU0 backed out. Nothing was switched, the H of the
+Q20Z block was cleared again, both threads returned and BB10 went on. The likely cause is that the
+thread had lost CPU1 at that moment and nothing gave the core back to it while CPU0 was masked;
+neither thread asks for a priority. The boot chooser launches again after this result
+([`bb10/boot-chooser/README.md`](../boot-chooser/README.md)). For the next time it happens the
+loader prints, after such a return:
+
+- the heartbeat of the waiting thread (the turns left of its wait, which it stores on every turn)
+  as CPU0 read it right after masking and when its poll ended: the same number twice means the
+  thread did not run at all in between;
+- that thread's status as QNX has it (state, priority, policy, last core), read with
+  `DCMD_PROC_TIDSTATUS` on `/proc/self/as` right after the return, before anything else;
+- how long the poll took by the timer, whose wraps the poll now counts (the timer of this phone
+  wraps every 21 ms, so the difference of two samples said nothing about a 50 ms poll);
+- a note that the words of the table switch, the trampoline and the park stub were never written
+  on this way out, in place of the zeros the earlier version printed as if they had been read.
+
+Every run also prints the scheduling policy and priority the loader was started with.
+`--prio <11..20>` makes both threads `SCHED_FIFO` at that level around the masked section: the
+waiting thread before it reports READY, the other before the last look and the `ENTER` line; each
+gets its own scheduling back when its section returns. The range lies above the priority QNX
+threads start with (10) and below 21, the default of the event threads of QNX's drivers, which
+therefore still preempt a thread that spins at that level. Without the option nothing is changed.
+*On one phone (2026-12-20) this version passed the steps `info`, `dry`, `mmucycle1` and
+`dry-mmucycle` of `loader-stage.sh` and then rehearsals and three handoffs through the boot chooser
+(two releases), with the scheduling line printed (`policy=RR priority=10`). A return with
+`HANDOFF-ABORTED-CPU1-NOT-PARKED` and `--prio` have run in host tests only: the lines printed after
+such a return and the boot chooser's repeat of the launch are not seen on a phone.*
 
 The other commands (`info`, `irqoff`, `rally`, `cache`, `flush`, `ttbr`, `mmucycle`) exercise one
 piece of that sequence each and return; `handoff-loader` without arguments prints the usage, and the

@@ -16,8 +16,7 @@ this page gives the order and the essentials.
 
 - macOS and Docker Desktop.
 - Python 3. The boot chooser app's build needs the `Pillow` package; the payload and loader host
-  tests and the kernel's `smp-entry-test.py` and `gesture-initcall-test.py` need the `unicorn`
-  package (tested with 2.1.4).
+  tests and the kernel's `smp-entry-test.py` need the `unicorn` package (tested with 2.1.4).
 - A C compiler on the host (Xcode command-line tools) for the host tests.
 - Disk space. The BB10-side programs and the kernel need a few gigabytes of Docker storage. The
   Android build needs about 200 GB of Docker volumes (about 90 GB of sources, the rest build
@@ -119,7 +118,7 @@ Docker volume (`bb2droid-kernel-src`), applies `patches/*.patch`, builds, and co
 | Configuration | What it is for |
 |---|---|
 | `q20_defconfig` | The minimum that proves a handoff: board, watchdogs, RAM console, and a built-in `/init` that logs that user space was reached and restarts into BB10. No USB, storage, display or radio |
-| `q20_android_defconfig` | The release kernel, the one Android is meant to run on: the minimal board, what Android 12L needs from a kernel, and every Classic driver of the series (USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, sensors, Bluetooth UART), with the Adreno microcode built in. No built-in ramdisk: the Android ramdisk comes from the boot bundle. No test aids, and the kernel log is for privileged readers only. The boot configurations in `devices/classic/boot` are written for it, and the boot bundle script takes it by default. **Built and checked on the computer; not booted on a phone yet** |
+| `q20_android_defconfig` | The release kernel, the one Android is meant to run on: the minimal board, what Android 12L needs from a kernel, and every Classic driver of the series (USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, notification LED, sensors, Bluetooth UART), with the Adreno microcode built in. No built-in ramdisk: the Android ramdisk comes from the boot bundle. No test aids, and the kernel log is for privileged readers only. The boot configurations in `devices/classic/boot` are written for it, and the boot bundle script takes it by default. **Built and checked on the computer; not booted on a phone yet** |
 | `q20_android_test_defconfig` | `q20_android_defconfig` plus the test aids: `/dev/mem`, the first input events in the kernel log, `user.*` attributes on tmpfs, an unrestricted kernel log, and a built-in busybox ramdisk whose `/init` opens a root shell on the USB serial port when no Android ramdisk is passed. **Every Android boot so far used this configuration.** Not for a phone in daily use |
 
 [`kernel/msm8960/README.md`](../kernel/msm8960/README.md), "Configurations", lists the test aids
@@ -192,7 +191,9 @@ it made, and then reads the finished bundle back.
 source checkout and output folder made before the project was renamed (about 39 minutes with a
 warm compiler cache, at the 40 GiB free-space override). The images of that run booted Android to
 the setup wizard on one phone. Later `dev` builds, with the flavours, the signing path and the
-build record described below, took 13 to 16 minutes each and were not booted. A fresh
+build record described below, took 13 to 16 minutes each and were not booted; images of builds
+made after them have booted on one phone, with the hardened configuration (2026-12-18,
+2026-12-19). A fresh
 `sync.sh sync` and a clean build have not been run: expect to fix small things on that first
 run, and please report them.
 
@@ -251,7 +252,8 @@ android/build/export.sh <new folder>
 `BB2DROID_ANDROID_DETACH=1` the command runs in the background; follow it with
 `docker logs -f bb2droid-android-build`. The lunch target is `lineage_classic-userdebug`.
 
-Every image of both flavours carries the hardware test app (`/vendor/app/Q20HwTest`):
+Every image of both flavours carries the hardware test app
+(`/system/system_ext/priv-app/Q20HwTest`, with its permission allow-list):
 `install-device-tree.sh` copies its sources from `tools/hwtest-app` into the device tree, and the
 build compiles it and signs it with the image's default key, like the other apps
 ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)).
@@ -299,6 +301,32 @@ the refusal's (2 for free space, 3 for the missing confirmation).
 The images and the build record end up in the Docker volume `bb2droid-android-out` under
 `target/product/classic/`.
 
+One image again. The system image and the vendor image of a release must come from one build:
+each carries a build fingerprint (`ro.system.build.fingerprint`, `ro.vendor.build.fingerprint`),
+Android compares the two at every start, and when they differ it shows "There's an internal
+problem with your device" after every boot (seen on one phone, 2026-12-19, with a vendor image
+built a day after the system image). The fingerprint holds the build's date, so an image built
+later differs even from unchanged sources. Either build both in one run, or give the later
+build the date of the image that stays, in `BUILD_DATETIME` (the build system's own variable,
+seconds since 1970; the value is that image's `ro.system.build.date.utc` or
+`ro.vendor.build.date.utc`):
+
+```sh
+BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+    'BB2DROID_FLAVOUR=dev BUILD_DATETIME=<seconds> BB2DROID_BUILD_CONFIRM=1 \
+     /bb2droid/android/build/build.sh vendorimage'
+```
+
+Seen on one build (2026-12-19): the variable alone was not enough, because nothing made the build
+write `vendor/build.prop` again; after deleting `vendor/build.prop` and `vendor/odm/etc/build.prop`
+in the product's out folder, the vendor image built this way carried the fingerprint of the older
+system image.
+`tools/release/assemble.py` reads both fingerprints out of the images and refuses a release in
+which they differ; its message names the value for `BUILD_DATETIME`. The build record of such a
+run names only the image it made, so `assemble.py` cannot take it as the record of both images:
+a `dev` release is assembled without `--build-record` then, and a `standard` release, which
+requires the record, needs all three images from one run.
+
 Build switches of the device tree. `run.sh` does not pass the host's environment into the
 container, so a switch is set inside the quoted command, in front of `build.sh`:
 
@@ -311,8 +339,9 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 | Switch | Default | Effect |
 |---|---|---|
 | `Q20_WITH_BLUETOOTH` | on | The Bluetooth HAL, libbt and the address script. The radio is off after a fresh installation (`def_bluetooth_on=false`); the user turns it on. `Q20_WITH_BLUETOOTH=false` leaves Bluetooth out and removes the feature (`configs/q20-no-bluetooth.xml`). An image with the HAL needs `q20_bt=on` on the command line; both boot configurations have it and the release assembly checks it |
+| `Q20_AUDIO_HAL` | `caf` for `dev`, `stub` for `standard` | `caf`: the CAF audio HAL for the test kernel's sound card, speaker and handset microphone (`devices/classic/android/device/audio/`); `stub`: AOSP's HAL, no sound. The `standard` flavour fixes it to `stub` (the release kernel has no sound card): the build stops on `caf`, and `tools/release/assemble.py` refuses a record that has it. An image with the CAF HAL needs `q20_audio=play` and `q20_audio_amp=` on the command line (`development.json` has them); the release assembly checks it |
+| `Q20_CAMERA_HAL` | `camera` for `dev`, `none` for `standard` | `camera`: the camera HAL module `camera.q20` (`devices/classic/android/device/camera/`) under the AOSP camera provider 2.4: the rear and front cameras through the test kernel's V4L2 capture nodes (`q20_cam=v4l2`), raw Bayer turned into preview, YUV and JPEG on the CPU, a small 3A, and the test kernel's torch (`q20_torch=on`) as the rear camera's flash unit and the flashlight tile's torch. Without capture nodes it offers the torch-only camera, without the torch node no camera at all. It also installs the camera features and camcorder profiles for both cameras. `none`: no camera HAL. The `standard` flavour fixes it to `none` (the release kernel has neither the torch nor the capture driver) |
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
-| `Q20_WITH_TELEPHONY=true` | off | Makes a telephony product: TeleService, the Dialer, `rild` with the vendor RIL `libril-q20`, the QMUX device nodes for the radio user (with `androidboot.q20.modem=on` on the command line), the radio HAL in the VINTF manifest, mobile data and roaming off by default. Prepared for the port of upstream's RIL ([docs/hardware/telephony.md](hardware/telephony.md), step T4): the RIL is not in the tree yet and the build stops on the switch until it is |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
 
 ### Ramdisk
@@ -353,11 +382,10 @@ do not publish it.
 
 A `standard` folder takes the release kernel (`--kernel kernel/msm8960/out/q20_android_defconfig`),
 images built with `BB2DROID_FLAVOUR=standard` and their build record (`--build-record`), and a
-boot configuration that meets the flavour's rules for the command line: none of the switches it
-refuses (the USB root shell, the logcat copy, the `debug` words of `q20_touch=` and `q20_tpad=`)
-and the four watchdog words it requires (`q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet`,
-`q20_tft=pet`, each once). `default.json` and `default-emmc.json` meet them, so a `standard`
-folder is made from them without `--boot-config`. The README of
+boot configuration without the switches the flavour refuses (the USB root shell, the logcat copy,
+the `debug` words of `q20_touch=` and `q20_tpad=`, `q20_wdt_max=0`). `default.json` still has
+`androidboot.q20.logkmsg=1` and `q20_wdt_max=0`, so `assemble.py` refuses it for `standard`: with
+the files of this repository only a `dev` folder can be made today. The README of
 `tools/release` lists every check.
 
 ### Writing a card
@@ -400,12 +428,13 @@ python3 kernel/msm8960/check-image.py --android --test q20_android_test_defconfi
 python3 kernel/msm8960/check-android-config.py q20_android_defconfig
 python3 kernel/msm8960/check-android-config.py --test q20_android_test_defconfig
 <python> kernel/msm8960/smp-entry-test.py                # default out/q20_android_defconfig
-<python> kernel/msm8960/gesture-initcall-test.py         # default out/q20_android_test_defconfig
 
 # Android: flavour definition, flavour.py, ramdisk tool, firmware import, Bluetooth address
 # script, install-device-tree.sh, hardware test app manifest (no container, no sources)
 android/hosttest/run.sh
 devices/classic/android/device/sensors/hosttest/run.sh  # Linux and a C compiler; elsewhere Docker
+sh devices/classic/android/device/audio/hosttest/run.sh # audio HAL mixer settings against the card's controls
+sh devices/classic/android/device/camera/hosttest/run.sh # torch-only camera HAL; Linux and a C compiler, elsewhere Docker
 
 # Bundle, release folder, installer, tools
 python3 bb10/loader/pack-bundle.py selftest
@@ -437,8 +466,15 @@ flavours (init scripts, `device.mk`, overlays), runs `q20-boot.sh firmware-impor
 `q20-bt-addr.sh` under every POSIX shell it finds, and runs `install-device-tree.sh` against a
 fake source tree. `devices/classic/android/device/sensors/hosttest/run.sh` tests the sensors HAL
 against a fake sysfs and event FIFOs (it needs Linux and a C compiler; elsewhere it runs itself
-in the `bb2droid-kernel-build` image). The other HALs and services of the device tree have no
-host test. Of the autostart
+in the `bb2droid-kernel-build` image). `devices/classic/android/device/audio/hosttest/run.sh`
+checks the configuration of the CAF audio HAL (`audio/`): every control name, enumerated item
+and integer of `mixer_paths.xml` against the sound card's control list, the gain caps, that
+only the primary output and the primary input may open the card, that no path leads from a
+microphone to an output, and the policy module (speaker and built-in microphone); it does not
+run the HAL. `devices/classic/android/device/camera/hosttest/run.sh` checks the torch-only
+camera HAL (`camera/`): its static configuration in Python, and its torch logic in C against a
+fake kernel (Linux and a C compiler; elsewhere the `bb2droid-kernel-build` image); it does not
+run the camera service. The other HALs and services of the device tree have no host test. Of the autostart
 hook, only the boot-loop failsafe has a host test; its forwarding and the invocation do something
 only inside the stock process on the phone.
 

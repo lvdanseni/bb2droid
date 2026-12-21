@@ -20,14 +20,13 @@ card. A wrong change can leave a phone that does not start.
 | `bb10/payload` | The payload: bare-metal code that runs after QNX stops and jumps to the kernel |
 | `bb10/boot-chooser`, `bb10/boot-chooser-app` | The BB10-side service that chooses BB10 or Android at boot, and its app |
 | `bb10/autostart-hook`, `bb10/preserved-memory`, `bb10/tz-watchdog-state`, `bb10/physmem-read` | BB10-side helpers of the handoff |
-| `bb10/emmc-map` | Fork: extent map of the image files for the installation on the internal storage (`docs/emmc-install.md`); never writes to a device |
 | `bb10/common` | Shared header, symbol check, build image for the BB10 side |
 | `kernel/msm8960` | Kernel recipe: pinned base commit, `patches/` series, build and check scripts |
 | `android/` | LineageOS build environment, manifests, source patches, ramdisk tool; `android/hosttest` checks the flavour definition and the files that implement it, the firmware import and the Bluetooth address script |
 | `devices/classic/` | Everything specific to the Classic: BB10-side profile, boot configurations, hardware tables, Android device tree |
 | `devices/classic/android/flavours.json` | The definition of the `standard` and `dev` flavours, read by the Android build and the release assembly |
 | `devices/_template/` | Skeleton for another device |
-| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; they contact the phone. `installer/sdcard` holds the card layout and write plan; `installer/gui` runs the same installer in a window (fork) |
+| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; they contact the phone. `installer/sdcard` holds the card layout and write plan |
 | `artwork/boot-picture` | Boot picture and its generator |
 | `tools/release` | Release assembly: checks finished build outputs and makes the folder the installer takes. Contacts no phone |
 | `tools/perf` | Performance measurements on a running phone (through the USB root shell of the development configuration) and their summaries on the computer. Developer tool, unsupported |
@@ -65,9 +64,12 @@ changing the component.
 7. **Kernel changes go through the patch series.** Do not edit files in
    `kernel/msm8960/patches/` by hand; follow "Kernel changes" in `CONTRIBUTING.md` and add
    patches at the end.
-8. **Do not add `Signed-off-by` for a person.** The sign-off is a legal statement by the human
-   author, who adds it with `git commit -s`. Do not pass `-s` yourself and do not write the
-   line into a message.
+8. **The sign-off belongs to a person.** `Signed-off-by` is the human author's DCO statement.
+   A contributor's agent does not add it: the contributor adds it with `git commit -s`. The
+   maintainer has chosen to let their own agent commit with `-s` under the maintainer's name for
+   work the maintainer directs; that does not extend to anyone else's agent. Patch files in
+   `kernel/msm8960/patches/` and `android/patches/` carry no `Signed-off-by` line; the commit
+   that adds them carries the sign-off.
 9. **No "generated with" line** in pull request descriptions, issue text or documentation. A
    `Co-Authored-By` commit trailer naming the tool is the place to show its part, and the only
    place a tool is named.
@@ -76,13 +78,6 @@ changing the component.
     types) unless the task is to rename them everywhere at once.
 11. A new dependency needs an entry in `THIRD-PARTY-NOTICES.md` in the same change.
 12. Do not weaken, skip or delete a test or a static check to make something pass.
-13. **A file the build fetches is fetched by the installer too.** When a change makes the build
-    download a driver, firmware or prebuilt that a published release does not carry (the Adreno
-    user-space driver, for example), the same change updates the installer: it fetches the file
-    from the same pinned source, checks it against the same pinned sha256, puts it on the phone
-    where Android finds it, and removes it at uninstall, with a case in the installer's host test
-    against the fake phone. `docs/install.md` and the release notes say what is fetched and from
-    where. A release must install without anyone building from source.
 
 ## Build
 
@@ -118,32 +113,24 @@ No test needs a phone. Without Docker or extra packages:
 python3 kernel/msm8960/make-atags.py selftest
 python3 kernel/msm8960/patch-crumb-addr.py selftest
 python3 kernel/msm8960/tz-proto-test.py
-python3 kernel/msm8960/chg-policy-test.py           # also needs a C compiler
 python3 bb10/payload/make-payload.py --selftest
 python3 bb10/loader/pack-bundle.py selftest
 python3 -I installer/sdcard/sdcard.py selftest
 python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
+sh tools/camera-probe/hosttest/run.sh               # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
-sh tools/modem-sim/hosttest/run.sh                  # the ARM build too when local/android-ndk-r23c is there
-sh tools/ims-probe/hosttest/run.sh                  # the IMS probe against a simulated modem and P-CSCF
-sh tools/camera-probe/hosttest/run.sh               # also needs ksh; the camera finder and the frame tools
-python3 -I tools/serial/hosttest/test_watch.py      # the serial watcher; a repository path without blanks
-sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh   # the camera HAL3; Linux and a C compiler
-sh devices/classic/android/device/modem/ril/hosttest/run.sh        # the QMI RIL against the simulated modem
-sh tools/cal-check/hosttest/run.sh                  # reads a sparse file of about 15 GB
-python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
-sh tools/charge-probe/hosttest/run.sh               # ksh used when present
-sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
+sh devices/classic/android/device/audio/hosttest/run.sh  # mixer settings against the sound card's controls
+sh devices/classic/android/device/camera/hosttest/run.sh # torch-only camera HAL; Linux and a C compiler, elsewhere Docker
+python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py  # the WebView change, on a made-up APK
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 sh tools/selinux/hosttest/run.sh                    # the SELinux denial list on made-up logs
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
-installer/gui/hosttest/run.sh                       # the desktop installer's server; same needs
 tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler
 ```
 
@@ -172,7 +159,6 @@ With Docker:
 ```sh
 sh bb10/boot-chooser/host-test.sh
 bb10/physmem-read/hosttest/build-and-run.sh
-bb10/emmc-map/hosttest/build-and-run.sh
 bb10/preserved-memory/hosttest/build-and-run.sh
 bb10/tz-watchdog-state/hosttest/build-and-run.sh
 sh tools/bluetooth-hci/host-test.sh

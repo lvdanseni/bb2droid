@@ -275,69 +275,6 @@ class Packing(unittest.TestCase):
         with zipfile.ZipFile(target) as archive:
             readme = archive.read('bb2droid-%s-dev/%s' % (RELEASE, packagelib.README)).decode()
         self.assertTrue(readme.startswith('NOT FOR PUBLICATION.'), readme[:200])
-        self.assertNotIn('The GPU driver is not in this zip', readme)
-
-    def test_test_keys_release_says_so(self):
-        """Fork: a standard release that says it is signed with the public AOSP test keys is packed for
-        publication, with test-keys in the names; the keys without that line stay not for publication."""
-        def info_of(name, *lines):
-            folder = copy_release(name)
-            with open(os.path.join(folder, 'release-info.txt'), encoding='ascii') as source:
-                text = source.read().replace('platform_cert_is_aosp_test=0\n', '')
-            with open(os.path.join(folder, 'release-info.txt'), 'w', encoding='ascii') as target:
-                target.write(text + ''.join(line + '\n' for line in lines))
-            return folder
-
-        def packed(folder, name):
-            target = os.path.join(W['work'], 'test-keys-zip-%s' % os.path.basename(folder), name, name + '.zip')
-            os.makedirs(os.path.dirname(target))
-            status, output = run_packer(folder, target)
-            if status:
-                self.assertEqual(os.listdir(os.path.dirname(target)), [], output)
-            return status, output, target
-
-        # the keys without the line that names them: as before
-        status, output, _ = packed(info_of('test-cert-unnamed', 'platform_cert_is_aosp_test=1'), 'bb2droid-test-keys')
-        self.assertEqual(status, 3, output)
-        self.assertIn('images signed with the public AOSP test certificate', output)
-        # the line without the keys
-        status, output, _ = packed(info_of('test-name-only', 'platform_cert_is_aosp_test=0', 'signing=aosp-test-keys'),
-                                   'bb2droid-test-keys')
-        self.assertEqual(status, 3, output)
-        self.assertIn('without the public AOSP test certificate', output)
-        # both: for publication, when the zip's own name says it
-        folder = info_of('test-keys', 'platform_cert_is_aosp_test=1', 'signing=aosp-test-keys')
-        status, output, _ = packed(folder, 'bb2droid')
-        self.assertEqual(status, 3, output)
-        self.assertIn('the name of the zip must contain test-keys', output)
-        status, output, target = packed(folder, 'bb2droid-%s-standard-test-keys' % RELEASE)
-        self.assertEqual(status, 0, output)
-        self.assertNotIn('not for publication', output)
-        top = 'bb2droid-%s-standard-test-keys' % RELEASE
-        with zipfile.ZipFile(target) as archive:
-            self.assertEqual(set(name.split('/')[0] for name in archive.namelist()), {top})
-            readme = archive.read('%s/%s' % (top, packagelib.README)).decode()
-        self.assertFalse(readme.startswith('NOT FOR PUBLICATION.'), readme[:200])
-        self.assertIn('This release is signed with the public AOSP test keys', readme)
-        # rule 13: the zip says what the installer fetches, and from where
-        self.assertIn('The GPU driver is not in this zip', readme)
-        self.assertIn('https://github.com/AdrianDC/proprietary_vendor_sony', readme)
-        self.assertIn('https://github.com/giannoccarol/bb2droid/blob/main/docs/install.md', readme)
-        # the installer takes it as any zip
-        opened = packagelib.Package(target)
-        try:
-            self.assertEqual((opened.top, opened.flavours, opened.release), (top, ['standard'], RELEASE))
-            opened.verify(lambda text: None)
-        finally:
-            opened.close()
-        # a dev release with the line is still a dev release
-        dev = os.path.join(W['work'], 'copy-dev-test-keys')
-        shutil.copytree(W['dev'], dev)
-        with open(os.path.join(dev, 'release-info.txt'), 'a', encoding='ascii') as target_file:
-            target_file.write('signing=aosp-test-keys\n')
-        status, output, _ = packed(dev, 'bb2droid-dev-test-keys')
-        self.assertEqual(status, 3, output)
-        self.assertIn('the dev flavour', output)
 
     def test_refusals(self):
         def changed_asset(folder):
@@ -607,16 +544,6 @@ class Launcher(unittest.TestCase):
         self.assertIn('Unpacking the release', output)
         self.assertIn('card      would be done (dry run)', output)
         self.assertIn('Stopped. Nothing was changed.', output)
-
-    def test_guided_is_for_the_card(self):
-        """Fork: guided knows the microSD card only and says where the internal storage is installed from."""
-        phone = Phone()
-        for words in (('--storage', 'emmc'), ('--storage', 'emmc', '--userdata-gib', '8')):
-            status, output = phone.driver('guided', '--release', W['zip'], *words, stdin='')
-            self.assertEqual(status, 3, output)
-            self.assertIn('REFUSED: guided installs on the microSD card only', output)
-            self.assertIn('install --storage emmc', output)
-            self.assertNotIn('Unpacking the release', output)
 
 
 if __name__ == '__main__':

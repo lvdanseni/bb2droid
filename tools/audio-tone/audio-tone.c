@@ -25,10 +25,6 @@
 // regular files.
 
 #ifdef AUDIO_TONE_HOST
-// glibc hides clock_gettime, nanosleep and O_CLOEXEC under -std=c11 unless POSIX is asked for.
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
-#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

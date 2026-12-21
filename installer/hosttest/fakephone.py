@@ -15,10 +15,6 @@ differs from the computer's:
   ls         numeric owner and group come from .fake/owners (default 0 0, as for root); the card
              file is shown as a block device; /proc/<pid>/as is owned by root unless .fake/notroot
   chown      records the owner in .fake/owners
-  chmod      as the computer's, and plays a part of the stock installer service: a job object under
-             pps/system/installer/upd/current that was not writable by others before a chmod made it so was there
-             already, and the service took it up when it appeared and could not open it. It goes to
-             .fake/jobs-missed (path, inode, modification time), and sleep never answers it
   pathtrust  `!path` registers, `-t path` asks (.fake/trusted)
   mount, umount   .fake/mounts; umount fails while .fake/umount-fails exists
   df         free space from .fake/df-free-kb; no output while .fake/df-fails exists
@@ -32,8 +28,6 @@ differs from the computer's:
              pattern, as on BB10
   pidin      `pidin info` with the BootTime of .fake/boot
   sh         the shell under test
-  mkdir      refuses a folder under /tmp: on BB10 /tmp is a link to /dev/shmem, which holds files but no folders
-             (seen on a phone)
   sleep      (fakebin/sleep, also bin/sleep) does not wait: it plays the stock installer service,
              answering job objects under pps/system/installer/upd/current. Like the real one it
              gives no result for a package_location longer than PATH_LIMIT characters, and none
@@ -49,14 +43,12 @@ names (radio_files()).
 """
 import hashlib
 import os
+import re
 import shutil
 import stat
 import sys
 
 MIB = 1 << 20
-# the image files of the internal storage (installer/phone/emmc.sh): large and mostly empty, so copied and hashed
-# sparse like the card
-EMMC_FILES = 'var/bb2droid/emmc'
 # the folder name of a stock app has dots after the package name
 STOCK_APP = 'apps/sys.smartcardnfcdriver.testDev_card.nfc.driver_fake0'
 # The programs of the computer a phone-side script may run: the ones BB10 has among those the scripts use.
@@ -119,17 +111,6 @@ case $flags in *d*) single=1 ;; esac
 	}
 	{ print }'
 ''',
-    'chmod': r'''#!/bin/sh
-@HOST@R='@ROOT@'
-for a in "$@"; do
-	case $a in "$R"/pps/system/installer/upd/current/job.*)
-		[ -f "$a" ] || continue
-		case $(LC_ALL=C stat -c %A "$a") in ????????w?) ;; *) echo "$a $(LC_ALL=C stat -c '%i %.9Y' "$a")" >> "$R/.fake/jobs-missed" ;; esac
-		;;
-	esac
-done
-exec chmod "$@"
-''',
     'chown': r'''#!/bin/sh
 @HOST@R='@ROOT@'
 own=$1; shift
@@ -177,13 +158,6 @@ done
 if [ $rd$sk = 11 ]; then echo "fake dd: skip= on the card" >&2; exit 1; fi
 exec /bin/dd "$@" $extra
 ''',
-    'mkdir': r'''#!/bin/sh
-@HOST@R='@ROOT@'
-for a in "$@"; do
-	case $a in "$R"/tmp/*) echo "mkdir: $a: No such file or directory" >&2; exit 1 ;; esac
-done
-exec /bin/mkdir "$@"
-''',
     'sync': '#!/bin/sh\nexit 0\n',
     'date': r'''#!/bin/sh
 case ${1:-} in
@@ -226,15 +200,7 @@ import glob, os, shutil, zipfile
 R = '@ROOT@'
 LIMIT = @LIMIT@
 STATE = R + '/pps/services/navigator/state'
-try:
-    with open(R + '/.fake/jobs-missed') as f:
-        MISSED = set(f.read().splitlines())
-except OSError:
-    MISSED = set()
 for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
-    st = os.stat(job)
-    if '%s %d %d.%09d' % (job, st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9) in MISSED:
-        continue        # it was not writable by the service when it appeared: never answered (see chmod)
     with open(job) as f:
         fields = dict(line.rstrip('\n').split('::', 1) for line in f if '::' in line)
     if 'result' in fields:
@@ -345,50 +311,6 @@ def radio_profile(variants=('classicrow_7',)):
             'gpu-pm4p5': (entry(GPU + 'pm4_microcode_a225_v2.fw'),)}
 
 
-# Fork: stand-ins for the Adreno user-space driver's files, which the installer fetches. Slots, names and source
-# paths are those of the real profile; the bytes, and so sizes and hashes, are made up.
-GPU_COMMIT = 'c0ffee00' * 5
-GPU_DRIVER = (('adreno-egl', 'libEGL_adreno.so', 'vendor/lib/egl/libEGL_adreno.so'),
-              ('adreno-gles2', 'libGLESv2_adreno.so', 'vendor/lib/egl/libGLESv2_adreno.so'),
-              ('adreno-gles1', 'libGLESv1_CM_adreno.so', 'vendor/lib/egl/libGLESv1_CM_adreno.so'),
-              ('adreno-eglsub', 'eglsubAndroid.so', 'vendor/lib/egl/eglsubAndroid.so'),
-              ('adreno-q3d', 'libq3dtools_adreno.so', 'vendor/lib/egl/libq3dtools_adreno.so'),
-              ('adreno-s3d', 'libGLESv2S3D_adreno.so', 'vendor/lib/egl/libGLESv2S3D_adreno.so'),
-              ('adreno-gsl', 'libgsl.so', 'vendor/lib/libgsl.so'),
-              ('adreno-utils', 'libadreno_utils.so', 'vendor/lib/libadreno_utils.so'),
-              ('adreno-sc', 'libsc-a2xx.so', 'vendor/lib/libsc-a2xx.so'),
-              ('adreno-stl', 'libstlport.so', 'vendor/lib/libstlport.so'))
-
-
-def gpu_driver_files():
-    """{slot: bytes} of the stand-ins (they compress, as the real files do)."""
-    return dict((slot, (hashlib.shake_256(('gpu driver ' + slot).encode()).digest(900) + bytes(1100)) * (4 + number))
-                for number, (slot, _name, _path) in enumerate(GPU_DRIVER))
-
-
-def gpu_driver_profile():
-    """The installer's profile.GPU_DRIVER for the stand-ins."""
-    files = gpu_driver_files()
-    return tuple((slot, name, len(files[slot]), hashlib.sha256(files[slot]).hexdigest(), GPU_COMMIT, path)
-                 for slot, name, path in GPU_DRIVER)
-
-
-def gpu_driver_source(folder, change=None):
-    """A folder laid out as the source the installer fetches from, holding the stand-ins (change(files) may alter
-    the {slot: bytes} first, or delete from it). Returns the value for profile.GPU_DRIVER_SOURCE: a file URL with
-    the two places for the commit and the path."""
-    files = gpu_driver_files()
-    if change:
-        change(files)
-    for slot, _name, path in GPU_DRIVER:
-        if slot in files:
-            target = os.path.join(folder, GPU_COMMIT, 'blue-common', 'proprietary', path)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, 'wb') as out:
-                out.write(files[slot])
-    return 'file://' + folder + '/%s/blue-common/proprietary/%s'
-
-
 def _write(path, text, mode=0o644):
     with open(path, 'w') as target:
         target.write(text)
@@ -482,10 +404,28 @@ def _data_blocks(path, block=1 << 16):
             position += block
 
 
-def sparse_hash(path):
-    """SHA-256 over the length and (position, block) of every 64 KiB block that is not all zeros."""
+def key_places(path):
+    """Where the card's firmware area (MiB 1 to 3) holds this phone's marker key and its SHA-256: [(position on the
+    card, length), ...] of the 64 hex digits in the slot and of the hash in the slot's header line. Empty when the
+    area has no such slot."""
+    with open(path, 'rb') as card:
+        card.seek(MIB)
+        header = card.read(4096)
+    found = re.search(rb'(?m)^bb2droid-firmware-area 1\n(?:.*\n)*?marker-key ([1-9][0-9]*) 65 ([0-9a-f]{64})\n', header)
+    if not found:
+        return []
+    return [(MIB + int(found.group(1)), 64), (MIB + found.start(2), 64)]
+
+
+def sparse_hash(path, masked=()):
+    """SHA-256 over the length and (position, block) of every 64 KiB block that is not all zeros. The bytes of the
+    places in masked, [(position, length), ...], count as 'x'."""
     digest = hashlib.sha256(b'%d' % os.path.getsize(path))
     for position, piece in _data_blocks(path):
+        for start, length in masked:
+            low, high = max(start, position), min(start + length, position + len(piece))
+            if low < high:
+                piece = piece[:low - position] + b'x' * (high - low) + piece[high - position:]
         digest.update(b'%d:' % position)
         digest.update(piece)
     return digest.hexdigest()
@@ -510,7 +450,7 @@ def clone(source, target):
             old, new = os.path.join(folder, name), os.path.join(here, name)
             if os.path.islink(old):
                 os.symlink(os.readlink(old).replace(source, target), new)
-            elif relative in (os.path.join('dev', 'emmc'), EMMC_FILES):
+            elif relative == os.path.join('dev', 'emmc'):
                 sparse_copy(old, new)
             else:
                 shutil.copy2(old, new)
@@ -524,8 +464,6 @@ def clone(source, target):
                     data.write(content.replace(source.encode(), target.encode()))
     # manifests and trust lists hold absolute paths of the phone
     for folder, _dirs, files in os.walk(os.path.join(target, 'var')):
-        if os.path.relpath(folder, target) == EMMC_FILES:
-            continue
         for name in files:
             path = os.path.join(folder, name)
             with open(path, 'rb') as data:
@@ -540,7 +478,10 @@ def clone(source, target):
 
 # Not part of the state that is compared: the stand-in commands, what the fake records about calls, things that are
 # gone at the next restart of a real phone (trust registrations, mounts, /tmp, the navigator's control object), the
-# secret key (random), the stand-in chooser's call record and the text of the chooser's log.
+# secret key (random), the stand-in chooser's call record and the text of the chooser's log. The key is also in the
+# card's firmware area and its hash in that area's header, so those bytes of the card (key_places) and the two
+# hashes of the manifest's firmware record, which cover them, are not compared either: two installations have
+# two keys. (The tests of the area compare the slot with the phone's key file and the record with the card.)
 _IGNORED = ('.fake/calls', '.fake/trusted', '.fake/mounts', '.fake/fail', '.fake/fail-count', '.fake/noise',
             '.fake/gone',
             '.fake/staged-run.sh', '.fake/owners.new', '.fake/answers', '.fake/record-answers',
@@ -567,9 +508,7 @@ def snapshot(root, card=True):
             mode = stat.S_IMODE(os.stat(full).st_mode)
             if path.startswith('dev/emmc/'):
                 if card:
-                    state[path] = ('card', mode, sparse_hash(full))
-            elif path.startswith(EMMC_FILES + '/'):
-                state[path] = ('emmc', mode, sparse_hash(full))
+                    state[path] = ('card', mode, sparse_hash(full, key_places(full)))
             elif path in _CONTENT_IGNORED:
                 state[path] = ('file', mode, 'not compared')
             else:
@@ -579,6 +518,9 @@ def snapshot(root, card=True):
                     # entries of files that are gone say nothing about the phone
                     content = b'\n'.join(sorted(line for line in content.split(b'\n')
                                                 if line and os.path.exists(root + line.split(b' ')[0].decode())))
+                if path == 'var/addons/bb2droid/manifest':
+                    content = re.sub(rb'(?m)^(firmware - state=\w+) header=[0-9a-f]{64} area=[0-9a-f]{64}$',
+                                     rb'\1 header=not-compared area=not-compared', content)
                 if path.startswith('.fake/'):
                     mode = 0
                 state[path] = ('file', mode, hashlib.sha256(content).hexdigest())

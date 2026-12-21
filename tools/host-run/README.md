@@ -33,13 +33,12 @@ source `common.sh`, change to the repository root, and take relative paths from 
 | Script | What it does |
 |---|---|
 | `common.sh` | Paths, `nap`, `need_ssh`, `wait_ssh`, `filter_log` |
-| `handoff.sh` | BB10 → Linux/Android: fresh trusted copies of the tools, loader self-tests, preserved-memory reservations, boot bundle, upload, wait until the TrustZone watchdog has just been serviced, dry run, panel check, PMIC watchdog off, handoff. Pass the kernel in `KOUT` |
+| `handoff.sh` | BB10 → Linux/Android: fresh trusted copies of the tools, loader self-tests, preserved-memory reservations, boot bundle, upload, wait until the TrustZone watchdog has just been serviced, dry run, panel check (asks for a key press when the screen is off, and stops if it stays off), PMIC watchdog off, handoff. Pass the kernel in `KOUT` |
 | `watch.sh` | Serial watcher for the Android root shell, with a keepalive (`:` after 20 s without a send); waits for the port, so it also catches handoffs started from the boot chooser app, and reopens the port when the phone stops answering (below) |
 | `serial-cmd.sh` | Run a script or one command on the Android root shell and print its output (sent as base64 in 900-character lines; longer lines broke the phone's shell). Exits with 1 and says why when no answer comes within the timeout |
 | `serial-push.sh` | Copy a file to the phone over the serial shell (about 1 KB/s, md5 checked) |
 | `ramconsole.sh` | After Linux has stopped and BB10 is back, read and decode the Linux RAM console from preserved memory |
 | `filter-log.sh` | Apply the log filter to a file or to standard input |
-| `devmode-root.py` | (fork) A `BB2DROID_SSH` program for a phone reached through Development Mode and rooted with a root helper such as `/base/bin/__root`: `ssh devuser@phone /base/bin/__root`, the command on the first line of standard input, its exit status read back from a marker line. Used on 2026-12-08 for a whole `handoff.sh` run (the q20_android_test_defconfig kernel, `development.json`) and `ramconsole.sh` on a Classic from a Linux computer |
 
 ## A stalled port
 

@@ -9,8 +9,6 @@
 #   install      what install.sh runs after uploading the files
 #   app          what the boot chooser app's install.sh runs
 #   app-remove   removes only the app
-#   bundle       (fork, internal storage) replaces only state/boot.bundle and state/emmc.map, the bundle that carries
-#                this phone's eMMC map and that map; their lines in data/sums are rewritten, nothing else changes
 #   check        changes nothing, only reports
 # Precondition: the host has uploaded the files and a manifest (name=sha256:size, sha256-file.cksum=cksum:size) to
 #   /var/addons/bb2droid/stage/ (0700 root).
@@ -25,12 +23,9 @@
 #      data/trusted.full (for disable/enable).
 #   5. state/settings is created from settings.example only when missing (armed=0). state/boot.bundle and marker.key are
 #      replaced when uploaded.
-#   Fork, internal storage: when the manifest names emmc-map, that tool is placed, registered and listed like the
-#   others (data/emmc-map); state/emmc.map, the verified map, is replaced when uploaded and otherwise carried on like the
-#   bundle.
 # What app does: compares boot-chooser.bar in the stage folder by sha256 -> puts it directly under /var/rootdata/bb2droid-install as
 #   one file, mode 0666 -> writes the installer job object /pps/system/installer/upd/current/job.boot-chooser.bar in one
-#   go, mode 0666 from the moment it exists (umask 000) -> waits for the result -> records the gid of /apps/<dname> in state/app -> restarts serve. An
+#   go and chmods it 666 -> waits for the result -> records the gid of /apps/<dname> in state/app -> restarts serve. An
 #   installed app is overwritten under the same Package-Id. The version comes from bar-descriptor.xml.
 # This script does not run the boot flow. Success: last line "CHOOSER install OK ..." / "CHOOSER app OK ...".
 #   Failure: "CHOOSER install FAIL ..." and exit code 1.
@@ -138,15 +133,10 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 	J=$JOBD/job.boot-chooser.bar
 	# write the installer job object and wait for the result line
 	job_run() { # job text -> JOB_RES
-		# The whole job is written in one go and the object is mode 666: writing an empty line first, setting 0:88 660
+		# The whole job is written in one go and the object is made mode 666: writing an empty line first, setting 0:88 660
 		# and appending afterwards got no result within 60 s on the phone.
-		# It is 666 from the moment it exists (umask 000 for this one write). The stock installer service takes a job
-		# object up when it appears; one that it cannot open then gets no answer, and a chmod afterwards does not bring
-		# it back. On a Classic (10.3.3.3216) an install job made with umask 000 was answered (docs/research/bb10-boot.md);
-		# the same app as an object made 0600 by umask 077 and chmodded to 666 right after got no answer in 180 s,
-		# twice, with the phone unlocked (docs/emmc-install-guide.md). On another phone the chmod had come in time.
 		rm -f "$J"
-		( umask 000; print -r - "$1" > "$J" ) || die "could not create $J"
+		print -r - "$1" > "$J" || die "could not create $J"
 		chmod 666 "$J"
 		n=0; JOB_RES=
 		while [ $n -lt 180 ]; do
@@ -154,8 +144,17 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 			JOB_RES=$(pps_val "$J" result)
 			[ -n "$JOB_RES" ] && break
 			n=$((n + 1))
+			# BB10 starts its installer daemon (sud) when a job object appears. On a phone, after a restart that followed
+			# an uninstall, it did not: two jobs got no result in 180 s each, no sud process ran, and the same job was
+			# done 12 s after /base/usr/sbin/sud.sh was started by hand. So after 20 s without a result and without the
+			# daemon, start it once the way BB10's own boot script does when its starter is missing. It ends by itself
+			# when idle.
+			if [ $n -eq 20 ] && ! pidin ar 2>/dev/null | grep -q 'sud\.py'; then
+				say "$mode installer daemon was not started by BB10: starting it"
+				(cd / && /base/usr/sbin/sud.sh > /dev/null 2>&1 &)
+			fi
 		done
-		say "$mode installer job($n s, $(perm_of "$J")): $(cat "$J" 2>/dev/null | awk '{ printf "%s | ", $0 }')"
+		say "$mode installer job($n s): $(cat "$J" 2>/dev/null | awk '{ printf "%s | ", $0 }')"
 		rm -f "$J"
 	}
 	if [ "$mode" = app-remove ]; then
@@ -216,37 +215,11 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 	exit 0
 fi
 
-# ---------------------------------------------------------------- bundle (fork, internal storage)
-if [ "$mode" = bundle ]; then
-	flow_running && die "the Android flow is running (pid $(awk 'NR == 1 { print $1 }' "$S/run.pid")). Run sh $DATA/boot-chooser.sh cancel, then try again"
-	for d in "$A" "$DATA" "$S"; do case $(perm_of "$d") in "drwx------ 0 "*) ;; *) die "permissions of $d are $(perm_of "$d"). Install the add-on first" ;; esac; done
-	stage_ok
-	[ -x "$SUMT" ] && $PT -t "$SUMT" > /dev/null 2>&1 || die "sha256-file is missing or not trusted. Install the add-on first"
-	[ "$(sum_of "$SUMT")" = "$(kv "$DATA/sums" sha256-file)" ] || die "sha256-file cksum differs from sums"
-	[ -f "$DATA/sums" ] || die "there is no data/sums. Install the add-on first"
-	staged_ok boot.bundle
-	staged_ok emmc.map
-	place "$STG/boot.bundle" "$S/boot.bundle" 600 "$(man_get boot.bundle)"
-	place "$STG/emmc.map" "$S/emmc.map" 600 "$(man_get emmc.map)"
-	awk 'index($0, "bundle=") != 1 && index($0, "emmc.map=") != 1 { print }' "$DATA/sums" > "$DATA/sums.new" || die "could not write data/sums.new"
-	print -r - "bundle=$(man_get boot.bundle)" >> "$DATA/sums.new"
-	print -r - "emmc.map=$(man_get emmc.map)" >> "$DATA/sums.new"
-	chmod 600 "$DATA/sums.new"
-	mv -f "$DATA/sums.new" "$DATA/sums" || die "could not move to data/sums"
-	rm -rf "$STG"
-	sync
-	say "bundle bundle sha256:size=$(man_get boot.bundle) emmc.map sha256:size=$(man_get emmc.map)"
-	say "bundle OK $(date '+%Y-%m-%d %H:%M:%S')"
-	exit 0
-fi
-
-[ "$mode" = install ] || die "usage: sh -s install | app | app-remove | bundle | check"
+[ "$mode" = install ] || die "usage: sh -s install | app | app-remove | check"
 flow_running && die "the Android flow is running (pid $(awk 'NR == 1 { print $1 }' "$S/run.pid")). Run sh $DATA/boot-chooser.sh cancel, then try again"
 say "install begin $(date '+%Y-%m-%d %H:%M:%S')"
 root_dir "$A"; root_dir "$DATA"; root_dir "$A/init"; root_dir "$S"
 stage_ok
-# the eMMC map tool travels with the other tools when the installation is on the internal storage
-[ -n "$(man_get emmc-map)" ] && TOOLS="$TOOLS emmc-map"
 
 # sha256-file: checked by cksum (the transfer is SSH, the stage folder 0700 root) -> placed and registered before its first execution
 qw=$(man_get sha256-file.cksum)
@@ -294,19 +267,6 @@ elif [ -f "$S/boot.bundle" ]; then
 	fi
 else
 	say "install note: there is no bundle. Install again with install.sh <bundle> before the Android path can run"
-fi
-# the eMMC map (fork): replaced when one was uploaded, otherwise carried on only if the present one matches its record
-if [ -f "$STG/emmc.map" ]; then
-	staged_ok emmc.map
-	place "$STG/emmc.map" "$S/emmc.map" 600 "$(man_get emmc.map)"
-	print -r - "emmc.map=$(man_get emmc.map)" >> "$DATA/sums.new"
-elif [ -f "$S/emmc.map" ]; then
-	om=$(kv "$DATA/sums" emmc.map)
-	if [ -n "$om" ] && [ "$(sha_of "$S/emmc.map")" = "$om" ]; then
-		print -r - "emmc.map=$om" >> "$DATA/sums.new"; say "install emmc.map unchanged ($om)"
-	else
-		say "install note: state/emmc.map differs from its record in sums, or there is no record -> not recorded"
-	fi
 fi
 mv -f "$DATA/sums.new" "$DATA/sums"
 chmod 600 "$DATA/sums"

@@ -56,7 +56,7 @@ class Manifest(unittest.TestCase):
         self.assertIsNone(manifest.get(NS + 'sharedUserId'))
         self.assertIsNone(manifest.get(NS + 'sharedUserLabel'))
         sdk = manifest.find('uses-sdk')
-        self.assertEqual((sdk.get(NS + 'minSdkVersion'), sdk.get(NS + 'targetSdkVersion')), ('30', '32'))
+        self.assertEqual((sdk.get(NS + 'minSdkVersion'), sdk.get(NS + 'targetSdkVersion')), ('31', '32'))
         self.assertEqual([element.get(NS + 'name') for element in manifest.iter('uses-permission')],
                          ['android.permission.CAMERA'])
         self.assertEqual(list(manifest.iter('permission')), [])

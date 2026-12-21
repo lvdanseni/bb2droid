@@ -23,12 +23,6 @@ The entries are grouped by the furthest place a component reaches:
 - [E. Build and test tools, not distributed](#e-build-and-test-tools-not-distributed)
 - [F. Not distributed: taken from your own phone, or installed by you](#f-not-distributed-taken-from-your-own-phone-or-installed-by-you)
 
-**Fork:** `devices/classic/android-11/device` is a copy of `devices/classic/android/device` for
-Android 11 (LineageOS 18.1). Every entry below that names a file of
-`devices/classic/android/device` covers the file of the same name in that copy as well, under the
-same terms. The Android 11 build takes the AOSP and LineageOS projects of the `lineage-18.1`
-branches in place of the 19.1 ones named below; their licences are the same.
-
 Three entries have **no licence that permits redistribution, or none that could be found**.
 Their headings say **no redistribution licence**: the Adreno user-space driver
 (D1), AutoRoot (F3), and the microcode file `a225p5_pm4.fw` (F5).
@@ -153,13 +147,14 @@ It remains under its original licence.
 
 ### A4. Android Open Source Project: configuration files
 
-- **Purpose here:** three files of the device tree are edited copies of AOSP files.
+- **Purpose here:** four files of the device tree are edited copies of AOSP files.
 
   | File in `devices/classic/android/device/` | Original | Change |
   |---|---|---|
   | `rootdir/etc/init.classic.usb.rc` | `rootdir/etc/init.flo.usb.rc` of <https://github.com/followmsi/android_device_asus_flo> (commit `309119c16b4a2355e2ce65218a956698182f61d6`), an AOSP file | the USB gadget sequences are kept; the rest is new |
   | `bluetooth/audio_policy_configuration_bt.xml` | `services/audiopolicy/config/audio_policy_configuration_generic.xml` of `frameworks/av` (<https://github.com/LineageOS-UL/android_frameworks_av>, branch `lineage-19.1`) | one line added |
   | `overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml` | `res/xml/device_profiles.xml` of <https://github.com/LineageOS/android_packages_apps_Trebuchet> (commit `9b3b6b4040c9f007c11186c9b96efc729ac62df4`) | one grid option added |
+  | `overlay/packages/apps/Trebuchet/res/xml/default_workspace_5x4.xml` | `res/xml/default_workspace_5x5.xml` of the same repository and commit | the Google folder and the Play Store are in row 3 instead of row 4 |
 
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
 - **Required notice** (file headers, kept; and the upstream `NOTICE` files):
@@ -169,6 +164,8 @@ It remains under its original licence.
   > Copyright (C) 2017 The Android Open Source Project
 
   > Copyright (C) 2016 The Android Open Source Project
+
+  > Copyright (C) 2009 The Android Open Source Project
 
   > Android Code
   > Copyright 2005-2008 The Android Open Source Project
@@ -237,6 +234,19 @@ list of framework HALs); that file carries no copyright or licence line.
 for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`). No text
 was taken; the mapping was written for this file.
 
+Values taken from two trees for the Zinwa Q25, a phone with the same 720x720 panel and the
+same keyboard and trackpad part. The files that hold them name the source beside the value.
+
+| Source | Revision | What was taken | Where it is here |
+|---|---|---|---|
+| LineageOS device tree for the Zinwa Q25, <https://github.com/LineageOS/android_device_xelex_Q25> (`Apache-2.0`, as the overlay file here that holds the values states for that file) | `eacfa626bf49` | the screen density, 193 (`BoardConfig.mk`, `TARGET_SCREEN_DENSITY`), with the `hdpi` resource choice that goes with it; two lock screen values, `lock_icon_padding` and `keyguard_security_view_top_margin` (`resource-overlay/SystemUIOverlay/res/values/dimens.xml`) | `BoardConfig.mk`, `vendor.prop`, `device.mk`; `overlay/frameworks/base/packages/SystemUI/res/values/dimens.xml` |
+| SableOS for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`) | `84fab36db8c6` | four values for the PIN pad of the lock screen (`product/common/overlay/SableSystemUIOverlay/res/values/dimens.xml`) | `overlay/frameworks/base/packages/SystemUI/res/values/dimens.xml` |
+
+Only the numbers were taken; the files and their comments were written for this project.
+What the patches of this repository take from the same two projects, ideas and no text, is
+named with each patch: B1 (the trackpad's arrow keys), B3 (lock screen and notification
+keys), B8 (Settings).
+
 ### A8. Android Open Source Project: RIL interface headers
 
 - **Purpose here:** the host test of the QMI RIL library builds it on a computer against the
@@ -255,9 +265,7 @@ was taken; the mapping was written for this file.
   > Copyright (C) 2014 The Android Open Source Project
 
 - **Modified by bb2droid:** no; byte-identical to upstream.
-- **Where it ends up:** in this repository only (host tests of the 12L tree's copy of the RIL); not
-  in images. The Android 11 tree builds the same RIL (`devices/classic/android-11/device/ril/`)
-  against LineageOS 18.1's own `ril_headers`.
+- **Where it ends up:** in this repository only (host tests); not in images.
 
 They remain under their original licence.
 
@@ -370,7 +378,7 @@ fetches them (group C) and applies the patches.
   remove any. A published kernel image must be accompanied by its complete corresponding
   source: the base repository and commit above, plus the patch series of this repository
   at the tag the image was built from.
-- **Modified by bb2droid:** yes, by the 60 patches in `kernel/msm8960/patches/`, all
+- **Modified by bb2droid:** yes, by the 152 patches in `kernel/msm8960/patches/`, all
   written for this project. Three points inside the series:
   - `arch/arm/mach-msm/platsmp-q20.c` (patch `0030`) follows `arch/arm/mach-msm/platsmp.c`
     of the same tree and keeps its notice:
@@ -381,7 +389,14 @@ fetches them (group C) and applies the patches.
 
   - the three `q20*_defconfig` files are derived from `blue_mint_defconfig` of the same
     tree, which carries no notice;
-  - `board-q20-display-logo.h` (patch `0059`) holds the boot picture (A5).
+  - `board-q20-display-logo.h` (patch `0059`) holds the boot picture (A5);
+  - the trackpad's two modes (patch `0151`) follow the behaviour of `bbqX0kbd`, the keyboard
+    driver of the Zinwa Q25 (`GPL-2.0`), which carries the same keyboard and trackpad part:
+    the motion is added up and one arrow key is sent per 26 counts (that driver's number), a
+    switch turns the trackpad into a mouse, and the click with Alt held is the secondary
+    button. The page keys and the guard time of the same patch use numbers of the SableOS
+    launcher for the Q25 (3 presses within 70 ms and a 350 ms pause; the bottom 15 % of the
+    screen for 150 ms). The code was written for this project.
 - **Where it ends up:** fetched at build time; the patched kernel is in release images.
 
 It remains under its original licence.
@@ -411,6 +426,7 @@ It remains under its original licence.
 ### B3. `frameworks/base` (LineageOS-UL fork)
 
 - **Purpose here:** the Android framework. Six changes are applied to the fork
+- **Purpose here:** the Android framework. Ten changes are applied to the fork
   (`android/patches/series.txt`):
 
   | Change | Author | Taken from | Carried as |
@@ -422,6 +438,9 @@ It remains under its original licence.
   | merge of the official LineageOS branch | LineageOS contributors | <https://github.com/LineageOS/android_frameworks_base>, commit `3676eb651a39b95dda31807c3af644fedc9fe7ce` | fetched and merged at build time |
   | "SystemUI: opaque scrim for the whole shade pull, by property" | bb2droid | written for this project | patch file `frameworks_base-q20-opaque-shade-scrim.patch` |
   | "WindowManager Jetpack: library paths as the build records them" | bb2droid | written for this project | patch file `frameworks_base-q20-window-library-paths.patch` |
+  | "SettingsLib: collapse the header when focus moves by key" | bb2droid | written for this project | patch file `frameworks_base-q20-settingslib-key-focus-header.patch` |
+  | "Keyguard: type on a hardware keyboard to open the bouncer" | bb2droid | written for this project, for Android 12L, after the SableOS change "keyboard hint line and type-ahead on the lock screen" for the Zinwa Q25 (<https://github.com/aimindseye/zinwaq25-sableos>, `Apache-2.0`); no text taken, its hint line left out | patch file `frameworks_base-q20-keyguard-type-to-unlock.patch` |
+  | "SystemUI: Space, D and M on the notification that has focus" | bb2droid | written for this project, for Android 12L, after the SableOS change "keyboard notification commands in the shade" (same repository); no text taken, its reply, snooze, channel and Hub keys left out | patch file `frameworks_base-q20-notification-row-keys.patch` |
 
 - **Upstream:** <https://github.com/LineageOS-UL/android_frameworks_base>, branch
   `lineage-19.1` (commit `f4467403550e61f7e6cc05698aff538d4f4150ec`).
@@ -438,8 +457,7 @@ It remains under its original licence.
   > The Android Open Source Project (http://source.android.com).
 
   Each patch file keeps its author's `From:` and `Signed-off-by:` lines.
-- **Modified by bb2droid:** only by applying the changes above; bb2droid has no change of
-  its own in this project.
+- **Modified by bb2droid:** only by applying the changes above.
 - **Where it ends up:** patch files in this repository; the patched framework is in release
   images.
 
@@ -484,6 +502,9 @@ It remains under its original licence.
   `android/patches/packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch`, written
   for this project: the launcher marks its surface opaque under a full scrim on devices
   without window blur too.
+  without window blur too; and
+  `android/patches/packages_apps_Trebuchet-q20-square-display-is-portrait.patch`, written
+  for this project: a window with square bounds is not laid out as landscape.
 - **Upstream:** <https://github.com/LineageOS/android_packages_apps_Trebuchet>, branch
   `lineage-19.1` (commit `9b3b6b4040c9f007c11186c9b96efc729ac62df4`).
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0> (`NOTICE`).
@@ -492,6 +513,7 @@ It remains under its original licence.
   > Copyright (c) 2005-2008, The Android Open Source Project
 
 - **Modified by bb2droid:** yes, by those patches, and by the overlay file in A4.
+- **Modified by bb2droid:** yes, by those patches, and by the two overlay files in A4.
 - **Where it ends up:** patch file in this repository; the patched launcher is in release
   images.
 
@@ -499,19 +521,16 @@ It remains under its original licence.
 
 ### B7. Qualcomm MSM8960 audio HAL (followmsi fork of the CAF audio HAL)
 
-- **Purpose here:** three patches in `android/patches/`, listed in both series:
-  `hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`, written for this project (upstream's
-  and this fork's): a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the HAL starts no
-  voice call, never loads the CSD client and writes no voice mixer control;
-  `...-q20-voice-call-property.patch`, written by upstream (meowingwhitey/bb2droid, commit ba0e3d7):
-  the same refusals at run time unless the vendor property `ro.vendor.q20.audio.voice` is `true`, and
-  voice PCM periods the msm8960 kernel accepts; `...-q20-voice-call-codec-volume.patch`, written by
-  upstream (the same commit): the call volume as the codec's digital gain. The Android 11 tree keeps
-  the build switch set except behind its voice gate (the `dev` flavour with telephony), where
-  `audio/voice.prop` sets the property.
+- **Purpose here:** `android/patches/hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`,
+  written for this project: a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the
+  HAL starts no voice call, never loads the CSD client and writes no voice mixer control; and
+  `android/patches/hardware_qcom-caf_msm8960_audio-q20-voice-call-property.patch`, also written for
+  this project: the same refusals at run time unless the vendor property
+  `ro.vendor.q20.audio.voice` is `true` (the device tree sets it for `dev` images only), and voice
+  PCM periods the msm8960 kernel accepts. The device tree no longer sets the build switch. The
+  patched HAL, `audio.primary.msm8960`, plays to the speaker in `dev` images.
 - **Upstream:** <https://github.com/followmsi/android_hardware_qcom_audio>, branch
-  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4), the project
-  the LineageOS 18.1 tree of this fork carries at `hardware/qcom-caf/msm8960/audio`.
+  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4).
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>, per the headers of
   the source files the patches change (`hal/voice.c`, `hal/voice.h`, `hal/msm8960/platform.c`);
   `hal/Android.mk` has no header. The project has no top-level licence file (C4).
@@ -524,10 +543,80 @@ It remains under its original licence.
 
   (`hal/voice.c` and `hal/voice.h` say 2013-2014 for The Linux Foundation.) The patches keep the
   headers unchanged.
-- **Modified by bb2droid:** yes, by those three patches.
-- **Where it ends up:** patch files in this repository; the patched HAL
-  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` and `standard` images of the Android 11
-  tree (`Q20_AUDIO_HAL=caf`), built without voice calls everywhere but behind the voice gate.
+- **Modified by bb2droid:** yes, by those two patches.
+- **Where it ends up:** patch file in this repository; the patched HAL
+  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` images only; `standard` images carry
+  AOSP's stub HAL instead.
+
+It remains under its original licence.
+
+### B8. Settings (`packages/apps/Settings`)
+
+- **Purpose here:** three patches written for this project, for a phone that is moved
+  through with a trackpad and a hardware keyboard:
+  `android/patches/packages_apps_Settings-q20-key-focus-header.patch` (the header gets out of
+  the way when focus moves by key),
+  `android/patches/packages_apps_Settings-q20-focus-ring.patch` (a ring around the row that
+  has key focus) and
+  `android/patches/packages_apps_Settings-q20-homepage-type-ahead.patch` (typing on the
+  homepage moves focus to a row). The focus ring and the type-ahead follow two changes of
+  SableOS for the Zinwa Q25, "Settings-wide Sable focus ring" and "keyboard type-ahead on the
+  Settings homepage" (<https://github.com/aimindseye/zinwaq25-sableos>, `Apache-2.0`); they were written anew for
+  Android 12L and no text was taken.
+- **Upstream:** the project `packages/apps/Settings` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>. The files the
+  patches add carry that identifier.
+- **Modified by bb2droid:** yes, by those patches, and by a device overlay of two dimensions
+  (`overlay/packages/apps/Settings/res/values/dimens.xml`).
+- **Where it ends up:** patch files in this repository; the patched app is in release images.
+
+It remains under its original licence.
+
+### B9. Camera2 (`packages/apps/Camera2`, the AOSP camera app)
+
+- **Purpose here:** `android/patches/packages_apps_Camera2-q20-square-window-and-keys.patch`,
+  written for this project: a layout for a square window, and hardware keys for the shutter,
+  the zoom and the filmstrip. The layout is modelled on LineageOS change 518442 (Aperture,
+  square displays); no code was taken.
+- **Upstream:** the project `packages/apps/Camera2` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Modified by bb2droid:** yes, by that patch.
+- **Where it ends up:** patch file in this repository; the patched app is in release images.
+
+It remains under its original licence.
+
+### B10. LatinIME (`packages/inputmethods/LatinIME`, the AOSP keyboard)
+
+- **Purpose here:**
+  `android/patches/packages_inputmethods_LatinIME-q20-show-keyboard-on-tap.patch`, "LatinIME:
+  Show keyboard on tap with a hardware keyboard". It is in `android/patches/series.txt` as
+  `held`: **not applied**, and so in no image.
+- **Upstream:** LineageOS Gerrit change 512761 (open, not merged when it was taken), by Jis G
+  Jacob, for `LineageOS/android_packages_inputmethods_LatinIME`; carried back to
+  `lineage-19.1`.
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0> (the two files the
+  change adds say so).
+- **Required notice:** the patch keeps its author's `From:` line and `Change-Id:`, and the
+  files it adds keep their header:
+
+  > SPDX-FileCopyrightText: The LineageOS Project
+  > SPDX-License-Identifier: Apache-2.0
+
+- **Modified by bb2droid:** no. The code is unchanged; only the line numbers differ.
+- **Where it ends up:** the patch file is in this repository.
+
+It remains under its original licence.
+
+### B11. vold (`system/vold`, Android's volume daemon)
+
+- **Purpose here:** `android/patches/system_vold-q20-fde-password-check-holds.patch`, written
+  for this project: the password check of full-disk encryption removes a leftover dm-crypt
+  device, waits longer for the device node and tries the KeyMint signature twice
+  (`docs/data-encryption.md`).
+- **Upstream:** the project `system/vold` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Modified by bb2droid:** yes, by that patch.
+- **Where it ends up:** patch file in this repository; the patched daemon is in release images.
 
 It remains under its original licence.
 
@@ -649,10 +738,10 @@ They remain under their original licences.
   Linux Foundation. All rights reserved." (BSD-3-Clause); `audio/hal/audio_hw.c`,
   "Copyright (c) 2013-2016, The Linux Foundation. All rights reserved." and "Copyright (C)
   2013 The Android Open Source Project" (Apache-2.0).
-- **Modified by bb2droid:** `audio` by the patches of B7; `display` and `media` no (A2 reuses
+- **Modified by bb2droid:** `audio` by the patch of B7; `display` and `media` no (A2 reuses
   part of `display/libgralloc` in the device tree).
 - **Where it ends up:** fetched at build time; the modules the product selects are built
-  into release images.
+  into release images (from `audio`, `audio.primary.msm8960` in `dev` images only).
 
 They remain under their original licences.
 
@@ -807,21 +896,8 @@ there, not because the LineageOS build does. None of them is committed to this r
 - **Modified by bb2droid:** **yes, one file.** The build overwrites one 21-byte string in
   `eglsubAndroid.so` (`EGL_KHR_gl_colorspace` becomes `DIS_ABL_ED_colorspace`,
   `patch-blobs.sh`), so the file in an image is not the file its vendor shipped. The other
-  nine are unmodified. The installer does not modify anything: it takes `eglsubAndroid.so` from
-  the third commit above, where the vendor repository itself publishes it with that string
-  changed (the same bytes).
-- **Where it ends up (fork):** in no image the project publishes, and in no release folder or
-  zip. A `standard` image is built without the files (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for
-  that flavour; `tools/release/assemble.py` refuses a `standard` vendor image that holds one of
-  them). The installer fetches the ten files on the user's computer, from the repository and
-  commits above, checks each against the SHA-256 values of `installer/lib/profile.py` (the
-  build's values), keeps them in its cache folder, and has BB10 write them, compressed with
-  gzip, into the firmware area of the card or of the internal storage; Android unpacks them
-  into memory at every boot. `installer/bb2droid uninstall` clears that area. With
-  `--without-gpu-driver` nothing is fetched and Android renders in software. A `dev` image
-  built with the default `Q20_GPU_DRIVER_IN_IMAGE=true` carries the files, fetched at build
-  time; such an image is for the builder's own phone and is not for publication
-  (`release-info.txt` says so).
+  nine are unmodified.
+- **Where it ends up:** fetched at build time; inside the vendor image of a release.
 
 These files remain the property of their vendors. bb2droid grants no right to them.
 
@@ -942,7 +1018,7 @@ where an entry in group D says so.
 | Unicorn | running the loader's and the payload's machine code in host tests | <https://github.com/unicorn-engine/unicorn> | `GPL-2.0` (`COPYING`) |
 | `loksh`, `mksh`, `procps` (Alpine packages) | shells for the boot chooser's host test | <https://pkgs.alpinelinux.org> | per package |
 | Docker | running the build containers | <https://www.docker.com> | Docker's own terms |
-| pyflakes | lint of the Python scripts (`tools/ci/lint.py`) | <https://github.com/PyCQA/pyflakes> | `MIT` |
+| ruff | lint of the Python scripts (`tools/ci/lint.py`, rules in `ruff.toml`) | <https://github.com/astral-sh/ruff> | `MIT` |
 | PyYAML | reading the workflow and the issue forms (`tools/ci/check-yaml.py`) | <https://github.com/yaml/pyyaml> | `MIT` |
 | ShellCheck | lint of the shell scripts (`tools/ci/lint.py`) | <https://www.shellcheck.net> | `GPL-3.0-or-later` |
 | KornShell 93 (`ksh`) | syntax checks and host tests of the scripts that run under the BB10 shell | <https://github.com/ksh93/ksh> | `EPL-2.0`; `EPL-1.0` for the older release macOS ships |

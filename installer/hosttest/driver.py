@@ -9,12 +9,6 @@ values with the ones of the fake's stand-in files and then calls the installer's
 unchanged. B2D_TEST_CAL_VARIANTS (comma-separated, default classicrow_7) names the Wi-Fi
 calibration variants the profile knows. installer/bb2droid itself has no way to change the
 profile.
-
-Fork, the Adreno user-space driver: the profile's files are fetched from the network, which a host
-test must not touch. Without B2D_TEST_GPU_DRIVER the profile here names no driver file, and the
-installer runs as it did before it knew of one. With it the profile names the fake's stand-ins,
-fetched from B2D_TEST_GPU_SOURCE, a file URL with the two places for commit and path
-(fakephone.gpu_driver_source makes the folder).
 """
 import os
 import sys

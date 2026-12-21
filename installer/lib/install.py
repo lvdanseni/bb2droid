@@ -8,11 +8,6 @@ lets an interrupted run be continued), the action, a verification, and a record 
 in the manifest on the phone. The first step that has to act takes the lock, writes
 `state=installing` and makes the off file; the last sets `state=installed`.
 
-    gpu-drv    fork, on the computer only, before anything on the phone changes: the Adreno
-               user-space driver, which no release carries, from --gpu-driver FOLDER, from the
-               cache, or fetched from the source the build uses; each file checked against the
-               profile (lib/gpudriver.py). Standard flavour by default; --without-gpu-driver takes
-               none. The firmware step (wifi-bt) puts it into the firmware area with BB10's files
     probe      read-only: root shell, AutoRoot, firmware file sizes, card present, battery, free
                space, state of an earlier installation. Any refusal ends the run before a write.
     tools      the BB10 tools, the boot chooser scripts and the boot bundle (device-install.sh),
@@ -28,7 +23,9 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                microcode for chips of patch level 5, copied on the phone into the card's firmware
                area (MiB 1 to 3, outside every partition). They are checked against the profile
                there and never pass through the computer; one that is missing or differs is left
-               out and said
+               out and said. The area's last slot is the boot chooser's marker key, copied there
+               from the phone's own file for Android to take at its next start; an installation
+               whose area lacks it, or holds another key, gets the area written again
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
                stock app installer answers no install job then, so the run stops and says so.
                --without-app leaves it out (a phone whose app installer does not take it)
@@ -68,16 +65,12 @@ chooser's markers, and the steps are:
 import hashlib
 
 from . import card as cardlib
-from . import emmc as emmclib
-from . import gpudriver, profile, release as releaselib, sdcard_import
-from .transport import STAGE, Refusal, StepFailed
+from . import profile, release as releaselib, sdcard_import
+from .transport import Refusal, StepFailed
 
 STEP = ('phone/common.sh', 'phone/step.sh')
 PROBE = ('phone/common.sh', 'phone/probe.sh')
 RADIO = ('phone/common.sh', 'phone/firmware.sh')
-EMMC = ('phone/common.sh', 'phone/emmc.sh')
-_EMMC_STAGED = 'sh %s/emmc.sh ' % STAGE
-GIB = 1 << 30
 AREA = (sdcard_import.sdcard.FIRMWARE_AREA_START, sdcard_import.sdcard.FIRMWARE_AREA_MIB)
 AREA_ZERO_SHA256 = hashlib.sha256(bytes(AREA[1] * cardlib.MIB)).hexdigest()
 LOCKED = ('The phone is locked. Its app installer installs nothing while the phone is locked, so the installation '
@@ -91,6 +84,12 @@ _RADIO_FILES = {'wifi-fw': 'the Wi-Fi firmware (/lib/firmware/bcm/firmware_bcm43
                 'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)',
                 'gpu-pm4p5': 'the GPU microcode for Adreno 225 chips of patch level 5 '
                              '(/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw)'}
+KEY_COPIED = ('The boot chooser\'s marker key was copied on the phone into the card\'s firmware area. Android takes '
+              'it from there at its next start and can then confirm its starts to the boot chooser. The key did '
+              'not pass through this computer.')
+KEY_LOST = ('The boot chooser\'s marker key was not copied to the card: /var/addons/bb2droid/state/marker.key %s. '
+            'Android cannot confirm its starts without it, so automatic start stops after max_fails starts.')
+_KEY_STATES = {'missing': 'is not on the phone', 'differs': 'is not one line of 64 hex digits'}
 _RADIO_STATES = {'missing': 'is not on the phone',
                  'differs': 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows',
                  'unknown': 'could not be chosen: BB10 has no link, or links to more than one, in /var/wlan/'}
@@ -161,7 +160,7 @@ def probe(phone, purpose, options):
         raise Refusal('locked', 'Another run of the installer holds the lock on the phone, or an earlier run was '
                                 'interrupted. If no other run is active, add --break-lock.')
     if purpose == 'install':
-        if answers['probe-card']['node'] != 'present' and getattr(options, 'storage', 'sd') != 'emmc':
+        if answers['probe-card']['node'] != 'present':
             raise Refusal('no-card', 'There is no microSD card in the phone.')
         battery = answers['probe-battery']['pct']
         if 'battery' not in options.skip_check and (battery == 'unknown' or int(battery) < profile.MIN_BATTERY_PCT):
@@ -191,14 +190,7 @@ class Installer:
         self.acted = []
         self.chooser = None         # what chooser-check answered, when finish ran
         self.radio = None           # Wi-Fi, Bluetooth and GPU files: {slot: state} as the phone answered
-        # The Adreno user-space driver for the firmware area (fork): [(slot, compressed bytes)], empty when this run
-        # takes none, None when a dry run found that it would have to be fetched.
-        self.gpu = []
-        self.gpu_how = gpudriver.NONE
         self.unmounted = False      # this run unmounted the card's BB10 partition
-        self.storage = getattr(options, 'storage', 'sd') or 'sd'
-        self.emmc = None            # internal storage: {'sizes': {name: bytes}, 'system': sha256, 'vendor': sha256}
-        self.map_text = None        # internal storage: the verified map, once the emmc-map step has it
         self.card_phrase = None     # the phrase the card step asks for (also known after a dry run that saw the card)
         self.card_lines = None      # what the card step shows before it asks for that phrase (known when the phrase is)
         # internal storage: what the emmc step writes, erases and keeps, in lines (known when it acts or would act);
@@ -238,15 +230,8 @@ class Installer:
             self.locked = False
             release_lock(self.phone, self.ui)
 
-    def placed(self):
-        """The roles the tools step places. On the internal storage the boot bundle needs the phone's map, so the
-        bundle step places it later; emmc-map comes with the tools."""
-        if self.storage == 'emmc':
-            return tuple(role for role in releaselib.PLACED if role != 'boot.bundle') + ('emmc-map',)
-        return releaselib.PLACED
-
     def pairs(self):
-        return ['%s=%s' % (role, self.release.sha256(role)) for role in self.placed()]
+        return ['%s=%s' % (role, self.release.sha256(role)) for role in releaselib.PLACED]
 
     # ---- the run ----
     def run(self):
@@ -265,11 +250,6 @@ class Installer:
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
-        # A run that goes on after an interrupted one finds the state `installing`, whether the interrupted run
-        # was a first installation or an update. What it places has not run on this phone either, and after an
-        # interrupted update the chooser may still be armed from the installation before: was_armed() asks.
-        self.resumed = self.answers['probe-addon']['mstate'] == 'installing'
-        self._armed = None
         others = self.answers.get('probe-others', {}).get('count', '0')
         if others != '0':
             ui.say('Note: %s other add-on(s) in /var/addons also run as root at every boot. They are not touched.'
@@ -310,7 +290,7 @@ class Installer:
     def step_tools(self):
         records = self.phone.script(STEP, 'check-files', *self.pairs())
         states = [fields['state'] for fields in records.each('file')]
-        if records.failure() is None and len(states) == len(self.placed()) and set(states) == {'ok'} \
+        if records.failure() is None and len(states) == len(releaselib.PLACED) and set(states) == {'ok'} \
                 and records.first('check-files').get('state') == 'ok':
             return self.outcome('tools', 'skip')
         if self.dry:
@@ -319,7 +299,7 @@ class Installer:
         phone, release = self.phone, self.release
         phone.must(STEP, 'stage')
         lines = []
-        for role in self.placed() + ('settings.example',):
+        for role in releaselib.PLACED + ('settings.example',):
             data = release.data(role)
             phone.upload(role, data)
             lines.append('%s=%s:%d' % (role, release.sha256(role), len(data)))
@@ -328,66 +308,16 @@ class Installer:
         phone.upload('manifest', ('\n'.join(lines) + '\n').encode('ascii'))
         phone.must(STEP, 'pre-files', *self.pairs())
         if not phone.legacy(DEVICE_INSTALL, 'install', 'CHOOSER install OK'):
-            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. Run the command again '
-                                             'with --show-phone-output to see what the phone-side script said.')
+            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. %s %s'
+                             % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'done-files', *self.pairs())
         phone.must(STEP, 'marker-key')
-        if self.update or (self.resumed and self.was_armed()):
+        if self.update:
             # New tools or a new bundle have never run on this phone: the next start is a rehearsal again.
             phone.must(STEP, 'disarm')
-            self.notes.append(DISARMED)
+            self.notes.append('The tools or the boot bundle changed, so the chooser is back to rehearsal mode '
+                              '(armed=0). Rehearse once from the app, then arm it again.')
         self.outcome('tools', 'done')
-
-    # ---- the GPU driver (fork) ----
-    def step_gpu_driver(self):
-        """The Adreno user-space driver for the firmware area, made ready on this computer before anything on the
-        phone changes (installer/lib/gpudriver.py): from a folder, from the cache, or fetched from the source the
-        build fetches it from. Every file is checked against the profile; one that cannot be had refuses the run."""
-        self.gpu_how = gpudriver.wanted(self.options, self.release.flavour)
-        if not profile.GPU_DRIVER:
-            self.gpu_how = gpudriver.NONE       # a profile that names no driver file
-        if self.gpu_how == gpudriver.NONE:
-            self.gpu = []
-            return
-        if self.gpu_how == gpudriver.FOLDER:
-            self.gpu = gpudriver.packed(gpudriver.from_folder(self.options.gpu_driver))
-            return self.outcome('gpu-drv', 'skip')
-        files = gpudriver.cached(self.cache)
-        if files is not None:
-            self.gpu = gpudriver.packed(files)
-            return self.outcome('gpu-drv', 'skip')
-        if self.dry:
-            self.gpu = None
-            return self.outcome('gpu-drv', 'would-act')
-        self.ui.say('Fetching the GPU driver (%d files) ...' % len(profile.GPU_DRIVER))
-        files, _fetched = gpudriver.fetch(self.cache, self.ui.say)
-        self.gpu = gpudriver.packed(files)
-        self.outcome('gpu-drv', 'done')
-
-    def radio_pins(self):
-        """The pins for firmware.sh: BB10's own files, and the compressed files of the GPU driver this run has."""
-        return profile.radio_pins() + gpudriver.pins(self.gpu or [])
-
-    def gpu_upload(self):
-        """The compressed driver files into the stage folder, where firmware.sh compose takes them from."""
-        for slot, data in self.gpu or []:
-            self.phone.upload('gpu.' + slot, data)
-
-    def gpu_notes(self, acted):
-        where = 'the file firmware.img' if self.storage == 'emmc' else 'the card\'s firmware area'
-        if self.gpu_how == gpudriver.NONE:
-            if getattr(self.options, 'without_gpu_driver', False):
-                return ['GPU: no driver was installed (--without-gpu-driver). Android renders in software, which is '
-                        'slow. A later run without that option adds the driver.']
-            return []
-        if not acted or not self.gpu:
-            return []
-        source = ('taken from %s' % self.options.gpu_driver if self.gpu_how == gpudriver.FOLDER else
-                  'fetched from github.com/AdrianDC/proprietary_vendor_sony (kept in %s/%s)'
-                  % (self.cache, gpudriver.CACHE))
-        return ['GPU: the Adreno driver (%d files) was %s, checked against the installer\'s SHA-256 values, and '
-                'written into %s. It is not part of the release: its source states no licence that allows passing '
-                'it on (docs/install.md).' % (len(self.gpu), source, where)]
 
     # ---- firmware ----
     def step_firmware(self):
@@ -531,8 +461,9 @@ class Installer:
 
     # ---- Wi-Fi, Bluetooth and GPU files ----
     def step_radio(self):
-        """BB10's own Wi-Fi, Bluetooth and GPU files into the card's firmware area, copied on the phone."""
-        pins = self.radio_pins()
+        """BB10's own Wi-Fi, Bluetooth and GPU files, and the boot chooser's marker key, into the card's firmware
+        area, copied on the phone."""
+        pins = profile.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
         if why == 'no-tool' and self.dry:
@@ -542,9 +473,10 @@ class Installer:
         self.radio = dict((fields['name'], fields['state']) for fields in records.each('fw-file'))
         found = records.first('fw-check') or {}
         recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
-        # The image is made only of files that match the profile, so equal headers mean equal images; the card's
-        # area read back now must still be the image written then.
-        if self.gpu is not None and recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
+        # The image is made only of files that match the profile and of the marker key, whose hash is in the header,
+        # so equal headers mean equal images; the card's area read back now must still be the image written then.
+        # An area written before the key had a slot, or for another key, has another header and is written again.
+        if recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
                 and recorded.get('area') == found.get('area'):
             return self.outcome('wifi-bt', 'skip')
         if self.dry:
@@ -560,7 +492,6 @@ class Installer:
             raise StepFailed('not-bb2droid-card', 'The card does not have the bb2droid layout, so its firmware area '
                                                   'was not written. Run the command again.')
         card.stage()
-        self.gpu_upload()
         composed = self.phone.must(RADIO, 'compose', *pins)
         self.radio = dict((fields['name'], fields['state']) for fields in composed.each('fw-file'))
         image = composed.first('fw-compose')
@@ -570,6 +501,8 @@ class Installer:
             raise StepFailed('readback', 'The firmware area of the card could not be written.')
         self.phone.must(STEP, 'fw-done', image['header'], image['area'])
         self.phone.must(STEP, 'unstage')
+        if self.radio.get(profile.KEY_SLOT) == 'ok':
+            self.notes.append(KEY_COPIED)
         if RESTART not in self.notes and not any('new partition table' in note for note in self.notes):
             self.notes.append(RESTART)
         self.outcome('wifi-bt', 'done')
@@ -599,6 +532,10 @@ class Installer:
                 text += (' This phone may be another hardware variant, which needs a calibration file the installer '
                          'does not know yet; please report it (docs/install.md, "Filing an issue").')
             notes.append(text)
+        # (a dry run reads the phone before the tools step has made the key)
+        key = states.get(profile.KEY_SLOT, 'ok')
+        if key != 'ok' and not self.dry:
+            notes.append(KEY_LOST % _KEY_STATES.get(key, 'could not be read'))
         return notes
 
     # ---- internal storage (fork) ----
@@ -909,11 +846,6 @@ class Installer:
         return (self.phone.must(STEP, 'phone-lock').first('phone-lock') or {}).get('state', 'unknown')
 
     def step_app(self):
-        if getattr(self.options, 'without_app', False):
-            # An app installed before is left as it is; nothing is sent to the phone's app installer.
-            self.log.record('step', name='app', result='skip')
-            self.ui.say('%-9s %s' % ('app', 'left out (--without-app)'))
-            return
         asset = self.release.assets['boot-chooser.bar']
         identity = '%s:%d' % (asset['sha256'], asset['size'])
         records = self.phone.must(STEP, 'app-check', identity)
@@ -952,8 +884,7 @@ class Installer:
                                                  'installed, and its app installer gave no answer. ' + LOCKED)
             raise StepFailed('phone-script', 'Installing the Boot Chooser app failed on the phone (the stock '
                                              'installer accepts an unsigned app only on a phone rooted with '
-                                             'AutoRoot). Run the command again with --show-phone-output to see '
-                                             'what the phone-side script said.')
+                                             'AutoRoot). %s %s' % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'app-record')
         self.outcome('app', 'done')
 
@@ -1035,32 +966,12 @@ class Installer:
                           'run on a phone. Leave the chooser dialog at boot and automatic start of Android off (the default).')
         self.outcome('hook', 'done')
 
-    def was_armed(self):
-        """Whether the chooser's settings said armed=1 when this run first asked. A first installation that was
-        interrupted has armed=0 (or no settings yet) and is left exactly as an uninterrupted one leaves it."""
-        if self._armed is None:
-            fields = self.phone.must(STEP, 'armed-state').first('armed') or {}
-            self._armed = fields.get('state') == 'set'
-        return self._armed
-
     # ---- end ----
-    def armed_text(self):
-        """What the last lines say about rehearsal mode: only what this run knows. A first installation starts with
-        armed=0, and so does a run that placed tools or a boot bundle; any other run left the setting alone."""
-        rehearsal = ('the first start does everything except the handoff and undoes it. When the rehearsal passed, '
-                     'arm it as root on the phone:')
-        if not self.update and not self.resumed:
-            return 'A new installation is in rehearsal mode (armed=0): ' + rehearsal
-        if DISARMED in self.notes or (self.resumed and self._armed is False):
-            return 'In rehearsal mode (armed=0) ' + rehearsal
-        return ('This run left the chooser\'s armed setting as it was (boot-chooser.sh status shows it): with armed=1 '
-                'a start is the handoff, with armed=0 a rehearsal. To arm it, as root on the phone:')
-
     def report(self):
         ui = self.ui
         ui.say('')
         if self.dry:
-            for note in self.radio_notes(False) + self.gpu_notes(False) + self.notes:
+            for note in self.radio_notes(False) + self.notes:
                 ui.say('- ' + note)
             ui.say('Dry run: nothing was changed on the phone or the card.')
             return
@@ -1068,7 +979,7 @@ class Installer:
             ui.say('Nothing to do: release %s (%s) is installed and unchanged.' % (self.release.id, self.release.flavour))
         else:
             ui.say('Installed release %s (%s).' % (self.release.id, self.release.flavour))
-        for note in self.radio_notes('wifi-bt' in self.acted) + self.gpu_notes('wifi-bt' in self.acted) + self.notes:
+        for note in self.radio_notes('wifi-bt' in self.acted) + self.notes:
             ui.say('- ' + note)
         chooser = self.chooser or {}
         if chooser.get('rundir') == 'bad':
@@ -1079,7 +990,7 @@ class Installer:
             ui.say('- The boot chooser was turned off before this run and was left off; the Boot Chooser app cannot '
                    'reach it. To turn it on, as root on the phone, then restart the phone:')
             ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh enable')
-        elif chooser.get('serve') == 'stopped' and not getattr(self.options, 'without_app', False):
+        elif chooser.get('serve') == 'stopped':
             ui.say('- The service the Boot Chooser app talks to did not start now. It starts at every start of BB10: '
                    'restart the phone before you use the app.')
         if self.followed:

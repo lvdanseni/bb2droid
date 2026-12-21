@@ -19,19 +19,13 @@
          rewriting system. -->
     <integer name="config_deviceHardwareKeys">87</integer>
 
-    <!-- Keys that may wake the phone: Home(1) + Back(2) + Menu(4) + App switch(16) → 23, the keys whose line in
-         PM8922_keypad.kl carries WAKE. The bit only lets PhoneWindowManager honour the user's switch in
-         Settings → System → Buttons (LineageSettings.System.*_WAKE_SCREEN; Home defaults to on, the others to off).
-         The kernel never suspends and reports these keys while the screen is off, as it does the trackpad click,
-         which wakes the phone through config_wakeOnDpadKeyPress. Volume(64) is left out: the side keys carry no
-         WAKE and are easily pressed in a pocket (q20-side-keys.kl). -->
-    <integer name="config_deviceHardwareWakeKeys">23</integer>
+    <!-- Keys that can wake the phone. 0 until the wakeup configuration on the kernel side has been checked. -->
+    <integer name="config_deviceHardwareWakeKeys">0</integer>
 
-    <!-- LED: 1 RGB notification, 8 blinking (2 would be an RGB battery light). Takes effect only with the lights HAL.
-         lights.msm8960 offers the backlight, notification and attention lights and no battery light
-         (open_lights refuses LIGHT_ID_BATTERY), so the battery light settings would do nothing: 9, not 11.
-         The kernel shows each colour on or off (board-q20-led.c); the brightness scaling lineage-sdk applies to
-         RGB values keeps the hue. -->
-    <integer name="config_deviceLightCapabilities">9</integer>
+    <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking, 64 battery light → 75. Takes effect only with the
+         lights HAL. Without 64 LineageOS never asks for the battery light and shows no setting for it. The HAL of
+         lights/ has that light; with Q20_LIGHTS_HAL := caf (lights.msm8960, which has none) the setting is shown
+         and does nothing. -->
+    <integer name="config_deviceLightCapabilities">75</integer>
 
 </resources>

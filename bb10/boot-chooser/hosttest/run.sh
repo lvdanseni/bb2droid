@@ -57,9 +57,6 @@ mk_sums() {
 		echo "sha256-file=$(cksum < "$T/addon/data/sha256-file" | awk '{print $1 ":" $2}')"
 		for t in handoff-loader pmem-object tzwdt-state physmem-read; do echo "$t=$(sha "$T/addon/data/$t"):$(wc -c < "$T/addon/data/$t" | awk '{print $1}')"; done
 		echo "bundle=$(sha "$R/boot.bundle"):$(wc -c < "$R/boot.bundle" | awk '{print $1}')"
-		# storage=emmc (emmc_setup): the map tool and the installed map
-		[ -f "$T/addon/data/emmc-map" ] && echo "emmc-map=$(sha "$T/addon/data/emmc-map"):$(wc -c < "$T/addon/data/emmc-map" | awk '{print $1}')"
-		[ -f "$R/emmc.map" ] && echo "emmc.map=$(sha "$R/emmc.map"):$(wc -c < "$R/emmc.map" | awk '{print $1}')"
 	} > "$T/addon/data/sums"
 	chmod 600 "$T/addon/data/sums"
 }
@@ -80,6 +77,8 @@ exec /bin/date "$@"
 EOF
 	cat > "$T/bin/pidin" <<'EOF'
 #!/bin/sh
+# without arguments: the thread list (the chooser saves one after a launch that came back with CPU1-NOT-PARKED)
+[ $# = 0 ] && { echo pidin >> /tmp/chooser-test/s/calls; echo "     pid tid name               prio STATE       Blocked"; echo "       1   1 procnto-smp-instr    0f READY"; exit 0; }
 echo "CPU:ARM Release:8.0.0 FreeMem:1311MB/2048MB BootTime:$(cat /tmp/chooser-test/s/boottime 2>/dev/null || echo Dec_06_03:00:00_KST_2026)"
 EOF
 	# virtual clock: sleep advances the value of date -t by its argument and really sleeps only 0.02 s
@@ -89,15 +88,12 @@ f=/tmp/chooser-test/s/epoch
 n=${1:-1}; n=${n%%.*}; case $n in "" | *[!0-9]*) n=1 ;; esac
 e=$(cat $f 2>/dev/null || echo 1765000000)
 echo $((e + n)) > $f.$$ && mv $f.$$ $f
-# a stand-in service that answers within the sleep (deterministic): s/sleep_hook, when a test leaves one
-[ -x /tmp/chooser-test/s/sleep_hook ] && /tmp/chooser-test/s/sleep_hook
 exec /bin/sleep 0.02
 EOF
 	cat > "$T/bin/pathtrust" <<'EOF'
 #!/bin/sh
 echo "pathtrust $*" >> /tmp/chooser-test/s/calls
-# untrusted: nothing is trusted; untrusted.paths: the paths listed (one per line) are not
-[ "${1:-}" = -t ] && { [ -f /tmp/chooser-test/s/untrusted ] && exit 1; grep -qx -- "${2:-}" /tmp/chooser-test/s/untrusted.paths 2>/dev/null && exit 1; exit 0; }
+[ "${1:-}" = -t ] && { [ -f /tmp/chooser-test/s/untrusted ] && exit 1; exit 0; }
 exit 0
 EOF
 	cat > "$T/bin/watchdog" <<'EOF'
@@ -121,7 +117,7 @@ EOF
 #!/bin/sh
 S=/tmp/chooser-test/s
 case "$1" in
-peek) if [ -s $S/panel_plan ]; then v=$(sed -n 1p $S/panel_plan); [ "$(wc -l < $S/panel_plan)" -gt 1 ] && sed -i 1d $S/panel_plan; else v=$(cat $S/panel 2>/dev/null || echo 0x00000003); fi; echo "PHYSMEM map-ro pa=0x00801614 len=0x4 calling"; echo "PHYSMEM rd 0x00801614 peek = $v"; echo "PHYSMEM RESULT rc=0 PEEK-OK" ;;
+peek) v=$(cat $S/panel 2>/dev/null || echo 0x00000003); echo "PHYSMEM map-ro pa=0x00801614 len=0x4 calling"; echo "PHYSMEM rd 0x00801614 peek = $v"; echo "PHYSMEM RESULT rc=0 PEEK-OK" ;;
 ssbi) if [ "$(cat $S/wd 2>/dev/null)" = off ]; then v=0x46; else v=0xc6; fi; echo "PHYSMEM ssbi 0x2b1 reg = $v status=0"; echo "PHYSMEM RESULT rc=0 SSBI-OK" ;;
 esac
 EOF
@@ -140,7 +136,6 @@ EOF
 #!/bin/sh
 S=/tmp/chooser-test/s
 echo "tzwdt-state $*" >> $S/calls
-[ "$1" = --verified-h ] && shift 2
 pop() { # print the first line of the plan file and remove it (the last line stays)
 	l=$(sed -n 1p "$1"); n=$(wc -l < "$1"); [ "$n" -gt 1 ] && sed -i 1d "$1"; echo "$l"
 }
@@ -152,7 +147,7 @@ status)
 	echo "TZWDT RESULT rc=0 WDT-ACTIVE token=$2" ;;
 export)
 	set -- "$2" $(pop $S/export_plan)
-	( umask 077; echo "counter=0x1" > "$1"; echo "h=$(printf '%064d' 5)" >> "$1" )
+	( umask 077; echo "counter=0x1" > "$1"; echo "h=00" >> "$1" )
 	echo "TZWDT export file=$1 counter=0xc6222fa8 H=0011223344556677 tokens=16 first=0xc6222fa9 last=0xc6222fb8 left_s=$2.050"
 	echo "TZWDT RESULT rc=0 EXPORTED token=$3" ;;
 esac
@@ -173,6 +168,15 @@ case "$*" in
 handoff*)
 	echo "LAUNCHED" >> $S/calls
 	if [ -f $S/launch_refuse ]; then echo "LOADER RESULT rc=3 $(cat $S/launch_refuse)"; exit 3; fi
+	# launch_plan: one line per launch, top down (the last line stays): GO, or a result the loader comes back with after
+	# its last look (it prints the time left then; launch_left_ms is that figure)
+	if [ -f $S/launch_plan ]; then
+		r=$(pop $S/launch_plan)
+		if [ "$r" != GO ]; then
+			echo "LOADER handoff tz last look: /proc/1703977/as counter 0x000001a4 (export 0x000001a4) next stock pet in $(cat $S/launch_left_ms 2>/dev/null || echo 466000) ms (needs 420 s) 13 s since the export q20z block pa=0xbff7b400 written, read back differing_bytes=0: OK"
+			echo "LOADER RESULT rc=3 $r"; exit 3
+		fi
+	fi
 	kill -9 $PPID; exit 0 ;;
 info*) [ -f $S/tamper_info ] && echo x >> /tmp/chooser-test/addon/state/boot.bundle; echo "LOADER RESULT rc=0 OK"; exit 0 ;;
 *) echo "LOADER RESULT rc=0 OK"; exit 0 ;;
@@ -201,10 +205,6 @@ EOF
 	{ echo "[n]@state"; echo "CurrentBrightness:n:10.732"; } > "$T/pps/display"
 	navst notLocked
 	: > "$T/pps/navc"
-	# Development Mode off, as after every BB10 restart; the control object receives commands
-	devmode_obj false; : > "$T/pps/devc"
-	# coreServices2's shutdown service (restart)
-	: > "$T/pps/shutc"
 	# app channel: request is a FIFO (blocking read), status is a file
 	mkfifo "$T/ch/request"; : > "$T/ch/status"
 	# card: a 4 GiB sparse file with A02Q at offset 440 of the first sector (the disk signature the SD card tool writes). The prefetch cat takes a few seconds
@@ -218,92 +218,49 @@ battery() { # the battery object as it is on a phone (/pps/services/BattMgr/stat
 	{ echo "@status"; echo "BatteryInfo:json:{\"BatteryState\":\"READY\",\"BatteryStatus\":{\"BatteryPresent\":\"YES\",\"BatteryId\":346,\"StateOfBattery\":\"OK\",\"StateOfCharge\":$1,\"StateOfHealth\":91}}"; } > "$T/pps/battery.t"
 	mv "$T/pps/battery.t" "$T/pps/battery"
 }
-devmode_obj() { # Development Mode state object as coreServices2 writes it. $1 = true|false
-	{ echo "@devmode"; echo "[n]debug_token_installed:b:false"; echo "[n]dev_mode_enabled:b:$1"; echo "[n]dev_mode_expiration::10d"; echo "[n]dev_mode_waiting:b:true"; } > "$T/pps/devmode.t"
-	mv "$T/pps/devmode.t" "$T/pps/devmode"
-}
-# stand-in for coreServices2's devmode service: at each virtual sleep, an enable command in the control object switches it on
-devmode_service() {
-	cat > "$S/sleep_hook" <<'EOF'
-#!/bin/sh
-T=/tmp/chooser-test
-grep -q '^msg::enable$' $T/pps/devc 2>/dev/null || exit 0
-grep -q 'dev_mode_enabled:b:true' $T/pps/devmode && exit 0
-sed 's/dev_mode_enabled:b:false/dev_mode_enabled:b:true/' $T/pps/devmode > $T/pps/devmode.t && mv $T/pps/devmode.t $T/pps/devmode
-echo "devmode enabled" >> /tmp/chooser-test/s/calls
-EOF
-	chmod 755 "$S/sleep_hook"
-}
 navst() { # lock state object. No argument = no attribute (unknown)
 	{ echo "@state"; echo "backlightTimeoutSeconds::30"; if [ -n "${1:-}" ]; then echo "[n]isDeviceLocked::$1"; fi; } > "$T/pps/navst.t"
 	mv "$T/pps/navst.t" "$T/pps/navst"
 }
-# storage=emmc. The map lines as emmc-map prints them between MAP BEGIN and MAP END (the format of bb10/emmc-map/README.md;
-# the boot chooser compares bytes, so the crc32 value is not computed here). $1 = eMMC sector of vendor.img's extent (line 8)
-# $2 = marker: the map of an installation with the marker file (a fifth file, 1 MiB)
-emmc_map_text() {
-	echo "BB2DROID-EMMC-MAP 1"
-	echo "device /dev/emmc/user0 offset 2883584 size 27893760"
-	for f in system vendor userdata firmware; do echo "file $f.img bytes 4096 inplace 1"; done
-	[ "${2:-}" = marker ] && echo "file marker.img bytes 1048576 inplace 1"
-	echo "extent system.img 0 19398656 8"
-	echo "extent vendor.img 0 $1 8"
-	echo "extent userdata.img 0 19660800 8"
-	echo "extent firmware.img 0 19791872 8"
-	[ "${2:-}" = marker ] && echo "extent marker.img 0 19922944 2048"
-	echo "crc32 85f78a8c"
+# Android after a boot: its helper answers the attempt marker on the card folder, with the key file given. What is moved:
+# the key file, the mount point, /proc/mounts (one line: the partition mounted read-write), the kernel log, setprop.
+android_boot_ok() { # key file -> $T/android/props (vendor.q20.boot_ok=<state>), $T/android/kmsg, $T/android/out
+	rm -rf "$T/android"; mkdir -p "$T/android/bin"
+	sed -e "s|/data/vendor/q20-marker/marker.key|$1|g" -e "s|/mnt/vendor/q20-card|$T/sdmnt|g" -e "s|/dev/block/mmcblk0p1|$T/p1|g" \
+		-e "s|/proc/mounts|$T/android/mounts|g" -e "s|> /dev/kmsg|>> $T/android/kmsg|g" "$AQ" > "$T/android/q20-boot.sh"
+	echo "$T/p1 $T/sdmnt vfat rw,nosuid,nodev,noexec 0 0" > "$T/android/mounts"
+	printf '#!/bin/sh\necho "$1=$2" >> %s/android/props\n' "$T" > "$T/android/bin/setprop"
+	chmod 755 "$T/android/bin/setprop"
+	PATH="$T/android/bin:$PATH" mksh "$T/android/q20-boot.sh" boot-ok > "$T/android/out" 2>&1
 }
-# one line at the start of a sector of marker.img, zero bytes after it (as Android writes a marker: q20-boot.sh marker)
-mslot() { # sector line
-	{ printf '%s\n' "$2"; head -c $((511 - ${#2})) /dev/zero; } | dd of="$T/emmc/marker.img" bs=512 seek="$1" count=1 conv=notrunc 2>/dev/null
+next_power_on() { # name: the same phone at its next boot
+	# The reader of the card of the boot before is gone with that boot. The stand-in card is made again as setup makes it:
+	# a second or third read of the same file sometimes ended within the prefetch pause here ("SD card read stopped at
+	# once"), and with a new file it did not. Why was not looked into.
+	pkill -f "cat $T/sd0" 2>/dev/null
+	rm -f "$T/sd0"; truncate -s 4G "$T/sd0"
+	printf 'A02Q' | dd of="$T/sd0" bs=1 seek=440 conv=notrunc 2>/dev/null
+	: > "$S/calls"; : > "$T/mock/req"; echo "$1" > "$S/boottime"
 }
-newnonce() { head -c 32 /dev/urandom | sha256sum | awk '{print $1}'; }
-# The phone as the installer leaves it for storage=emmc: the four image files, data/emmc-map, state/emmc.map (0600) and both in
-# data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
-# The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
-# without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow. $S/emmc_delay: the first
-# call (the boot flow's map, made in the background) ends only once the virtual clock has moved on that many seconds; with
-# $S/emmc_delay_calls the first that many calls do.
-# emmc_setup marker: an installation with the marker file: marker.img as the installer makes it (the header with the key of
-# state/marker.key, zero bytes to 1 MiB) and in the map.
-emmc_setup() {
-	mkdir -p "$T/emmc"
-	for f in system vendor userdata firmware; do head -c 4096 /dev/urandom > "$T/emmc/$f.img"; done
-	if [ "${1:-}" = marker ]; then
-		head -c 1048576 /dev/zero > "$T/emmc/marker.img"
-		{ echo "bb2droid-marker 1"; echo "key $(cat "$R/marker.key")"; } | dd of="$T/emmc/marker.img" conv=notrunc 2>/dev/null
-	fi
-	cat > "$T/addon/data/emmc-map" <<'EOF'
-#!/bin/sh
-S=/tmp/chooser-test/s
-echo "emmc-map $*" >> $S/calls
-n=$(( $(cat $S/emmc_n 2>/dev/null || echo 0) + 1 )); echo $n > $S/emmc_n
-if [ "$n" -le "$(cat $S/emmc_delay_calls 2>/dev/null || echo 1)" ] && [ -f $S/emmc_delay ]; then
-	t0=$(cat $S/epoch); d=$(cat $S/emmc_delay); k=0
-	while [ "$(cat $S/epoch)" -lt $((t0 + d)) ] && [ $k -lt 3000 ]; do /bin/sleep 0.01; k=$((k + 1)); done
-fi
-echo "EMMCMAP begin v1 cmd=map"
-for a in "$@"; do case $a in /*) [ -f "$a" ] || { echo "EMMCMAP open file=$a errno=2"; echo "EMMCMAP RESULT rc=2 no map"; exit 2; } ;; esac; done
-rc=$(cat $S/emmc_rc 2>/dev/null || echo 0)
-[ "$rc" = 0 ] || { echo "EMMCMAP devctl DCMD_FSYS_MAP_OFFSET errno=5"; echo "EMMCMAP RESULT rc=$rc no map"; exit $rc; }
-m=$S/emmc_now
-[ -f $S/emmc_later ] && [ "$n" -ge "$(cat $S/emmc_change_at)" ] && m=$S/emmc_later
-echo "EMMCMAP device /dev/emmc/user0 offset 2883584"
-if [ ! -f $S/emmc_nomap ]; then echo "MAP BEGIN"; cat $m; echo "MAP END"; fi
-echo "EMMCMAP RESULT rc=0 map"
-EOF
-	chmod 755 "$T/addon/data/emmc-map"
-	emmc_map_text 19529728 "${1:-}" > "$S/emmc_now"
-	cp "$S/emmc_now" "$R/emmc.map"; chmod 600 "$R/emmc.map"
-	echo "storage=emmc" >> "$R/settings"
-	rm -f "$T/sd0"
-	mk_sums
+as_installed() { # the settings a new installation has (settings.example as it is); only the settle pause is taken out
+	cat /w/settings.example > "$R/settings"; echo "settle_s=0" >> "$R/settings"; chmod 600 "$R/settings"
 }
-EMMC_CMD="emmc-map --offset 2883584 map $T/emmc/system.img $T/emmc/vendor.img $T/emmc/userdata.img $T/emmc/firmware.img"
-EMMC_CMD5="$EMMC_CMD $T/emmc/marker.img"
-# line number of the last line with the first string comes after the first line with the second one
-last_after() { # description file last-of first-of
-	if awk -v a="$3" -v b="$4" 'index($0, a) { la = NR } index($0, b) && !lb { lb = NR } END { exit !(la && lb && la > lb) }' "$2"; then ok "$1"; else bad "$1 (last $3 not after $4)"; fi
+no_android_at_boot() { # what a boot with boot_dialog=0 must look like, whatever else the settings say
+	check "result: BB10, no chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
+	[ ! -s "$T/mock/req" ] && ok "nothing sent to the dialog service (no chooser, no toast, no notice)" || bad "something was sent to the dialog service: $(head -c 120 "$T/mock/req")"
+	[ ! -s "$S/calls" ] && ok "no tool was run (no pathtrust query, loader, reservation, TrustZone read, watchdog)" || bad "tools were run: $(head -c 200 "$S/calls")"
+	check_not "the Android path was not entered" "$T/out" "step info begin"
+	check_not "no lock wait" "$T/out" "lock state:"
+	check_not "no preflight" "$T/out" "preflight:"
+	check_not "nothing launched from the navigator" "$T/pps/navc" "msg::"
+	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "an attempt record was written"
+	[ ! -f "$R/run.pid" ] && ok "run.pid deleted (the app can start Android)" || bad "run.pid left"
+	check "the flow ended by itself" "$T/out" "^rc=0$"
+}
+armed_once_tested() { # armed=1 with the record of the loader self-tests, as after a first real start
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
 }
 # Android after a boot: its helper answers the attempt marker on the card folder, with the key file given. What is moved:
 # the key file, the mount point, /proc/mounts (one line: the partition mounted read-write), the kernel log, setprop.
@@ -419,13 +376,16 @@ responder() {
 }
 plan() { printf '%s\n' "$@" >> "$T/mock/plan"; }
 
+# several launches in one run read the card several times: a card large enough that no read ends while the test looks
+# (the second read of the 4 GiB file of setup takes a fraction of a second on a fast host)
+long_card() { truncate -s 256G "$T/sd0"; }
 run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_TEST=1 BB2DROID_CHOOSER_PATH="$T/bin:/usr/bin:/bin" BB2DROID_CHOOSER_A="$T/addon" BB2DROID_CHOOSER_S="$R" BB2DROID_CHOOSER_RUNDIR="$T/rundir"
 	export BB2DROID_CHOOSER_DLGMOCK="$T/mock" BB2DROID_CHOOSER_NAVC="$T/pps/navc" BB2DROID_CHOOSER_NAVST="$T/pps/navst" BB2DROID_CHOOSER_BTN="$T/pps/buttons" BB2DROID_CHOOSER_BATT="$T/pps/battery"
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
 	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
-	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc" BB2DROID_CHOOSER_DEVMODE="$T/pps/devmode" BB2DROID_CHOOSER_DEVC="$T/pps/devc" BB2DROID_CHOOSER_SHUTC="$T/pps/shutc"
+	export BB2DROID_CHOOSER_HOOKC="$HC"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
 	export RESP_LOCK_ON_CHOICE="${RESP_LOCK_ON_CHOICE:-0}"
 	# the phone's sh is the QNX ksh: child calls (serve -> sh boot-chooser.sh go app) must run under the shell being tested too
@@ -951,6 +911,138 @@ for SH in $SHELLS; do
 	order "launch -> watchdog -e" "$S/calls" "LAUNCHED" "watchdog -e 4"
 	eqv "fails restored" 0 "$(val "$R/fails")"
 	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	teardown
+
+	fi
+	if want S57; then
+	echo "== $SH S57: armed=1, the launch comes back with CPU1-NOT-PARKED once -> launched again in the same window -> gone"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	{ echo "HANDOFF-ABORTED-CPU1-NOT-PARKED"; echo "GO"; } > "$S/launch_plan"
+	run_boot $SH
+	eqv "two launches" 2 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "the first launch is announced as attempt 1 of 3" "$T/out" "(attempt 1 of at most 3)"
+	check "the retry is announced with the time left" "$T/out" "LAUNCH-RETRY 1 of 2: CPU1 did not park in time and nothing was switched. 46[0-9] s are left"
+	check "the second launch is announced as attempt 2 of 3" "$T/out" "(attempt 2 of at most 3)"
+	eqv "one export: the same watchdog window" 1 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	eqv "one dry run" 1 "$(grep -c 'handoff-loader --dry handoff' "$S/calls")"
+	eqv "the sha256 recheck ran before each launch" 2 "$(grep -c 'recheck OK(launch)' "$T/out")"
+	eqv "the watchdog was paused before each launch" 2 "$(grep -c 'watchdog -d 4' "$S/calls")"
+	eqv "and restored once, after the launch that came back" 1 "$(grep -c 'watchdog -e 4' "$S/calls")"
+	eqv "the card marker was written before each launch" 2 "$(grep -c 'card: wrote B2DTRY.TXT' "$T/out")"
+	order "came back -> watchdog restored -> thread list -> paused again -> second launch" "$S/calls" "watchdog -e 4" "^pidin$"
+	[ "$(grep -n '^LAUNCHED' "$S/calls" | tail -1 | cut -d: -f1)" -gt "$(grep -n 'watchdog -d 4' "$S/calls" | tail -1 | cut -d: -f1)" ] && ok "the second launch came after the second watchdog pause" || bad "order of the second pause and the second launch"
+	eqv "one thread list" 1 "$(grep -c '^pidin$' "$S/calls")"
+	check "thread list saved" "$R/pidin-not-parked.txt" "procnto"
+	eqv "fails=1: the two launches are one attempt" 1 "$(val "$R/fails")"
+	check "attempt stage=launch" "$R/attempt" "^stage=launch"
+	check "attempt: fails_before=0" "$R/attempt" "^fails_before=0"
+	N57=$(awk -F= '$1 == "nonce" { print $2 }' "$R/attempt")
+	check "the card marker has the attempt's one nonce" "$T/sdmnt/B2DTRY.TXT" "b2dtry v1 n=$N57"
+	eqv "one line in the card marker" 1 "$(wc -l < "$T/sdmnt/B2DTRY.TXT" | awk '{print $1}')"
+	check "history: the retry" "$R/history" "launch-retry 1 of 2 left_s=46[0-9]"
+	eqv "history: two launch lines" 2 "$(grep -c ' launch bundle=' "$R/history")"
+	echo "== $SH S57b: next boot with Android's success marker for that nonce -> fails 0"
+	echo "b2dok v1 n=$N57 t=$(token ok "$N57")" > "$T/sdmnt/B2DOK.TXT"
+	next_power_on boot2; RESP_CHOICE=bbos
+	run_boot $SH
+	check "success verdict (token)" "$T/out" "android-ok (card marker, token verified)"
+	eqv "fails=0" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S58; then
+	echo "== $SH S58: the launch comes back with CPU1-NOT-PARKED every time -> two more launches, then stopped; fails restored"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"
+	run_boot $SH
+	eqv "three launches" 3 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "second retry announced" "$T/out" "LAUNCH-RETRY 2 of 2"
+	check_not "no third retry" "$T/out" "LAUNCH-RETRY 3"
+	check "why it stopped" "$T/out" "no further launch: CPU1 not parked in 3 launches"
+	check "stopped with the loader's result" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED"
+	check "notice: nothing was switched" "$T/mock/req" "The second processor core was not ready in time. Nothing was switched."
+	eqv "the sha256 recheck ran before each launch" 3 "$(grep -c 'recheck OK(launch)' "$T/out")"
+	eqv "watchdog paused three times" 3 "$(grep -c 'watchdog -d 4' "$S/calls")"
+	eqv "and restored three times" 3 "$(grep -c 'watchdog -e 4' "$S/calls")"
+	eqv "three thread lists (one file, overwritten)" 3 "$(grep -c '^pidin$' "$S/calls")"
+	eqv "one export" 1 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	eqv "fails restored (0): a back-out that changed nothing is no failed attempt" 0 "$(val "$R/fails")"
+	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	check "watchdog on at the end" "$S/wd" "on"
+	teardown
+	echo "== $SH S58b: launch_retries=0 -> stopped after the first launch, as before"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "launch_retries=0" >> "$R/settings"
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check "stopped" "$T/out" "ANDROID-ABORT: loader refused or failed"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S59; then
+	echo "== $SH S59: CPU1-NOT-PARKED with too little of the watchdog window left -> no second launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"; echo 427000 > "$S/launch_left_ms"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check "why: the time left against what a launch needs" "$T/out" "no further launch: CPU1 not parked, and 42[0-3] s are left of the watchdog window (another launch needs 425)"
+	check "stopped with the loader's result" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED"
+	check "thread list saved all the same" "$R/pidin-not-parked.txt" "procnto"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	teardown
+	echo "== $SH S59b: the loader's output has no time left (no last look line) -> no second launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_refuse"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "why: unknown" "$T/out" "an unknown number of s are left"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S60; then
+	echo "== $SH S60: only CPU1-NOT-PARKED is retried: another back-out (CPU1-NOT-IN-STUB) stops at once; a retry refused for the time left goes the way of a first launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-IN-STUB" > "$S/launch_plan"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check_not "no thread list" "$S/calls" "^pidin$"
+	check "stopped" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "tz_cycles=1" >> "$R/settings"
+	{ echo "HANDOFF-ABORTED-CPU1-NOT-PARKED"; echo "REFUSED-TZ-LEFT"; } > "$S/launch_plan"
+	run_boot $SH
+	eqv "two launches" 2 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "the loader's refusal of the second stops it (tz_cycles=1)" "$T/out" "ANDROID-ABORT: loader refused: LOADER RESULT rc=3 REFUSED-TZ-LEFT"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	check "watchdog on at the end" "$S/wd" "on"
+	teardown
+	echo "== $SH S60b: loader_prio=20 -> --prio 20 on the dry run and on the launch; without the key neither has it"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "loader_prio=20" >> "$R/settings"
+	run_boot $SH
+	check "dry run with --prio 20" "$S/calls" "handoff-loader --dry handoff .*--min-left-s 0 --prio 20$"
+	check "launch with --prio 20" "$S/calls" "^handoff-loader handoff .*--min-left-s 420 --prio 20$"
+	teardown
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "loader_prio=5" >> "$R/settings"
+	run_boot $SH
+	check "a level outside 11..20 is rejected" "$T/out" "config: rejected values (defaults used): loader_prio=5"
+	check_not "no --prio without an accepted level" "$S/calls" "--prio"
+	check "launch as before" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
 	teardown
 
 	fi
@@ -1545,342 +1637,8 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
-	if want S60; then
-	echo "== $SH S60: storage=emmc, timeout -> Android: full rehearsal without a card; the map is made and compared in the preflight and at the rehearsal's end, the check and dry-run rechecks compare the sha256 values"
-	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	echo "bbos" > "$T/sdmnt/B2DNEXT.TXT"
-	run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "storage in the config line" "$T/out" "storage=emmc"
-	check "emmc-map called with the offset and the four files in order" "$S/calls" "^$EMMC_CMD$"
-	eqv "map made 2 times (preflight, rehearsal launch)" 2 "$(grep -c '^emmc-map ' "$S/calls")"
-	check "check recheck: sha256 only" "$T/out" "recheck OK(check): bundle and handoff-loader sha256, emmc-map and emmc.map sha256 (the map itself right before the launch)"
-	check "dry-run recheck: sha256 only" "$T/out" "recheck OK(dry): bundle and handoff-loader sha256, emmc-map and emmc.map sha256 (the map itself right before the launch)"
-	order "map compared before the first handoff-loader step" "$S/calls" "^emmc-map " "^handoff-loader "
-	last_after "map compared again after the dry run" "$S/calls" "emmc-map " "handoff-loader --dry handoff"
-	check "recheck names the map" "$T/out" "recheck OK(rehearsal-launch): bundle and handoff-loader sha256, emmc-map and emmc.map sha256, map of the image files unchanged"
-	check "card markers not used" "$T/out" "card markers not used (storage=emmc: no card)"
-	[ -f "$T/sdmnt/B2DNEXT.TXT" ] && ok "B2DNEXT.TXT on the card neither read nor deleted" || bad "B2DNEXT.TXT was taken"
-	check_not "no card reason" "$T/out" "SD card"
-	check "verdict recorded for the app" "$R/emmc.check" "^ok sum=$(awk -F= '$1 == "emmc.map" { print $2 }' "$T/addon/data/sums") "
-	[ ! -f "$R/emmc.map.now" ] && ok "no emmc.map.now after a match" || bad "emmc.map.now left"
-	eqv "fails restored (0)" 0 "$(val "$R/fails")"
-	check "flow log names the map" "$T/ch/status" "Tools, kernel bundle and the map of the internal storage verified"
-	teardown
-
-	echo "== $SH S60b: storage=emmc, armed=1 -> launch: the map is compared after the watchdog pause, right before the loader; nothing on the card"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "armed=1" >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	run_boot $SH
-	check "launch" "$S/calls" "LAUNCHED"
-	check "recheck just before the launch" "$T/out" "recheck OK(launch): bundle and handoff-loader sha256, emmc-map and emmc.map sha256"
-	last_after "last map after watchdog -d 4" "$S/calls" "emmc-map " "watchdog -d 4"
-	awk '/^emmc-map / { l = NR } /^LAUNCHED/ { c = NR } END { exit !(l && c && l < c) }' "$S/calls" && ok "map compared before the loader is called" || bad "no map before the launch"
-	[ ! -f "$T/sdmnt/B2DTRY.TXT" ] && ok "no B2DTRY.TXT written" || bad "B2DTRY.TXT written"
-	check "launch result names the map" "$R/last" "storage=emmc map=$(awk -F= '$1 == "emmc.map" { print $2 }' "$T/addon/data/sums")"
-	check "attempt stage=launch" "$R/attempt" "^stage=launch"
-	eqv "fails=1 (raised before the launch)" 1 "$(val "$R/fails")"
-	N60=$(awk -F= '$1 == "nonce" { print $2 }' "$R/attempt")
-	echo "== $SH S60c: next boot with storage=emmc: a valid B2DOK.TXT on a card is not used; the attempt record still counts (quick failure)"
-	echo "b2dok v1 n=$N60 t=$(token ok "$N60")" > "$T/sdmnt/B2DOK.TXT"
-	RESP_CHOICE=none; : > "$S/calls"; : > "$T/mock/req"
-	run_boot $SH
-	check "quick failure verdict" "$T/out" "quick-fail"
-	check_not "no success from the card" "$T/out" "android-ok"
-	[ -f "$T/sdmnt/B2DOK.TXT" ] && ok "B2DOK.TXT not touched" || bad "B2DOK.TXT deleted"
-	eqv "fails kept (1)" 1 "$(val "$R/fails")"
-	check "question timeout -> bbos" "$T/out" "choice: bbos (how=timeout"
-	teardown
-
-	fi
-	if want S61; then
-	echo "== $SH S61: storage=emmc, one extent line differs -> refused in the preflight, nothing changed"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	emmc_map_text 19529736 > "$S/emmc_now"
-	run_boot $SH
-	check "reason in last" "$R/last" "bbos: not ready: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
-	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
-	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
-	check "notice dialog" "$T/mock/req" "id::chooser_info"
-	check_not "no chooser" "$T/mock/req" "chooser_choice"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	check_not "watchdog not touched" "$S/calls" "watchdog "
-	f61=$(val "$R/fails"); eqv "fails not raised (0)" 0 "${f61:-0}"
-	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "attempt record written"
-	check "verdict changed recorded" "$R/emmc.check" "^changed sum="
-	eqv "the new map kept in emmc.map.now" "$(cat "$S/emmc_now")" "$(cat "$R/emmc.map.now" 2>/dev/null)"
-	check "the tool output is in the log" "$T/out" "    MAP BEGIN"
-	echo "== $SH S61b: the same with go (by hand)"
-	: > "$S/calls"
-	CMD=go run_boot $SH
-	check "go stopped" "$T/out" "go stopped: internal storage changed"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	teardown
-
-	echo "== $SH S61c: storage=emmc, armed=1, the layout changes after the dry run -> refused by the recheck right before the launch"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "armed=1" >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	# call 1 is the preflight, call 2 the recheck right before the launch (check and dry run make no map)
-	emmc_map_text 20000000 > "$S/emmc_later"; echo 2 > "$S/emmc_change_at"
-	run_boot $SH
-	check "stopped before the launch" "$T/out" "ANDROID-ABORT: internal storage changed"
-	check "the dry run had passed" "$S/calls" "handoff-loader --dry handoff"
-	check_not "no launch" "$S/calls" "LAUNCHED"
-	check "watchdog restored" "$S/calls" "watchdog -e 4"
-	eqv "fails restored" 0 "$(val "$R/fails")"
-	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
-	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
-	teardown
-
-	fi
-	if want S62; then
-	echo "== $SH S62: storage=emmc, emmc-map fails (rc 2) / succeeds without a map -> refused"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 2 > "$S/emmc_rc"
-	run_boot $SH
-	check "reason" "$R/last" "not ready: internal storage: emmc-map map failed (exit 2, last line: EMMCMAP RESULT rc=2 no map)"
-	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
-	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
-	check_not "no chooser" "$T/mock/req" "chooser_choice"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	check "verdict failed recorded" "$R/emmc.check" "^failed sum="
-	teardown
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	: > "$S/emmc_nomap"
-	run_boot $SH
-	check "no map" "$R/last" "internal storage: emmc-map printed no map"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	teardown
-
-	fi
-	if want S63; then
-	echo "== $SH S63: storage=emmc, an image file missing -> refused before emmc-map runs"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	rm -f "$T/emmc/userdata.img"
-	run_boot $SH
-	check "reason" "$R/last" "internal storage: image file $T/emmc/userdata.img is missing"
-	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	check_not "no chooser" "$T/mock/req" "chooser_choice"
-	teardown
-
-	fi
-	if want S64; then
-	echo "== $SH S64: storage=emmc, emmc-map or emmc.map not matching data/sums, emmc-map not trusted -> refused, emmc-map not run"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "# x" >> "$T/addon/data/emmc-map"
-	run_boot $SH
-	check "emmc-map sha256" "$R/last" "internal storage: tool check failed: emmc-map sha256"
-	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	teardown
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "extent system.img 8 19398664 8" >> "$R/emmc.map"
-	run_boot $SH
-	check "emmc.map sha256" "$R/last" "internal storage: installed map check failed: emmc.map sha256"
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	teardown
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	sed -i '/^emmc\.map=/d' "$T/addon/data/sums"
-	run_boot $SH
-	check "no emmc.map line in sums" "$R/last" "internal storage: installed map check failed: emmc.map has no sha256 in sums"
-	teardown
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "$T/addon/data/emmc-map" > "$S/untrusted.paths"
-	run_boot $SH
-	check "not trusted" "$R/last" "internal storage: tool emmc-map is not trusted"
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	teardown
-
-	fi
-	if want S69; then
-	echo "== $SH S69: storage=emmc, the map made in the background is not done at the preflight -> the dialog first, the verdict after the choice of Android and before any step towards it"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 3 > "$S/emmc_delay"
-	run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "map started in the background" "$T/out" "emmc-map: making the map of the four image files in the background"
-	order "started before the verdict on the last attempt" "$T/out" "making the map of the four image files in the background" " quick="
-	check "preflight without the map's verdict" "$T/out" "preflight: ok=1 (the map of the internal storage is not done yet"
-	order "the dialog before the map's verdict" "$T/out" "chooser: auto=" "emmc-map: the map of the four image files is the installed one"
-	check "toast while waiting" "$T/mock/req" "Checking Android's files on the internal storage."
-	order "the map's verdict before the Android path" "$T/out" "preflight (map): ok=1" "Android path begin"
-	order "map compared before the first handoff-loader step" "$S/calls" "^emmc-map " "^handoff-loader "
-	eqv "map made 2 times (background preflight, rehearsal launch)" 2 "$(grep -c '^emmc-map ' "$S/calls")"
-	check "verdict recorded for the app" "$R/emmc.check" "^ok sum="
-	[ ! -f "$R/.emaprc" ] && [ ! -f "$R/.emappid" ] && ok "no status files of the background map left" || bad "status files left"
-	teardown
-
-	echo "== $SH S69b: the same, the map changed -> the dialog was shown, then refused after the choice: no step towards Android"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 3 > "$S/emmc_delay"
-	emmc_map_text 19529736 > "$S/emmc_now"
-	run_boot $SH
-	check "dialog shown" "$T/mock/req" "id::chooser_choice"
-	check "choice android" "$T/out" "choice: android"
-	check "reason in last" "$R/last" "bbos: not ready: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
-	check "logged" "$T/out" "preflight (map): ok=0 internal storage changed"
-	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
-	check "notice dialog" "$T/mock/req" "id::chooser_info"
-	check_not "no Android path" "$T/out" "Android path begin"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	check_not "watchdog not touched" "$S/calls" "watchdog "
-	f69=$(val "$R/fails"); eqv "fails not raised (0)" 0 "${f69:-0}"
-	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "attempt record written"
-	check "verdict changed recorded" "$R/emmc.check" "^changed sum="
-	teardown
-
-	echo "== $SH S69c: the map not done, BB10 chosen -> BB10 without waiting for the map"
-	setup; emmc_setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	echo 3 > "$S/emmc_delay"
-	run_boot $SH
-	check "choice bbos" "$R/last" "bbos: chosen (button)"
-	check_not "the map's verdict not awaited" "$T/out" "preflight (map)"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	teardown
-
-	echo "== $SH S69d: the map takes 45 s from its start (within the 60 s limit) -> Android"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 45 > "$S/emmc_delay"
-	run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check_not "no second try" "$T/out" "mapping once more"
-	check "verdict ok recorded" "$R/emmc.check" "^ok sum="
-	teardown
-
-	echo "== $SH S69f: the map takes longer than 60 s from its start -> killed, made once more, Android"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 75 > "$S/emmc_delay"
-	run_boot $SH
-	check "second try said" "$T/out" "emmc-map: no map within 60 s (killed, exit 137): mapping once more"
-	check "the second map is the installed one" "$T/out" "emmc-map: the map of the four image files is the installed one"
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	eqv "map made 3 times (background, its second try, rehearsal launch)" 3 "$(grep -c '^emmc-map ' "$S/calls")"
-	check "verdict ok recorded" "$R/emmc.check" "^ok sum="
-	teardown
-
-	echo "== $SH S69g: the map and its second try both take longer than 60 s -> refused after the choice of Android"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo 75 > "$S/emmc_delay"; echo 2 > "$S/emmc_delay_calls"
-	run_boot $SH
-	check "second try said" "$T/out" "mapping once more"
-	check "reason" "$R/last" "bbos: not ready: internal storage: emmc-map map failed (exit 137"
-	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	eqv "map made 2 times" 2 "$(grep -c '^emmc-map ' "$S/calls")"
-	check "verdict failed recorded" "$R/emmc.check" "^failed sum="
-	teardown
-
-	echo "== $SH S69e: boot_dialog=0 -> no map in the background"
-	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "boot_dialog=0" >> "$R/settings"
-	run_boot $SH
-	check "BB10 without the chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
-	check_not "no map" "$S/calls" "^emmc-map "
-	teardown
-
-	fi
-	if want S65; then
-	echo "== $SH S65: storage=sd written out -> the card flow as without the line (markers, card read), no emmc-map"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	echo "storage=sd" >> "$R/settings"
-	run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "recheck as before" "$T/out" "recheck OK(rehearsal-launch): bundle and handoff-loader sha256$"
-	check "card marker read" "$T/out" "card marker B2DNEXT.TXT:"
-	check "flow log: card reading" "$T/ch/status" "Screen on, watchdog paused, SD card reading"
-	check_not "no emmc-map" "$S/calls" "emmc-map"
-	[ ! -f "$R/emmc.check" ] && ok "no emmc.check" || bad "emmc.check written"
-	teardown
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "storage=sd" >> "$R/settings"; rm -f "$T/sd0"
-	run_boot $SH
-	check "no card: the card reason as before" "$R/last" "SD card not found"
-	check "toast as before" "$T/mock/req" "The Android SD card was not found. Staying on BB10."
-	teardown
-
-	fi
-	if want S66; then
-	echo "== $SH S66: an unknown storage value -> refused in the preflight (boot and go), the card is not touched"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "storage=usb" >> "$R/settings"
-	echo "bbos" > "$T/sdmnt/B2DNEXT.TXT"
-	run_boot $SH
-	check "reason" "$R/last" "bbos: not ready: storage setting is not sd or emmc (storage=usb)"
-	check "notice: cause" "$T/mock/req" "The storage setting is not valid."
-	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
-	check_not "no chooser" "$T/mock/req" "chooser_choice"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	[ -f "$T/sdmnt/B2DNEXT.TXT" ] && ok "card marker not taken" || bad "card marker taken"
-	: > "$S/calls"
-	CMD=go run_boot $SH
-	check "go stopped" "$T/out" "go stopped: storage setting is not sd or emmc (storage=usb)"
-	check_not "handoff-loader not called (go)" "$S/calls" "^handoff-loader "
-	CMD=status TMO=20 run_boot $SH
-	check "status names it" "$T/out" "storage: storage setting is not sd or emmc (storage=usb)"
-	teardown
-
-	fi
-	if want S67; then
-	echo "== $SH S67: storage=emmc in status and in the app's info line (card=none, storage and map added; not ready when the map changed or a file is missing)"
-	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	CMD=status TMO=20 run_boot $SH
-	check "status: storage" "$T/out" "storage: emmc (Android's image files in $T/emmc, installed map state/emmc.map; no card, no card markers)"
-	check "status: map OK" "$T/out" "map: OK, unchanged (emmc.map sha256 "
-	check "status: no card line" "$T/out" "card marker key: not used (storage=emmc)"
-	check_not "status: the card is not checked" "$T/out" "card: "
-	check "status rc 0" "$T/out" "rc=0"
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6701 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info after a passed check" "$T/ch/status" "info::fails=0;maxf=2;card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=1;storage=emmc;map=ok"
-	eqv "serve does not run emmc-map" 1 "$(grep -c '^emmc-map ' "$S/calls")"
-	rm -f "$R/disable"
-	emmc_map_text 19529736 > "$S/emmc_now"
-	CMD=status TMO=20 run_boot $SH
-	check "status: map changed" "$T/out" "map: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6702 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info: not ready, map changed" "$T/ch/status" "card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=0;storage=emmc;map=changed"
-	check "readywhy" "$T/ch/status" "readywhy::The map of Android's files on the internal storage changed. Run the installer again from the computer."
-	rm -f "$R/disable"
-	# the installer ran again: a new installed map (another sums value), so the old verdict does not count any more
-	cp "$S/emmc_now" "$R/emmc.map"; mk_sums
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6703 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info: ready, map not checked yet" "$T/ch/status" "ready=1;storage=emmc;map=unchecked"
-	rm -f "$R/disable"
-	rm -f "$T/emmc/firmware.img"
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6704 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info: not ready, file missing" "$T/ch/status" "ready=0;storage=emmc;map=missing"
-	check "readywhy: missing" "$T/ch/status" "readywhy::Android's files on the internal storage are missing. Run the installer again from the computer."
-	na=$(LC_ALL=C tr -d '\000-\177' < "$T/ch/status" | wc -c | awk '{print $1}')
-	eqv "status is ASCII" 0 "$na"
-	teardown
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	echo "storage=usb" >> "$R/settings"
-	req_arg_later 0.3 hello 6705 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info: unknown storage, not ready" "$T/ch/status" "card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=0;storage=unknown"
-	check "readywhy: storage setting" "$T/ch/status" "readywhy::The storage setting is not valid. Run the installer again from the computer."
-	teardown
-
-	fi
-	if want S68; then
-	echo "== $SH S68: export at the pet: tried at once and again each second, no status first (a status first was too late on a phone)"
+	if want S51; then
+	echo "== $SH S51: export at the pet: tried at once and again after a failed try, no status first (a status first was too late on a phone)"
 	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
 	echo "30 MATCH" > "$S/bide_plan"
 	{ echo "29 UNVERIFIED"; echo "478 MATCH"; } > "$S/export_plan"
@@ -1891,7 +1649,7 @@ for SH in $SHELLS; do
 	eqv "one wait" 1 "$(grep -c 'waiting .* for the next stock watchdog pet' "$T/out")"
 	check "exported at the pet" "$T/out" "export rc=0 left_s=478 TZWDT RESULT rc=0 EXPORTED token=MATCH"
 	teardown
-	echo "== $SH S68b: no MATCH in the tries at the pet -> status and the next pet, as before"
+	echo "== $SH S51b: no MATCH in the tries at the pet -> status and the next pet, as before"
 	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
 	{ echo "30 MATCH"; echo "5 UNVERIFIED"; } > "$S/bide_plan"
 	{ echo "29 UNVERIFIED"; echo "477 UNVERIFIED"; echo "476 UNVERIFIED"; echo "475 UNVERIFIED"; echo "474 UNVERIFIED"; echo "473 UNVERIFIED"; echo "477 MATCH"; } > "$S/export_plan"
@@ -1899,424 +1657,6 @@ for SH in $SHELLS; do
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check "said why it went to status" "$T/out" "no export at the pet after 6 tries"
 	eqv "seven exports" 7 "$(grep -c 'tzwdt-state export' "$S/calls")"
-	teardown
-
-	fi
-	if want S70; then
-	echo "== $SH S70: verified_h=1, the buffer still holds the last pet: export at once, no wait, launch with --min-left-s 90; H saved"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	echo "300 MATCH" > "$S/export_plan"
-	run_boot $SH
-	check "early export" "$T/out" "export (early) rc=0 left_s=300 TZWDT RESULT rc=0 EXPORTED token=MATCH"
-	eqv "no status" 0 "$(grep -c 'tzwdt-state status' "$S/calls")"
-	eqv "no wait" 0 "$(grep -c 'for the next stock watchdog pet' "$T/out")"
-	check "launched with the short margin" "$S/calls" "^handoff-loader handoff .*--min-left-s 90$"
-	check_not "no verified-H option after a MATCH" "$S/calls" "accept-verified-h"
-	check "H saved" "$R/tzwdt.h" "^h=[0-9a-f]\{64\}$"
-	teardown
-	echo "== $SH S71: verified_h=1, another TrustZone command in the buffer and an H saved before: VERIFIED-H, the loader gets --accept-verified-h"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	printf 'h=%064d\n' 7 > "$R/tzwdt.h"; chmod 600 "$R/tzwdt.h"
-	echo "300 VERIFIED-H" > "$S/export_plan"
-	run_boot $SH
-	check "export with the saved H" "$S/calls" "^tzwdt-state --verified-h /tmp/chooser-test/addon/state/tzwdt.h export "
-	check "dry run with the option" "$S/calls" "^handoff-loader --dry handoff .*--min-left-s 0 --accept-verified-h$"
-	check "launch with the option" "$S/calls" "^handoff-loader handoff .*--min-left-s 90 --accept-verified-h$"
-	check "the saved H was not replaced by a VERIFIED-H export" "$R/tzwdt.h" "^h=0\{63\}7$"
-	teardown
-	echo "== $SH S72: verified_h=1, the next pet only 100 s away: the pet is waited for, launch with --min-left-s 420"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	{ echo "100 MATCH"; echo "478 MATCH"; } > "$S/export_plan"
-	echo "100 MATCH" > "$S/bide_plan"
-	run_boot $SH
-	check "said why it waits" "$T/out" "no export before the pet"
-	eqv "one wait" 1 "$(grep -c 'for the next stock watchdog pet' "$T/out")"
-	check "launch with the stock margin" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
-	teardown
-	echo "== $SH S73: verified_h=1, VERIFIED-H refused by the dry run (REFUSED-TZ-BUFFER): back to the pet, no second early export"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	printf 'h=%064d\n' 7 > "$R/tzwdt.h"; chmod 600 "$R/tzwdt.h"
-	{ echo "300 VERIFIED-H"; echo "478 MATCH"; } > "$S/export_plan"
-	{ echo "3 REFUSED-TZ-BUFFER"; echo "0 HANDOFF-DRY-OK"; } > "$S/dry_plan"
-	echo "40 UNVERIFIED" > "$S/bide_plan"
-	run_boot $SH
-	check "the refusal was seen" "$T/out" "the dry run did not accept the TrustZone state"
-	eqv "one early export" 1 "$(grep -c 'export (early)' "$T/out")"
-	check "launch with the stock margin, without the option" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
-	teardown
-
-	fi
-	if want S74; then
-	echo "== $SH S74: locked_ok=1, locked at boot -> no wait, automatic start behind the lock screen, the screen read again right before the switch"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	navst screenLocked; echo "locked_ok=1" >> "$R/settings"
-	run_boot $SH
-	check "said so" "$T/out" "locked_ok=1: the phone is locked (screenLocked), going on without waiting"
-	check "config line" "$T/out" "config: locked_ok=1"
-	check_not "no wait for the unlock" "$T/out" "waiting up to"
-	check "automatic chooser" "$T/mock/req" "Starting Android (LineageOS) in"
-	check "countdown ran out -> android" "$T/out" "choice: android (how=timeout"
-	check "screen read right before the switch" "$T/out" "screen right before the switch: panel 0x00000003 (wakes: 0)"
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	teardown
-	echo "== $SH S74b: locked_ok=1, locked during the countdown -> the countdown goes on"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none RESP_LOCK_ON_CHOICE=1
-	echo "locked_ok=1" >> "$R/settings"
-	run_boot $SH
-	check "countdown ran out -> android" "$T/out" "choice: android (how=timeout"
-	check_not "not stopped by the lock" "$T/out" "how=locked"
-	RESP_LOCK_ON_CHOICE=0
-	teardown
-	echo "== $SH S74c: locked_ok=1, lock state unknown -> still no automatic start (asks, timeout -> BB10)"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	navst; echo "locked_ok=1" >> "$R/settings"
-	run_boot $SH
-	check "reason for no automatic start" "$T/mock/req" "the lock state is unknown"
-	check "timeout -> bbos" "$T/out" "choice: bbos (how=timeout"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	teardown
-	echo "== $SH S74d: locked_ok=1, armed, the screen is off right before the switch -> woken again, then the launch"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	navst screenLocked; { echo "locked_ok=1"; echo "armed=1"; } >> "$R/settings"
-	printf '0x00000003\n0x00000003\n0x00000000\n0x00000003\n' > "$S/panel_plan"
-	run_boot $SH
-	check "woken once more" "$T/out" "screen right before the switch: panel 0x00000003 (wakes: 1)"
-	check "launched" "$S/calls" "LAUNCHED"
-	teardown
-	echo "== $SH S74e: locked_ok=1, armed, the screen stays off -> stopped before the launch, watchdog back on"
-	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	navst screenLocked; { echo "locked_ok=1"; echo "armed=1"; } >> "$R/settings"
-	printf '0x00000003\n0x00000003\n0x00000000\n' > "$S/panel_plan"
-	run_boot $SH
-	check "three wakes" "$T/out" "screen right before the switch: panel 0x00000000 after 3 wakes"
-	check "stopped" "$T/out" "ANDROID-ABORT: the screen turned off just before the switch (panel 0x00000000)"
-	check_not "not launched" "$S/calls" "LAUNCHED"
-	check "watchdog restored" "$S/calls" "watchdog -e 4"
-	check "the cause for the user" "$T/mock/req" "The screen turned off before the switch."
-	teardown
-	echo "== $SH S74f: without locked_ok, go over SSH on a locked phone goes on as before (go never looked at the lock), no extra screen read"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	navst screenLocked
-	CMD=go run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check_not "no extra screen read" "$T/out" "screen right before the switch"
-	teardown
-
-	fi
-	if want S75; then
-	echo "== $SH S75: devmode_on=1, Development Mode off after the restart -> one enable command, switched on, the flow goes on"
-	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	echo "devmode_on=1" >> "$R/settings"
-	devmode_service
-	run_boot $SH
-	eqv "the command, as Settings sends it, without a password" "msg::enable|id::bb2droid_devmode|" "$(awk '{ printf "%s|", $0 }' "$T/pps/devc")"
-	check "switched on" "$T/out" "devmode_on=1: Development Mode switched on"
-	check "the service saw it" "$S/calls" "devmode enabled"
-	order "before the chooser" "$T/out" "Development Mode switched on" "chooser: auto="
-	check "the flow went on" "$T/out" "choice: bbos (how=button"
-	teardown
-	echo "== $SH S75b: devmode_on=1, already on -> nothing sent"
-	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	echo "devmode_on=1" >> "$R/settings"
-	devmode_obj true
-	run_boot $SH
-	check "said so" "$T/out" "devmode_on=1: Development Mode is already on"
-	eqv "nothing sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
-	teardown
-	echo "== $SH S75c: devmode_on=1, nobody answers -> logged after 5 s, the flow goes on"
-	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	echo "devmode_on=1" >> "$R/settings"
-	run_boot $SH
-	check "logged" "$T/out" "devmode_on=1: enable sent, but dev_mode_enabled is not true after 5 s (false)"
-	check "the flow went on" "$T/out" "choice: bbos (how=button"
-	teardown
-	echo "== $SH S75d: devmode_on=1 and boot_dialog=0 -> still switched on; without devmode_on nothing is sent"
-	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	{ echo "devmode_on=1"; echo "boot_dialog=0"; } >> "$R/settings"
-	devmode_service
-	run_boot $SH
-	check "switched on" "$T/out" "devmode_on=1: Development Mode switched on"
-	check "no chooser" "$R/last" "no chooser at boot"
-	teardown
-	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-	devmode_service
-	run_boot $SH
-	eqv "default: nothing sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
-	check_not "default: no line" "$T/out" "devmode_on"
-	teardown
-	echo "== $SH S75e: set devmode_on and locked_ok from a root shell (validated); the app may not set them"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	CMD=set ARGS="devmode_on 1" TMO=20 run_boot $SH
-	check "written" "$R/settings" "^devmode_on=1$"
-	CMD=set ARGS="locked_ok 1" TMO=20 run_boot $SH
-	check "locked_ok written" "$R/settings" "^locked_ok=1$"
-	ARGS=
-	CMD=status TMO=20 run_boot $SH
-	check "status shows both" "$T/out" "locked_ok=1 devmode_on=1"
-	echo "devmode_on=2" >> "$R/settings"
-	CMD=status TMO=20 run_boot $SH
-	check "a bad value is rejected" "$T/out" "rejected values (defaults used): devmode_on=2"
-	teardown
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	req_arg_later 0.3 set 7501 "devmode_on=1"
-	req_arg_later 0.5 set 7502 "locked_ok=1"
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "app: devmode_on refused" "$T/out" "setting not accepted: devmode_on=1"
-	check "app: locked_ok refused" "$T/out" "setting not accepted: locked_ok=1"
-	check_not "not written" "$R/settings" "^devmode_on=1$"
-	teardown
-
-	fi
-	if want S76; then
-	echo "== $SH S76: go over SSH, rehearsal passed -> the final notice is a toast, the process and its lock end at once, an armed go can follow"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	e0=$(cat "$S/epoch")
-	CMD=go run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "said so" "$T/out" "final notice as a toast (go over SSH): Rehearsal finished"
-	check "toast" "$T/out" "toast: Rehearsal finished. Every step up to the switch passed"
-	check_not "no notice that waits for OK" "$T/mock/req" '"titleText":"Rehearsal finished"'
-	[ ! -f "$R/run.pid" ] && ok "flow lock released" || bad "run.pid left"
-	e1=$(cat "$S/epoch"); el=$((e1 - e0))
-	[ "$el" -lt 200 ] && ok "ended without the 300 s hold (${el} s of virtual time in all)" || bad "the run took ${el} s of virtual time"
-	echo "armed=1" >> "$R/settings"
-	CMD=go run_boot $SH
-	check "an armed go right after it" "$S/calls" "LAUNCHED"
-	teardown
-	echo "== $SH S76b: go over SSH stopped (cancel file) -> a toast as well; the boot flow keeps its notice dialog"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	echo "200 UNVERIFIED" > "$S/bide_plan"
-	( /bin/sleep 3; : > "$R/cancel" ) &
-	CMD=go run_boot $SH
-	check "stopped" "$T/out" "ANDROID-ABORT: cancelled (cancel-file)"
-	check "toast" "$T/out" "toast: Stayed on BB10. The switch was cancelled."
-	check_not "no notice that waits for OK" "$T/mock/req" '"titleText":"Stayed on BB10"'
-	teardown
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	run_boot $SH
-	check "boot flow: rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "boot flow: the notice dialog as before" "$T/mock/req" '"titleText":"Rehearsal finished"'
-	check_not "boot flow: no toast for it" "$T/out" "final notice as a toast"
-	teardown
-
-	fi
-	if want S77; then
-	echo "== $SH S77: restart -> one shutdown command (reboot, not power off) to coreServices2; refused while a flow runs"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	CMD=restart TMO=20 run_boot $SH
-	eqv "the command" 'msg::shutdown|id::bb2droid_restart|dat:json:{"reason":"bb2droid restart","initiator":"bb2droid","shutdownType":0}|' "$(awk '{ printf "%s|", $0 }' "$T/pps/shutc")"
-	check "said so" "$T/out" "restart: asking BB10 for a clean restart"
-	check "exit 0" "$T/out" "^rc=0$"
-	: > "$T/pps/shutc"
-	/bin/sleep 30 & sp=$!
-	echo "$sp unknown" > "$R/run.pid"
-	CMD=restart TMO=20 run_boot $SH
-	kill $sp 2>/dev/null
-	check "refused" "$T/out" "restart refused: an Android flow is running (pid $sp)"
-	check "exit 1" "$T/out" "^rc=1$"
-	eqv "nothing sent" 0 "$(wc -c < "$T/pps/shutc" | awk '{print $1}')"
-	teardown
-
-	fi
-	if want S78; then
-	echo "== $SH S78: cancel during the final notice's wait -> the process ends, run.pid and the cancel file are gone"
-	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	( n=0; while [ $n -lt 900 ] && ! grep -q "armed=0: rehearsal finished" "$T/out" 2>/dev/null; do /bin/sleep 0.05; n=$((n + 1)); done
-	  /bin/sleep 0.2; : > "$R/cancel" ) &
-	e0=$(cat "$S/epoch")
-	run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check "the notice waited for OK" "$T/mock/req" '"titleText":"Rehearsal finished"'
-	check "cancel ended the wait" "$T/out" "cancel file: the final notice's wait ends"
-	[ ! -f "$R/cancel" ] && ok "the cancel file was taken" || bad "the cancel file is left"
-	[ ! -f "$R/run.pid" ] && ok "run.pid deleted" || bad "run.pid left"
-	echo "== $SH S78b: cancel with no flow running leaves nothing; with a flow running it leaves the file"
-	CMD=cancel TMO=20 run_boot $SH
-	check "said so" "$T/out" "nothing to cancel: no Android flow is running"
-	[ ! -f "$R/cancel" ] && ok "no cancel file" || bad "a cancel file was left"
-	/bin/sleep 30 & sp=$!
-	echo "$sp unknown" > "$R/run.pid"
-	CMD=cancel TMO=20 run_boot $SH
-	kill $sp 2>/dev/null
-	check "left for the flow" "$T/out" "cancel request left"
-	[ -f "$R/cancel" ] && ok "cancel file written" || bad "no cancel file"
-	rm -f "$R/run.pid"
-	echo "== $SH S78c: a cancel file from before never stops the next flow"
-	: > "$R/cancel"
-	CMD=go run_boot $SH
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	check_not "not cancelled" "$T/out" "cancelled (cancel-file)"
-	teardown
-
-	fi
-	if want S80; then
-	echo "== $SH S80: storage=emmc with the marker file, armed=1 -> launch: emmc-map maps the five files; BB10 does not write marker.img"
-	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	echo "armed=1" >> "$R/settings"
-	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
-	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	m0=$(sha "$T/emmc/marker.img")
-	run_boot $SH
-	check "launch" "$S/calls" "LAUNCHED"
-	check "emmc-map called with the five files in order" "$S/calls" "^$EMMC_CMD5$"
-	check_not "never with four files" "$S/calls" "^$EMMC_CMD$"
-	check "the map names the marker file" "$T/out" "the map of the four image files and the marker file is the installed one"
-	check "no marker yet" "$T/out" "internal storage marker (next boot): none"
-	eqv "marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
-	eqv "fails=1 (raised before the launch)" 1 "$(val "$R/fails")"
-	echo "== $SH S80b: next boot: Android's started-fine marker (a new nonce, the right token) -> fails 0, automatic start; its nonce recorded, the file not written"
-	NA=$(newnonce)
-	mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")"
-	m1=$(sha "$T/emmc/marker.img")
-	RESP_CHOICE=bbos; : > "$S/calls"; : > "$T/mock/req"
-	run_boot $SH
-	check "success verdict (token)" "$T/out" "android-ok (marker on the internal storage, token verified)"
-	eqv "fails=0" 0 "$(val "$R/fails")"
-	check "nonce recorded as used" "$R/marker.seen" "^ok=$NA$"
-	eqv "marker.img unchanged by BB10" "$m1" "$(sha "$T/emmc/marker.img")"
-	check_not "automatic start not stopped" "$T/mock/req" "won't start on its own"
-	echo "== $SH S80c: the same marker at a later boot after another launch -> already used: no success (quick failure)"
-	{ echo "stage=launch"; echo "launch_epoch=$(cat "$S/epoch")"; echo "fails_before=0"; echo "nonce=$(newnonce)"; } > "$R/attempt"
-	echo 1 > "$R/fails"
-	RESP_CHOICE=none; : > "$S/calls"; : > "$T/mock/req"
-	run_boot $SH
-	check "said already used" "$T/out" "internal storage marker (started fine): already used"
-	check_not "no success verdict" "$T/out" "android-ok"
-	check "quick failure verdict" "$T/out" "quick-fail"
-	eqv "fails kept (1)" 1 "$(val "$R/fails")"
-	teardown
-
-	fi
-	if want S81; then
-	echo "== $SH S81: a forged started-fine marker is not accepted (wrong token, a token of another purpose, plain text, the last attempt not at the launch, no attempt record)"
-	for kind in wrongtok purpose plain notlaunch norecord; do
-		setup; emmc_setup marker; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-		echo 1 > "$R/fails"
-		NA=$(newnonce)
-		st=launch; [ $kind = notlaunch ] && st=risk:dry
-		[ $kind = norecord ] || { echo "stage=$st"; echo "launch_epoch=1"; echo "nonce=$(newnonce)"; echo "fails_before=0"; } > "$R/attempt"
-		case $kind in
-		wrongtok) mslot 1 "b2dok v1 n=$NA t=$(newnonce)" ;;
-		purpose) mslot 1 "b2dok v1 n=$NA t=$(token next-bbos "$NA")" ;;
-		plain) mslot 1 "ok" ;;
-		notlaunch | norecord) mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")" ;;
-		esac
-		m0=$(sha "$T/emmc/marker.img")
-		run_boot $SH
-		case $kind in
-		wrongtok | purpose) check "$kind: rejected" "$T/out" "internal storage marker (started fine) rejected: token does not match"
-			check "$kind: its nonce recorded (not logged again)" "$R/marker.seen" "^ok=$NA$" ;;
-		plain) check "$kind: rejected" "$T/out" "internal storage marker (started fine) rejected: wrong format" ;;
-		notlaunch) check "$kind: not used" "$T/out" "not used: the last attempt did not reach launch (stage=risk:dry)" ;;
-		norecord) check "$kind: not used" "$T/out" "internal storage marker (started fine) not used: no attempt record"
-			check "$kind: its nonce recorded" "$R/marker.seen" "^ok=$NA$" ;;
-		esac
-		check_not "$kind: no success verdict" "$T/out" "android-ok"
-		[ "$(val "$R/fails")" != 0 ] && ok "$kind: fails not set to 0 ($(val "$R/fails"))" || bad "$kind: fails=0"
-		eqv "$kind: marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
-		teardown
-	done
-
-	fi
-	if want S82; then
-	echo "== $SH S82: Android's next-boot marker (Restart to BB10) -> BB10 without the chooser, once; then the automatic start again"
-	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	NB=$(newnonce)
-	mslot 2 "b2dnext v1 bbos n=$NB t=$(token next-bbos "$NB")"
-	m0=$(sha "$T/emmc/marker.img")
-	run_boot $SH
-	check "marker read" "$T/out" "internal storage marker (next boot): bbos"
-	check "result names it" "$R/last" "bbos: chosen in Android (Restart to BB10 in Android, marker on the internal storage)"
-	check "toast" "$T/mock/req" "Staying on BB10, as chosen in Android."
-	check_not "no chooser" "$T/mock/req" "chooser_choice"
-	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
-	check "nonce recorded as used" "$R/marker.seen" "^next=$NB$"
-	eqv "marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
-	echo "== $SH S82b: the next boot with the same marker -> already used: the chooser and the automatic start (rehearsal)"
-	: > "$S/calls"; : > "$T/mock/req"
-	run_boot $SH
-	check "said already used" "$T/out" "internal storage marker (next boot): already used"
-	check "chooser shown" "$T/mock/req" "chooser_choice"
-	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
-	teardown
-	for kind in wrongtok purpose plain; do
-		echo "== $SH S82c: a forged next-boot marker ($kind) is refused: the chooser runs as usual"
-		setup; emmc_setup marker; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
-		NB=$(newnonce)
-		case $kind in
-		wrongtok) mslot 2 "b2dnext v1 bbos n=$NB t=$(newnonce)" ;;
-		purpose) mslot 2 "b2dnext v1 bbos n=$NB t=$(token ok "$NB")" ;;
-		plain) mslot 2 "bbos" ;;
-		esac
-		run_boot $SH
-		check "$kind: rejected" "$T/out" "internal storage marker (next boot) rejected"
-		check "$kind: none taken" "$T/out" "internal storage marker (next boot): none"
-		check "$kind: chooser shown" "$T/mock/req" "chooser_choice"
-		check_not "$kind: no Android-chosen result" "$R/last" "chosen in Android"
-		teardown
-	done
-
-	fi
-	if want S83; then
-	echo "== $SH S83: the marker file missing -> refused in the preflight; a map that lists another file -> refused; status shows the markers"
-	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	rm -f "$T/emmc/marker.img"
-	run_boot $SH
-	check "reason" "$R/last" "internal storage: image file $T/emmc/marker.img is missing"
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	teardown
-	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
-	sed -i 's/^file marker.img /file other.img /' "$R/emmc.map"; mk_sums
-	run_boot $SH
-	check "another file refused" "$R/last" "internal storage: the installed map lists other files than the four image files and the marker file"
-	check_not "emmc-map not run" "$S/calls" "^emmc-map "
-	teardown
-	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	NA=$(newnonce); mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")"
-	CMD=status TMO=20 run_boot $SH
-	check "status: marker key" "$T/out" "marker key: present (state/marker.key; markers on the internal storage)"
-	check "status: markers" "$T/out" "markers: marker.img header ok; started fine: new; next boot BB10: none"
-	check "status: map OK with five files" "$T/out" "map: OK, unchanged"
-	[ ! -f "$R/marker.seen" ] && ok "status uses no marker" || bad "status recorded a marker"
-	head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$R/marker.key"; chmod 600 "$R/marker.key"
-	CMD=status TMO=20 run_boot $SH
-	check "status: another key" "$T/out" "markers: marker.img header differs from state/marker.key"
-	check "status: the token no longer matches" "$T/out" "started fine: bad (token does not match)"
-	teardown
-	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	CMD=status TMO=20 run_boot $SH
-	check "status: an installation without the marker file" "$T/out" "markers: none (the installed map has no marker.img; the installer makes it)"
-	teardown
-
-	fi
-	if want S84; then
-	echo "== $SH S84: the app's info line with the marker file: map=ok after a check, missing without marker.img"
-	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
-	CMD=status TMO=20 run_boot $SH
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6801 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info after a passed check" "$T/ch/status" "ready=1;storage=emmc;map=ok"
-	rm -f "$R/disable" "$T/emmc/marker.img"
-	: > "$T/ch/status"
-	req_arg_later 0.3 hello 6802 ""
-	stop_serve_later 1.2
-	CMD=serve TMO=20 run_boot $SH
-	check "info without marker.img" "$T/ch/status" "ready=0;storage=emmc;map=missing"
 	teardown
 
 	fi

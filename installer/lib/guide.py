@@ -29,7 +29,7 @@ import shlex
 import sys
 import textwrap
 
-from . import cli, package, release as releaselib, transport
+from . import cli, install, package, release as releaselib, transport
 from .transport import Refusal
 
 ARM = 'sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1'
@@ -116,12 +116,9 @@ class Guide:
     def install_words(self):
         options, words = self.options, ['install', '--release', self.folder, '--flavour', self.flavour]
         for flag, word in ((options.with_autostart, '--with-autostart'), (options.wipe_data, '--wipe-data'),
-                           (options.wipe_android_data, '--wipe-android-data'),
-                           (getattr(options, 'without_gpu_driver', False), '--without-gpu-driver')):
+                           (options.wipe_android_data, '--wipe-android-data')):
             if flag:
                 words.append(word)
-        if getattr(options, 'gpu_driver', None):
-            words += ['--gpu-driver', options.gpu_driver]
         return words + self.extra()
 
     # ---- 1. the release ----
@@ -180,10 +177,10 @@ class Guide:
         """status, then a dry run, until both pass or the user stops. Returns the dry run's outcome or None."""
         for _attempt in range(ATTEMPTS):
             self.heading('The phone (read-only)')
-            if cli.main(['status'] + self.extra(), ui=self.ui) == 0:
+            if cli.main(['status'] + self.extra()) == 0:
                 self.heading('What the installation would do (dry run: nothing is changed)')
                 dry = {}
-                if cli.main(self.install_words() + ['--dry-run'], ui=self.ui, outcome=dry) == 0:
+                if cli.main(self.install_words() + ['--dry-run'], dry) == 0:
                     return dry
             self.say('', 'Fix what is said above, then press Return to look at the phone again,',
                      'or type q and press Return to stop. Nothing was changed.')
@@ -197,11 +194,12 @@ class Guide:
         acted = dry.get('acted', [])
         self.heading('Before you type yes')
         card = 'card' in acted
-        if self.flavour == 'dev' or card:
+        opened = self.release.open_on_usb()
+        if opened or card:
             self.say('The installer stops and asks you to type a phrase, exactly as it shows it:')
-            if self.flavour == 'dev':
-                self.say('  - at the start, because this is the dev flavour:',
-                         '        open to anyone with a cable')
+            if opened:
+                self.say('  - at the start, because this release leaves the phone open on USB:',
+                         '        ' + install.DEV_PHRASE)
             if card and dry.get('phrase'):
                 self.say('  - before it writes the card, the phrase that says what is erased:',
                          '        ' + dry['phrase'])
@@ -238,7 +236,7 @@ class Guide:
         for _attempt in range(ATTEMPTS):
             self.heading('Installing')
             outcome = {}
-            status = cli.main(self.install_words(), ui=self.ui, outcome=outcome)
+            status = cli.main(self.install_words(), outcome)
             written = written or bool(outcome.get('restart'))
             if status == 0 or outcome.get('why') != 'phone-locked':
                 return status, written
@@ -305,9 +303,9 @@ class Guide:
                  '',
                  'This installs bb2droid on a rooted BlackBerry Classic (SQC100-1, BB10 10.3.3.3216) connected to',
                  'this computer by USB. It looks at the phone first and changes nothing until you type yes.')
-        if self.flavour == 'dev':
-            self.say('', 'This is the dev flavour: Android starts with a root shell on the USB port, a debug ramdisk',
-                     'and input logging, so the phone is then open to anyone with a cable. It is for development.')
+        access = install.access_lines(self.flavour, self.release.boot)
+        if access:
+            self.say('', *textwrap.wrap(' '.join(access + ['It is for development.']), 100))
         self.heading('Your SSH key')
         if not self.key():
             return 3

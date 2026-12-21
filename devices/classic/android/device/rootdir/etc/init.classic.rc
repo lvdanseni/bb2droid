@@ -60,7 +60,7 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #                                   the classes of the mainline modules
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
 #                                   default all three are set to 0 after boot
-#   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
+#   androidboot.q20.density=<dpi>   display density. Default 193 (ro.sf.lcd_density in vendor.prop);
 #                                   overridden through qemu.sf.lcd_density
 #   androidboot.q20.stayon=1|0|keep 1 = after boot set stay_on_while_plugged_in=7 and
 #                                   screen_off_timeout to the maximum and send WAKEUP; 0 = put the
@@ -188,9 +188,14 @@ on early-init
 # /vendor/build.prop, which init reads before any action runs. android/hosttest compares the two
 # default values with flavours.json.
 on early-init && property:ro.vendor.q20.flavour=dev
-    # debugfs is world-listable here (0755) for driver debugging.
+    # debugfs for driver debugging, mode 0751 root root: a process that is not root can pass through
+    # the folder but cannot list it. It cannot be 0750: the zygote holds
+    # /sys/kernel/debug/tracing/trace_marker open and every child zygote opens it again by path under
+    # its own uid; with 0750 the WebView zygote aborted at each fork ("Failed open(...trace_marker):
+    # Permission denied", seen on a phone) and every WebView stayed white. What an app may open below
+    # the folder is decided by the SELinux labels (the image enforces from boot) and the files' modes.
     mount debugfs debugfs /sys/kernel/debug
-    chmod 0755 /sys/kernel/debug
+    chmod 0751 /sys/kernel/debug
     setprop vendor.q20.stayon ${ro.boot.q20.stayon:-1}
     setprop vendor.q20.suw ${ro.boot.q20.suw:-skip}
 
@@ -230,6 +235,28 @@ on early-init && property:ro.boot.q20.navbar=1
 on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
 
+# Kernel settings that the kernel configuration of a phone in daily use has anyway
+# (kernel/msm8960/hardened.config) and that every other kernel of this series leaves open. Each
+# line stands alone; a file the kernel does not have is one error line in the log.
+#   dmesg_restrict 1        the kernel log only for readers with CAP_SYSLOG. logd, dumpstate and a
+#                           root shell have it; an app and "adb shell dmesg" as shell do not
+#   suid_dumpable 0         no core dump of a process that changed its user or may not be read (the
+#                           kernel's default, set again so that it does not depend on it)
+#   protected_symlinks 1    a link in a sticky folder everyone may write is followed only by its
+#   protected_hardlinks 1   owner or the folder's; a hard link only to a file one could write.
+#                           Both are in this 3.4 tree (fs/namei.c), off by default
+#   tcp_syncookies 1        only with CONFIG_SYN_COOKIES, which hardened.config adds
+# sysrq needs no line: AOSP's init.rc writes 0 to /proc/sys/kernel/sysrq, and kptr_restrict 2,
+# randomize_va_space 2 and mmap_min_addr 32768 are its work too.
+# The first four files have the type proc_security, which vendor_init may write on this phone only
+# (sepolicy/vendor/vendor_init.te). Read back on a phone on 2026-12-18, protected_hardlinks excepted.
+on init
+    write /proc/sys/kernel/dmesg_restrict 1
+    write /proc/sys/fs/suid_dumpable 0
+    write /proc/sys/fs/protected_symlinks 1
+    write /proc/sys/fs/protected_hardlinks 1
+    write /proc/sys/net/ipv4/tcp_syncookies 1
+
 on init
     # On a kernel with no input device at all, ueventd never has a reason to create /dev/input.
     # Without the directory, EventHub in system_server dies with LOG_ALWAYS_FATAL in
@@ -237,7 +264,7 @@ on init
     # INPUT, INPUT_EVDEV and INPUT_UINPUT; when devices appear, ueventd creates their nodes here.
     mkdir /dev/input 0755 root input
 
-    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop and vendor.prop.
+    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop.
     # build.prop is read when init initialises properties, so bpfloader and netd see the value in
     # time. [flo] sets it here with setprop (init.flo.rc). A ro. property can be written only once,
     # so having both would only add an error to the log.
@@ -276,9 +303,17 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 # Fallback to RAM. When mount_all cannot mount /data (card read-only, p4 damaged, format failed, no
 # device), init would otherwise try to reboot into recovery and hang because there is no misc
 # partition (builtins.cpp reboot_into_recovery), or, with no device, go on booting without /data (on
-# the empty read-only directory of system). data-check verifies /data and, if it is missing, mounts
-# the same tmpfs as data=ram. The data of that boot is lost at reboot. vendor.q20.data_state tells
-# which case applies:
+# the empty read-only directory of system). data-check verifies /data and, if it is missing, asks
+# for the same tmpfs as data=ram: it sets vendor.q20.data_ram to /data, and the mount command after
+# it mounts on the place that property names. init does the mount and not the helper, because the
+# policy lets init mount on /data and forbids it to a helper; and the command is in this action,
+# because an action started by the property would run after post-fs-data had filled /data. When the
+# card is there the property is not set and the tmpfs goes to /dev/q20-data-idle, an empty folder
+# made for this ("on init" below), and is taken away again by the umount: nothing stays mounted,
+# and no command fails on a good boot. On a fallback the umount finds nothing there and fails with
+# one line in the log. init's own post-fs-data action gives the new /data its label (restorecon
+# /data in init.rc). The data of that boot is lost at reboot. Not run on a phone in this form.
+# vendor.q20.data_state tells which case applies:
 #   sd = card p4; ram-fallback = fell back to tmpfs (init had already raised nonencrypted);
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
 #   failed), so the action below raises it instead;
@@ -600,7 +635,8 @@ on property:sys.boot_completed=1 && property:vendor.q20.stayon=0
     start q20-stayon-off
 
 # Skip the setup wizard (default, for the bring-up phase only). At density 320 the wizard's buttons
-# were off screen, and it dates from when there was no input device.
+# were off screen, and it dates from when there was no input device. At the present density, 193,
+# the wizard has not been run.
 # For steps that need the wizard, such as a Google sign-in, use androidboot.q20.suw=run.
 service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
     disabled

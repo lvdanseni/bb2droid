@@ -20,6 +20,23 @@
 > locked phone.
 > **`installer/bb2droid go`, the one command of the [quick start](#quick-start-one-command), has
 > run against the fake phone only.**
+> On that phone on 2026-12-19, with a `dev` release assembled with `hardened.json`: a first
+> installation through the [installer's window](#from-a-window), which runs
+> `installer/bb2droid go`, the one command of the [quick start](#quick-start-one-command). The
+> card was written from the release and the phone's own firmware files, the Boot Chooser app
+> was installed, and Android started and booted to the launcher. Then, twice, `install` with a
+> newer release over that installation: only the 61 MiB that had changed were written, and the
+> Android user data were kept. While the card was written, the USB link dropped when BB10's
+> screen locked; the same command with `--break-lock` went on.
+> On 2026-12-20 that phone ran the present loader and boot chooser: rehearsals and three starts
+> of Android through the boot chooser, with two releases; and one start from the app with the
+> system confirmation dialog (`go_confirm=system`). Twice, with the earlier loader (2026-12-19
+> and 2026-12-20), a start backed out before it switched anything and BB10 went on
+> ([When something fails](#when-something-fails)).
+> **Not yet run on a device:** `--with-autostart` on a
+> phone without a hook, `--wipe-android-data`, `--wipe-data`, the `standard` flavour, stopping
+> before the app on a locked phone, the window and `go` as corrected after that run, and the
+> path on which the installer starts BB10's installer daemon itself.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
 > own build ([building.md](building.md)).
@@ -35,9 +52,10 @@ takes you from a rooted BlackBerry Classic to a running Android, and back.
   every BB10 boot is an option, off by default.
 - Android 12L (LineageOS 19.1) on a microSD card. Restarting Android brings BB10 back.
 
-Android on this phone is not complete. There is no sound, no telephony, no camera and no GPS, and
-the battery is charged without supervision by Android. Read the
-[status table](status.md) before you start.
+Android on this phone is not complete. There is no camera and no GPS. Sound, and in images built
+for it telephony, exist only in `dev` images with the test kernel: no VoLTE, no emergency calls.
+The battery is charged without supervision by Android. Read the [status table](status.md) before
+you start.
 
 ## Risks
 
@@ -55,11 +73,13 @@ Read all of this first.
   phone and BB10 boots again. How the phone recovers from every kind of failed handoff has not
   been characterised.
 - **Android on this phone is not secure.** Test-key signed, SELinux permissive, user data
-  unencrypted on a removable card. See [security.md](security.md). Do not keep data on it that
+  unencrypted on a removable card unless you [encrypt it yourself](#encrypting-your-data-optional).
+  See [security.md](security.md). Do not keep data on it that
   you cannot afford to lose or expose.
 - **Charging.** Android does not control the charger. Do not leave the phone charging unattended
   while Android runs.
-- **No calls while Android runs, emergency calls included.**
+- **No emergency calls while Android runs.** Other calls work only in `dev` images built with
+  telephony, with the test kernel ([Mobile network](#mobile-network-dev-images-with-telephony)).
 
 bb2droid does not write to the phone's boot areas, OS partitions or modem calibration data.
 What it places on the phone is listed in [removal.md](removal.md).
@@ -80,10 +100,8 @@ What it places on the phone is listed in [removal.md](removal.md).
 
 ### A rooted phone
 
-The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Its authors publish the
-autoloader that roots the phone in their Telegram channel, <https://t.me/bb10root>; follow their
-instructions. bb2droid does not include AutoRoot or anything made with it, and neither the
-autoloader nor the channel is this project's.
+The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Follow its own instructions.
+bb2droid does not include AutoRoot or anything made with it.
 
 Notes from rooting the one phone this project was developed on. They are taken from the records
 made at the time. **As performed once, not re-verified**: an already rooted phone cannot be
@@ -154,8 +172,7 @@ the tool's own help and add them here once checked.
 
 - **A computer** with Python 3.8 or later and OpenSSH (`ssh`). Nothing else: the installer uses
   the Python standard library only and needs no Docker. It was written and tested on macOS;
-  Linux should work and is not tested. The same installer also runs in a window, on Linux,
-  Windows and macOS: [installer/gui/README.md](../installer/gui/README.md).
+  Linux should work and is not tested.
 - **A release folder**: the files to install and a `release.json` that lists each with its size
   and SHA-256. See [Step 1](#step-1-get-a-release-folder). A release zip holds one, with the
   installer: see [From a release zip](#from-a-release-zip-macos).
@@ -167,9 +184,6 @@ the tool's own help and add them here once checked.
   The card stays in the phone the whole time: it is written through the phone, never in a card
   reader.
 - **A USB cable** that carries data.
-- **A network connection on the computer, the first time**, for the `standard` flavour: the
-  installer fetches the GPU driver, which no release contains
-  ([The GPU driver](#the-gpu-driver) says from where, and how to install without one).
 - **Your SSH key for the phone's root account**, the one you put on the phone when you rooted
   it. The installer never reads the key file; it passes its path to `ssh`. It never asks for the
   device passcode.
@@ -188,6 +202,10 @@ the tool's own help and add them here once checked.
 does is one of the [steps](#steps) below, and those say for themselves whether they have run on
 a device. Fork: `go` is upstream's (meowingwhitey, upstream commits 18bbe14, d79a666, b0094bb,
 880664d and da87feb); here it also takes the fork's options, `--storage emmc` among them.*
+*Run on a device once, started from the [window](#from-a-window), as a first installation
+(2026-12-19); `go` as corrected after that run has run against the fake phone only. Each thing it
+does is one of the [steps](#steps) below, and those say for themselves whether they have run on
+a device.*
 
 `installer/bb2droid go` takes a prepared phone from "plugged in, BB10 running, unlocked" to
 Android booting: it installs or updates, rehearses a start, arms the boot chooser and starts
@@ -202,6 +220,7 @@ First, once, before the command can do anything:
 2. Put the microSD card into the phone. Copy everything you need off it first
    ([Back up first](#back-up-first)). Not needed with `--storage emmc`, which puts Android on
    the phone's internal storage ([emmc-install.md](emmc-install.md)).
+   ([Back up first](#back-up-first)).
 3. Charge the battery to 30 % or more.
 
 Then, at every run:
@@ -305,6 +324,149 @@ launcher installs on the microSD card; for the internal storage run `installer/b
 a release signed with the public AOSP test keys is named
 `bb2droid-<release>-standard-test-keys.zip` and unpacks to a folder of that name
 ([security.md](security.md), item 1 of the minimum bar).*
+   you and cannot unlock the phone; it waits and goes on by itself.
+
+### The command
+
+```sh
+installer/bb2droid go --dry-run     # everything up to the summary screen; changes nothing
+installer/bb2droid go
+```
+
+Without `--release` it takes the release in the current folder, in its folder `release`, in the
+folder `release` beside the installer (an unzipped release zip), or the newest release folder in
+the current folder, and says which. Nothing is downloaded. The flavour is the release's only one,
+or `standard`; `--flavour` names another. The key is asked for once and remembered
+([Step 2](#step-2-tell-the-installer-where-your-key-is)), or given with `--ssh-key`. The options
+of `install` work here too.
+
+What it does, in this order:
+
+| Stage | What happens |
+|---|---|
+| release | Every file of the release is compared with `release.json` |
+| phone | Waits until the phone answers and is unlocked, and says what to do meanwhile |
+| plan | A dry run of `install`, read-only. Whether this is a first installation or an update is read from the phone and the card |
+| summary | **One screen**: the release, the card and its size, what is ERASED, REPLACED and KEPT, what happens after the installation, and what the release opens on the USB port: for a release with a root shell there or a debug ramdisk, that the phone is then open to anyone with a cable; for a `dev` release without both (the hardened one), that it has neither, and its SELinux mode. `--dry-run` ends here |
+| confirm | On that screen, the only confirmation. See below |
+| install | `install` ([Step 5](#step-5-install)) |
+| restart | When the card was written: you restart and unlock the phone ([Step 6](#step-6-restart-bb10)); the command waits until BB10 has mounted the card's BB10 partition again |
+| rehearsal | While the chooser is in rehearsal mode (`armed=0`): a rehearsal ([Step 7](#step-7-rehearse-then-arm)), up to about 8 minutes |
+| arm | Only after a rehearsal that passed: `armed=1` |
+| start | The chooser's `go`: the handoff, up to about 8 minutes later. BB10 stops |
+| android | A release with a root shell on the USB port (the `dev` flavour as it is built by default): waits for the USB serial port of that shell (up to about 7 minutes after the handoff was seen on a phone) and says how long it took. A release without that shell (the `standard` flavour, and a hardened `dev` release) shows nothing on USB: the command only watches for ten minutes that BB10 does not come back, and you look at the screen |
+
+**What you type.** Every phrase that `install` asks for is still typed by you, once, on the
+summary screen, under the same lines the installer shows for it:
+
+- `update card <size> MiB` for an update: `system` and `vendor` are replaced, the BB10 partition
+  of the card and the Android user data are kept. For an update of the `standard` flavour this
+  is the only thing you type.
+- `erase card <size> MiB` when the whole card is erased, or `erase android data <size> MiB` with
+  `--wipe-android-data`. Erasing always has its own phrase.
+- `open to anyone with a cable`, in addition, for a release that starts Android with a root shell
+  on the USB port or with the debug ramdisk. `release.json` says whether it does (`boot`,
+  written by `tools/release/assemble.py` from the finished boot bundle); for a release from
+  before it said so, this is the `dev` flavour. A `dev` release without both (the hardened
+  one) is not asked for it: the summary says what it is instead.
+- `yes` when no phrase is due (nothing is erased or replaced).
+
+The card step then finds its phrase already typed and does not ask a second time. That holds only
+for a question that asks for exactly the phrase you typed: if the card turns out to need another
+one, the card step asks, as it does in `install`. On a phone that has none of the installer's
+tools yet, the card cannot be read before the installation has begun; the summary says so, and
+the card step stops and asks for its phrase when it gets there. There is no option that answers
+for you.
+
+**When it stops**, it says at which stage, whether the phone is still in BB10 (it is, at every
+stage before the handoff) or how to get back to it, and the command to run again. Nothing about a
+run is kept on the computer except its log: run again, the command reads the phone and goes on
+from what it finds. A finished installation is skipped, a card that BB10 has read again needs no
+restart, an armed chooser needs no rehearsal. If the command waits for a restart that has
+happened (BB10 did not mount the card's partition), `--skip-check restart` goes on without it.
+
+The log of a run is `~/.config/bb2droid/logs/go-<date>-<time>.log`, of the same fixed form as
+every log of the installer ([Logs](#logs)): no address, serial number or name can be written to
+it.
+
+## From a window
+
+*Run on a device once: a first installation through the window, which ended with Android at
+the launcher (2026-12-19). The window as corrected after that run has not been used with a
+phone; it has run against the fake phone only. The window was opened on one Mac (Python 3.10
+from python.org with Tk 8.6, and Python 3.13 with Tk 9.0) and, in the installer's tests, used
+there for a look at a fake phone, an update and a stop at the question.*
+
+```sh
+installer/bb2droid gui
+```
+
+or, in a checkout of the repository on a Mac, a double-click on `installer/bb2droid-window.command`
+in Finder (it looks for a Python that can open the window, as the launcher of a release zip
+does, and says what to install when there is none). Either opens a window with the options of `go` and `install` as things to choose, a button **Check
+(changes nothing)** and a button **Install**. It is a second way to give the same commands, not
+a second installer: Install runs `installer/bb2droid go` (or `install`) with what you chose, and
+the window shows what that command says. [What you do by hand](#what-you-do-by-hand) is the
+same.
+
+| In the window | What it stands for |
+|---|---|
+| Release: a folder or a zip | `--release`. A folder that is no release itself and holds several, as folders or zips directly in it (say `with-gapps/` and `without-gapps/`), is taken as a choice between them: see Google apps below. With one release in it, it stands for that release |
+| Install to: the microSD card in the phone | Nothing to choose. "The phone's internal storage" is shown greyed out: Android runs from the card only, the installer has no way to write the internal storage, and Android's kernel never registers it |
+| Flavour | `--flavour`; a flavour the release does not have is greyed out |
+| Google apps | With one release: nothing to choose. The box shows what the release says about itself (`not_for_publication=` in its `release-info.txt`); see [Google apps](#google-apps-optional). With a folder of several releases: one line for each, with its name in the folder, "with Google apps", "without Google apps" or "does not say whether it holds Google apps", its release id and its flavours. The line you choose is the `--release` of the command; a release without the chosen flavour is greyed out, the only one that has it is chosen for you, and with more than one nothing starts until you chose. Up to eight are offered. The window adds nothing to a release and fetches nothing |
+| The card: update, also erase the Android user data, or erase the whole card | nothing, `--wipe-android-data` or `--wipe-data` |
+| Rehearse a start, arm the boot chooser and start Android | ticked: `go`; not ticked: `install` |
+| Place the autostart hook when the phone has none | `--with-autostart` |
+| SSH key | `--ssh-key`; with "Remember this path", also written as `ssh_key=` into `~/.config/bb2droid/config`. The file is never opened |
+| More options ... (a small window of its own) | `--skip-check battery`, `--skip-check space`, `--skip-check restart`, `--break-lock`, `--show-phone-output` |
+| Check (changes nothing) | the same command with `--dry-run` |
+
+**Signing keys ...** is there only when the window runs from a checkout of the repository (it
+looks for `android/build/make-keys.py`; a release zip has none) and has nothing to do with
+installing: it makes the keys a `standard` build is signed with
+([`android/README.md`](../android/README.md), "Signing keys"). *Tried with a stand-in for the
+script in the window's tests; no real disk image has been made with it.* A small window asks
+for the passphrase of the key image twice (both fields masked), shows the image
+(`~/.bb2droid-private/bb2droid-keys.dmg`) and has a box "Leave the key volume attached
+afterwards". **Make** runs the script with the passphrase on its standard input and shows what
+it says, at the end the platform certificate's SHA-256. With no image there, the image and
+the six key pairs are made; with an image there, it is opened and only missing pairs are made;
+no key is ever replaced. Unless the box is ticked, the volume is detached again at the end (a
+volume that was attached before stays attached). The passphrase is not a word of the command,
+is not written to the log of the installer window or to any file, and the fields are emptied
+when the script starts. macOS only.
+
+**What you type** is what you type in a terminal. When the installer asks for a phrase
+(`update card <size> MiB`, `erase card <size> MiB`, `erase android data <size> MiB`,
+`open to anyone with a cable`), a second window opens with the lines the installer showed,
+among them what is ERASED, REPLACED and KEPT, and a line to type into. The installer judges
+what you typed, not the window: anything but the phrase stops the run with nothing written, and
+so does **Stop here**. No choice in the window answers for you. Only where the installer asks
+for `yes`, which it does when nothing is erased or replaced, the second window has the buttons
+**Yes** and **No** instead of a line to type into.
+
+While the installer runs, the window shows the stage, the last step that ended, how far the
+card is, and every line the installer says. When a run stops, the line that says why (`REFUSED:`
+or `FAILED:`) is shown under the progress bar, with the path of the log. **Stop** interrupts the
+installer as Ctrl-C does in a terminal: what it did so far is kept, and the next run goes on
+from there.
+
+The window needs Python's `tkinter` module with Tk 8.6 or later, and says so when it is missing.
+On a Mac, Python from python.org has it, and Homebrew's has it with `python-tk`. The `python3`
+of the command line developer tools comes with Tk 8.5, whose windows hung on the Mac this was
+tried on (macOS 27), so the window refuses to open with it.
+
+The launcher of a release zip, `Install bb2droid.command`, opens this window when it was
+double-clicked and finds such a Python: it tries `python3`, then Python from python.org
+(`/Library/Frameworks/Python.framework`), then Homebrew's. When it finds none, or the window
+cannot be opened, it says so in one line and goes on in Terminal as described
+[below](#from-a-release-zip-macos). `BB2DROID_LAUNCHER=terminal` keeps it in Terminal. Started
+with arguments, or not from a terminal, it never opens the window. *The launcher's choice has
+run in its host test with stand-ins for the Pythons; a real double-click in Finder has not been
+tried.*
+
+## From a release zip (macOS)
 
 *Not yet run from a published release: there is none yet. The zip, its checks and the launcher
 have run only against the fake phone on a computer.*
@@ -320,6 +482,11 @@ a Mac, after [what you do by hand](#what-you-do-by-hand):
 3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs
    `installer/bb2droid go` with the release of that folder
    ([Quick start](#quick-start-one-command)). If macOS does not open it because it cannot check it
+3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens. Where a Python with
+   Tk 8.6 or later is found, the installer's window opens with the release of that folder
+   ([From a window](#from-a-window)): choose there and press Install. Otherwise Terminal runs
+   `installer/bb2droid go` with the release of that folder
+   ([Quick start](#quick-start-one-command)), and the points below are about that. If macOS does not open it because it cannot check it
    (the launcher is not signed): System Settings → Privacy & Security → **Open Anyway**; or type
    `sh` and a blank in Terminal, drag the file into the window and press Return. *Not verified for
    this page:* what macOS shows for the launcher of a downloaded zip.
@@ -446,9 +613,10 @@ measure the card, so it cannot say whether the card is large enough.
 
 *Run on a device as an update: the card already had the bb2droid layout, so system and vendor
 were replaced (1143 MiB written and read back in about 19 minutes) and the phrase was the
-`update card` one. A second run then changed nothing. Not yet run on a device: a first
-installation, which erases the whole card and asks for the phrase shown below; placing the
-autostart hook.*
+`update card` one. A second run then changed nothing. A first installation, which erases the
+whole card, ran on a device through the installer's window (2026-12-19). After it, `install`
+with a newer release ran twice: each wrote only the 61 MiB that had changed and kept the Android
+user data. Not yet run on a device: placing the autostart hook.*
 
 ```sh
 installer/bb2droid install --release /path/to/release
@@ -466,7 +634,7 @@ phone it changes nothing, and after an interruption it continues.
 | firmware | Compares the SHA-256 of the two stock programs with build 10.3.3.3216 |
 | sticky | Sets the sticky bit on `/var/rootdata` if it is not set |
 | card | Partitions the card and writes `system` and `vendor`, after you typed the phrase it shows. A card that already has the layout is updated instead: see [Updating](#options-and-special-cases) |
-| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files) |
+| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files). The secret key for the card markers is copied there too, for Android: see [The marker key](#the-marker-key) |
 | app | Installs the Boot Chooser app through the stock installer. If the phone is locked at that moment, the run stops here and says so; unlock the phone and run the command again |
 | hook | Records whether an autostart hook is on the phone; places one only with `--with-autostart` |
 | finish | Turns the chooser on, in rehearsal mode, starts the service the app talks to, and asks the chooser whether that service runs and whether it accepts its run folder |
@@ -513,6 +681,7 @@ card's firmware area.
 
 *Run on a device: a rehearsal, and a real start (which needs the chooser armed) that ended in
 Android's setup wizard; a real start from the app's Start Android button, on an armed phone (upstream's, 2026-12-17);
+Android's setup wizard; a real start from the app's Start Android button, on an armed phone;
 the chooser's start when BB10 starts, without a dialog (the default) and with its choice
 dialog. Not yet run on a device: a rehearsal started from the app's button.*
 
@@ -533,6 +702,8 @@ Android by itself: you start it from the app (or, with a computer, `installer/bb
 (2026-12-17, card installation): BB10 booted without the dialog, and Start Android in the app
 then started Android. Not yet run on this fork's phone.*
 Fork: an installation made with `--without-app` turns the dialog on instead (above).
+`sh /var/addons/bb2droid/data/boot-chooser.sh go` in a root shell). *Seen on a device: BB10
+booted without the dialog, and Start Android in the app then started Android.*
 
 If you want to be offered Android after every BB10 boot, turn on "Chooser at boot" in the app's
 settings, or from a root shell:
@@ -596,10 +767,15 @@ hang.
   failsafe has run only in host tests, not yet on a device;* that is why the hook is still not
   placed by default.
 - **The dev flavour** (`--flavour dev`). *Run on a device; the `standard` flavour has not.* It
-  installs the development boot bundle and images: Android
+  installs the development boot bundle and images: as built by default, Android
   then starts with a root shell on the USB port, a debug ramdisk and input logging. The phone is
-  open to anyone with a cable, and the installer asks you to type exactly that.
-- **After an interruption** (cable pulled, phone restarted) run the same command again. If the
+  open to anyone with a cable, and the installer asks you to type exactly that. A hardened
+  `dev` release ([`tools/release/README.md`](../tools/release/README.md)) has no root shell on
+  the USB port and no debug ramdisk; its `release.json` says so, the installer then asks for
+  no such phrase, and `go` does not wait for a serial port.
+- **After an interruption** (cable pulled, phone restarted) run the same command again. *Seen
+  on a device: while the card was written, the USB link dropped when BB10's screen locked, and
+  the same command with `--break-lock` went on.* If the
   installer says its lock is still held and no other run is active, add `--break-lock`. To give
   up instead, `installer/bb2droid uninstall` removes what was placed.
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
@@ -616,8 +792,8 @@ hang.
 
 ## Wi-Fi and Bluetooth files
 
-*Not yet run on a device.* The paths and hashes of the files were read on a phone running BB10
-10.3.3.3216.
+*The installer's copy to the card ran on a device in a first installation (2026-12-19).* The
+paths and hashes of the files were read on a phone running BB10 10.3.3.3216.
 
 Android needs three files that come with BB10: the Wi-Fi firmware of the BCM4334 chip, the Wi-Fi
 calibration (NVRAM) file of the phone's hardware variant, and the Bluetooth patch file. They are
@@ -648,44 +824,28 @@ please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, s
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
 with zeros ([removal.md](removal.md)).
 
-### The GPU driver
+### The marker key
 
-*Fork. Not yet run on a phone: checked against the fake phone only.*
+The firmware area has one more slot, which is not a BB10 file: the secret key for the card
+markers, which the `tools` step creates on the phone. Android needs it to tell the boot chooser
+that a start succeeded; without it the chooser counts every start as unconfirmed and stops
+starting Android by itself after two of them. The same script copies the key on the phone from
+the boot chooser's folder into the area. The key does not pass through the computer, and it is
+in no message and no log. At every start Android reads the slot and puts the key into its own
+data when it is not there yet, so nothing has to be done by hand, also after Android's data was
+reset or wiped. *Seen on one phone: after an update of an existing installation Android took the
+key from the slot at its first start and wrote the success marker.*
 
-Android draws with the phone's GPU through ten library files of Qualcomm's Adreno 225 driver.
-They are proprietary, and the place they come from states no licence that allows passing them
-on, so **no release of this project contains them**. For the `standard` flavour the installer
-fetches them on your computer instead, before it changes anything on the phone:
+If the phone was installed before the installer did this, run `bb2droid install` again with the
+same release or a newer one: the step `wifi-bt` writes the area again with the key, and the
+partitions of the card, the Android user data among them, are not touched. The Android image on
+the card must be one that reads the slot (a release from after this change).
 
-- **From where:** <https://github.com/AdrianDC/proprietary_vendor_sony>, folder
-  `blue-common/proprietary`, at the commits `d982f4e25dee89e48dd6f3f1705a970b2c084107` (eight
-  files) and `9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a` (`eglsubAndroid.so`, `libstlport.so`),
-  through `raw.githubusercontent.com`. This is the source the build uses
-  (`devices/classic/android/graphics/fetch-blobs.sh`).
-- **Which files:** `libEGL_adreno.so`, `libGLESv2_adreno.so`, `libGLESv1_CM_adreno.so`,
-  `eglsubAndroid.so`, `libq3dtools_adreno.so`, `libGLESv2S3D_adreno.so`, `libgsl.so`,
-  `libadreno_utils.so`, `libsc-a2xx.so`, `libstlport.so`; 3.9 MB in all.
-- **Checked:** each file is taken only when its size and SHA-256 are the values in
-  `installer/lib/profile.py`, which are the build's. A file that differs is not kept.
-- **Kept on the computer:** in `cache/gpu-driver/` of the configuration folder
-  (`~/.config/bb2droid`), so a later run needs no network.
-- **On the phone:** the installer compresses each file and uploads it; BB10 writes them into the
-  firmware area, after its own Wi-Fi and Bluetooth files (on the internal storage: into the file
-  `firmware.img`). At every boot Android unpacks them into memory, checks each against the list
-  in its vendor image, and uses the GPU only when all ten are there. Nothing of them is written
-  to Android's partitions.
-- **Removed:** [`uninstall`](#removal) clears the firmware area, and the driver with it. To
-  remove the copy on the computer, delete `cache/gpu-driver/`.
-
-If a file cannot be fetched (no network, or the source has changed), the installer stops before
-the phone is changed and says so. Then either run it again when the computer is online; or fetch
-the files elsewhere and give their folder with `--gpu-driver FOLDER` (the files by name, or laid
-out as in the source; they are checked the same way); or install with `--without-gpu-driver`.
-Without the driver Android starts and renders in software, which is slow; a later run without
-that option adds the driver and changes nothing else. A dry run fetches nothing.
-
-For the `dev` flavour, whose images usually carry the driver themselves, nothing is fetched
-unless `--gpu-driver FOLDER` is given.
+To see the result in Android: `getprop vendor.q20.marker_key` says `placed` (the key was written
+at this start) or `kept` (it was already there), and after the launcher is up
+`getprop vendor.q20.boot_ok` says `written` when the phone was started by an armed boot chooser.
+The copy on the card can be read by whoever reads the card in another device; what the key is
+good for is in [security.md](security.md#what-the-boot-chooser-adds).
 
 ### The GPU microcode
 
@@ -761,9 +921,62 @@ If Android hangs: hold the power key for about 15 seconds. The phone resets and 
   or home screen appears keeps the boot chooser from starting at all, this once. *Not yet run on
   a device.*
 
+## Encrypting your data (optional)
+
+*Seen on one phone, once (2026-12-19), on a nearly empty `/data`.* Android's user data is plain
+ext4 on the card unless you encrypt it. [data-encryption.md](data-encryption.md) says what the
+encryption protects (a card that was taken out, or a phone that is off, as far as your password
+is strong), what has not been tried, and what an installation made before the option existed
+needs first. In short:
+
+1. Copy off anything you cannot lose. There is no way back to an unencrypted `/data` that keeps
+   the data, and a failure during the encryption has not been tried.
+2. Set a screen-lock password (Settings → Security → Screen lock). It becomes the password
+   asked for at every start.
+3. Connect the charger and let the battery charge well; Settings does not offer the encryption
+   otherwise. Then Settings → Security → Encrypt phone.
+4. Android stops and the phone restarts after a few seconds. **BB10 comes up; that is expected**,
+   because every restart of this phone ends in BB10. Unlock BB10 and start Android again.
+5. That start encrypts the data in place (about 2.5 minutes on a nearly empty 26 GiB partition;
+   leave the phone alone meanwhile) and then asks for the password.
+
+From then on every start is: unlock BB10, start Android, type the password at the prompt during
+the boot. Count your attempts there: in AOSP the prompt stops after every 10 wrong passwords
+until the phone is restarted, and starts a factory reset, which erases the user data, after 30
+(not tried on this phone).
+
+Seen once and not explained: the lock screen after a boot did not accept the password typed on
+the physical keyboard and accepted it from the on-screen keyboard; later the physical keyboard
+worked. If your password is refused, try the on-screen keyboard before you count it as wrong.
+
+Seen three times on that phone (once on 2026-12-19, twice on 2026-12-20) and not explained: the
+prompt took the password and then showed "Decryption unsuccessful", with a button that resets
+the phone. **Do not press that button.** Nothing was wrong with the data: each time, after a
+restart, the same password opened it. A change to Android that may end this is in the tree;
+whether it does is not known. Restart the phone,
+which brings up BB10, start Android again and type the password again.
+[data-encryption.md](data-encryption.md) has what is known about that start.
+
+## Mobile network (`dev` images with telephony)
+
+*Run on one phone.* Only images built with `Q20_WITH_TELEPHONY=true`
+([android/README.md](../android/README.md), "Flavours") use the modem, and only with the test
+kernel. Mobile data starts by itself (`ro.vendor.q20.ril.data_default=on`; `setprop
+vendor.q20.ril.data hold` in a root shell holds it). SMS and calls also need the boot word
+`q20_modem_allow=wms,voice`: `hardened.json` carries it, `development.json` does not. No VoLTE, no emergency calls, no airplane mode ([status](status.md)).
+
+Before you start Android, set the mobile network APN on BB10 to your carrier's LTE APN:
+Settings > Network Connections > Mobile Network > APN. The modem's LTE attach uses it. With an
+APN the network does not know, the network refuses LTE and the phone stays on 3G.
+
 ## Google apps (optional)
 
-bb2droid images contain no Google apps, and the installer does not add any.
+bb2droid images contain no Google apps, and the installer does not add any. Its window shows
+whether the release you chose says it holds them, and offers nothing to change that. If you
+built two releases yourself, one with them and one without, put both folders (or zips) into
+one folder and give the window that folder: it then offers the two by what each says about
+itself ([From a window](#from-a-window)). That is a choice between two releases you have, not
+a way to add Google apps to one.
 
 Google apps can only be added at build time, from a package you supply:
 [`android/gapps/README.md`](../android/gapps/README.md). Signing in to a Google account on an
@@ -785,8 +998,9 @@ stock firmware, which bb2droid does not do.
   cause and run it again.
 - **The installer stops before the app because the phone is locked.** Unlock the phone, keep it
   unlocked, and run the same command again; it continues with the app.
-- **The installer fails in a step.** Run it again; it continues. `--show-phone-output` shows what
-  the phone said.
+- **The installer fails in a step.** Run it again; it continues. When one of the boot chooser's
+  own phone scripts failed, the message ends with the reason that script gave.
+  `--show-phone-output` (in the window: More options) shows everything the phone said.
 - **The phone hangs or shows nothing.** Hold the power key for about 15 seconds.
 - **The phone tries to start Android at every boot and fails.** That can only happen with the
   chooser dialog at boot and automatic start both turned on (`boot_dialog=1`, `auto=1`); neither
@@ -803,6 +1017,21 @@ stock firmware, which bb2droid does not do.
   rooted phone without the hook; or hold Volume Down while BB10 comes up to skip it once. Opening
   BlackBerry World then starts the chain by hand, and if BB10 keeps running ten minutes after that,
   the hook is active again from the next boot. *Not yet run on a device.*
+- **A start comes back with "The second processor core was not ready in time" or "A handoff
+  self-test failed".** The loader backed out before it switched anything; BB10 goes on. *Seen on
+  a device twice, with an earlier loader and boot chooser.* The present boot chooser tries such a
+  start again by itself, up to twice (*not yet run on a device*). After the second of those two,
+  every new start was answered "already running" until BB10 was restarted; if you see that,
+  restart BB10. Whether the present boot chooser can still be left in that state is not known.
+- **BB10 says the memory card is full after Android has run.** *Seen on a device.* The card's
+  first partition, the only one BB10 sees, is reported as 100 % used although it holds no files,
+  and a file can still be written to it: the space is not really used. The likely cause (from
+  reading, not confirmed on a device) is that the handoff stops BB10 with the partition mounted,
+  so the free count stored on it is not valid at the next BB10 boot. There is no fix yet.
+- **The computer does not see the phone although the cable is in.** *Seen on a device twice
+  (2026-12-20):* once BB10's USB network right after a restart of BB10, once adb under Android.
+  Pulling the cable and plugging it in again brought the link back. The cause has not been
+  looked into.
 - **The Boot Chooser app reports a failed step.** It shows the cause and what to do. The boot
   chooser's logs are under `/var/addons/bb2droid/state/` (`boot.log`, `steps.log`,
   `handoff.log`); `installer/bb2droid logs --collect` copies them.

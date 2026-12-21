@@ -1262,7 +1262,7 @@ static int uim_aka(int isim, const u8 rnd16[16], const u8 autn[16], u8 *res, u32
     u8 t[120], data[3 + 34];
     struct qans a;
     u16 err;
-    u32 l = 0, n = put_target(t, 0, isim);    /* fork: 0 for GCC's -Wmaybe-uninitialized */
+    u32 l, n = put_target(t, 0, isim);
     data[0] = isim ? AUTH_CONTEXT_IMS : AUTH_CONTEXT_3G;
     data[1] = 34;
     data[2] = 0;
