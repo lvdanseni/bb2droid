@@ -63,7 +63,7 @@ static struct {
     int state, mt, restricted, user_end, cancel_wanted, hold_want;
     char number[72];
     int level[3]; // by output; -1: as the settings file has it
-    struct timer env_check;
+    struct timer env_check, tcp_check;
     int env_bad, top_io;
 } DS = { .path = "/data/local/modem/imsd.sock", .emergency = "112,911,119,110,999,000,08,118", .uid = -1, .gid = -1,
          .backoff_s = 5, .client_wait = 3, .reg_reason = "starting", .hold_want = -1, .want_reg = 1 };
@@ -1676,6 +1676,29 @@ static void media_watch(u32 now)
     }
 }
 
+// Every five seconds; over TCP only. The P-CSCF may close the connection
+// while nothing is going on (an idle timeout at the network, for one):
+// nothing else would read that EOF, and the registration would stay "up"
+// over a transport that is gone -- until a refresh the network may never
+// answer.  A dead connection found while no call is going on ends the
+// registration (the daemon registers again at once); mid-call the
+// connection is only dropped, the next request reconnects (out_raw).
+static void tcp_watch(u32 now)
+{
+    if (!use_tcp || tcp_prot < 0 || !due(&DS.tcp_check, now))
+        return;
+    arm(&DS.tcp_check, now + 5000u);
+    if (!tcp_dead(tcp_prot))
+        return;
+    tcp_abort(&tcp_prot);
+    conn_why = "closed_by_peer";
+    o_begin("tcp");
+    o_kv_s("closed_by", "watch");
+    o_end();
+    if (DS.state == ST_NONE && MT.stage == MS_NONE && cs == CS_IDLE)
+        DS.lost = "sip_tcp_dead";
+}
+
 // ---------------------------------------------------------------------------------------------
 // The registration: kept, given up, made again
 
@@ -1708,6 +1731,7 @@ static void kept_start(void)
     DS.sa_n = nxs;
     DS.sa_at = now_ms();
     arm(&DS.env_check, now_ms() + 2000u);
+    arm(&DS.tcp_check, now_ms() + 5000u);
 }
 
 // From the registration's 200 until it is lost or the program is told to stop. Returns why.
@@ -1738,6 +1762,7 @@ static const char *kept_loop(void)
         mt_timers(now);
         env_watch(now);
         media_watch(now);
+        tcp_watch(now);
         // The SAs have a lifetime (in case the program is killed). A REGISTER again that the network
         // answers without a new challenge keeps them, so five minutes before their end, and with no
         // call, the registration is made again from the start.
@@ -1791,7 +1816,7 @@ static void kept_end(int dereg)
     wipe(&sub, sizeof(sub));
     wipe(svc, sizeof(svc));
     wipe(tx, sizeof(tx));
-    tm_refresh.on = tm_se.on = DS.env_check.on = 0;
+    tm_refresh.on = tm_se.on = DS.env_check.on = DS.tcp_check.on = 0;
     refresh_stage = 0;
     nsvc = 0;
     conn_why = "none_yet";
