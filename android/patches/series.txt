@@ -149,3 +149,5 @@ required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_m
 # index, so the call volume never changed. Only with ro.vendor.q20.audio.voice=true. No upstream
 # commit; written for this project.
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-codec-volume.patch | hal: msm8960: call volume as the codec's digital gain
+recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-square-display-is-portrait.patch | Launcher: a square display is not landscape
+recommended | system/vold | patch | (own) | system_vold-q20-fde-password-check-holds.patch | cryptfs: a right password is not reported as corrupt data

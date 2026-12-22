@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# BlackBerry Classic (Q20) trackpad in keys mode: kernel input device "q20-trackpad-keys" (kernel patch 0151).
+# BlackBerry Classic (Q20) trackpad in keys mode: kernel input device "q20-trackpad-keys" (kernel patch 0196, upstream 0151).
 # One press and release per step of the trackpad. No WAKE flag: brushing the trackpad does not wake the screen.
 key 103   DPAD_UP
 key 108   DPAD_DOWN
