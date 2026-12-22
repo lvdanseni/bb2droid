@@ -23,6 +23,12 @@ The entries are grouped by the furthest place a component reaches:
 - [E. Build and test tools, not distributed](#e-build-and-test-tools-not-distributed)
 - [F. Not distributed: taken from your own phone, or installed by you](#f-not-distributed-taken-from-your-own-phone-or-installed-by-you)
 
+**Fork:** `devices/classic/android-11/device` is a copy of `devices/classic/android/device` for
+Android 11 (LineageOS 18.1). Every entry below that names a file of
+`devices/classic/android/device` covers the file of the same name in that copy as well, under the
+same terms. The Android 11 build takes the AOSP and LineageOS projects of the `lineage-18.1`
+branches in place of the 19.1 ones named below; their licences are the same.
+
 Three entries have **no licence that permits redistribution, or none that could be found**.
 Their headings say **no redistribution licence**: the Adreno user-space driver
 (D1), AutoRoot (F3), and the microcode file `a225p5_pm4.fw` (F5).
@@ -43,7 +49,7 @@ The fork's Android 11 image (LineageOS 18.1) adds two apps that are not part of 
 
 - **Mora 10 Launcher**, Apache-2.0, built from source:
   <https://github.com/giannoccarol/mora-10-launcher>, commit
-  `7d973e963bfe56f3a6baaa29535bac6a272c1cc1` (pinned in `android/lineage-18.1/q20-apps.xml`).
+  `87599f78e471f92040488be3be6bdc2d6dfc8b16` (pinned in `android/lineage-18.1/q20-apps.xml`).
 - **Aurora Store** 4.8.5 by AuroraOSS, GPL-3.0: the official release APK, unmodified, fetched at
   build time by `android/lineage-18.1/fetch-apps.sh` and never stored in this repository. Its
   complete corresponding source is the upstream tag `4.8.5` of
@@ -265,7 +271,9 @@ keys), B8 (Settings).
   > Copyright (C) 2014 The Android Open Source Project
 
 - **Modified by bb2droid:** no; byte-identical to upstream.
-- **Where it ends up:** in this repository only (host tests); not in images.
+- **Where it ends up:** in this repository only (host tests of the 12L tree's copy of the RIL); not
+  in images. The Android 11 tree builds the same RIL (`devices/classic/android-11/device/ril/`)
+  against LineageOS 18.1's own `ril_headers`.
 
 They remain under their original licence.
 
@@ -425,7 +433,6 @@ It remains under its original licence.
 
 ### B3. `frameworks/base` (LineageOS-UL fork)
 
-- **Purpose here:** the Android framework. Six changes are applied to the fork
 - **Purpose here:** the Android framework. Ten changes are applied to the fork
   (`android/patches/series.txt`):
 
@@ -501,7 +508,6 @@ It remains under its original licence.
   written for this project: typing on the home screen searches the installed apps; and
   `android/patches/packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch`, written
   for this project: the launcher marks its surface opaque under a full scrim on devices
-  without window blur too.
   without window blur too; and
   `android/patches/packages_apps_Trebuchet-q20-square-display-is-portrait.patch`, written
   for this project: a window with square bounds is not laid out as landscape.
@@ -512,7 +518,6 @@ It remains under its original licence.
 
   > Copyright (c) 2005-2008, The Android Open Source Project
 
-- **Modified by bb2droid:** yes, by those patches, and by the overlay file in A4.
 - **Modified by bb2droid:** yes, by those patches, and by the two overlay files in A4.
 - **Where it ends up:** patch file in this repository; the patched launcher is in release
   images.
@@ -521,16 +526,19 @@ It remains under its original licence.
 
 ### B7. Qualcomm MSM8960 audio HAL (followmsi fork of the CAF audio HAL)
 
-- **Purpose here:** `android/patches/hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`,
-  written for this project: a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the
-  HAL starts no voice call, never loads the CSD client and writes no voice mixer control; and
-  `android/patches/hardware_qcom-caf_msm8960_audio-q20-voice-call-property.patch`, also written for
-  this project: the same refusals at run time unless the vendor property
-  `ro.vendor.q20.audio.voice` is `true` (the device tree sets it for `dev` images only), and voice
-  PCM periods the msm8960 kernel accepts. The device tree no longer sets the build switch. The
-  patched HAL, `audio.primary.msm8960`, plays to the speaker in `dev` images.
+- **Purpose here:** three patches in `android/patches/`, listed in both series:
+  `hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`, written for this project (upstream's
+  and this fork's): a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the HAL starts no
+  voice call, never loads the CSD client and writes no voice mixer control;
+  `...-q20-voice-call-property.patch`, written by upstream (meowingwhitey/bb2droid, commit ba0e3d7):
+  the same refusals at run time unless the vendor property `ro.vendor.q20.audio.voice` is `true`, and
+  voice PCM periods the msm8960 kernel accepts; `...-q20-voice-call-codec-volume.patch`, written by
+  upstream (the same commit): the call volume as the codec's digital gain. The Android 11 tree keeps
+  the build switch set except behind its voice gate (the `dev` flavour with telephony), where
+  `audio/voice.prop` sets the property.
 - **Upstream:** <https://github.com/followmsi/android_hardware_qcom_audio>, branch
-  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4).
+  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4), the project
+  the LineageOS 18.1 tree of this fork carries at `hardware/qcom-caf/msm8960/audio`.
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>, per the headers of
   the source files the patches change (`hal/voice.c`, `hal/voice.h`, `hal/msm8960/platform.c`);
   `hal/Android.mk` has no header. The project has no top-level licence file (C4).
@@ -543,10 +551,10 @@ It remains under its original licence.
 
   (`hal/voice.c` and `hal/voice.h` say 2013-2014 for The Linux Foundation.) The patches keep the
   headers unchanged.
-- **Modified by bb2droid:** yes, by those two patches.
-- **Where it ends up:** patch file in this repository; the patched HAL
-  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` images only; `standard` images carry
-  AOSP's stub HAL instead.
+- **Modified by bb2droid:** yes, by those three patches.
+- **Where it ends up:** patch files in this repository; the patched HAL
+  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` and `standard` images of the Android 11
+  tree (`Q20_AUDIO_HAL=caf`), built without voice calls everywhere but behind the voice gate.
 
 It remains under its original licence.
 
@@ -738,10 +746,10 @@ They remain under their original licences.
   Linux Foundation. All rights reserved." (BSD-3-Clause); `audio/hal/audio_hw.c`,
   "Copyright (c) 2013-2016, The Linux Foundation. All rights reserved." and "Copyright (C)
   2013 The Android Open Source Project" (Apache-2.0).
-- **Modified by bb2droid:** `audio` by the patch of B7; `display` and `media` no (A2 reuses
+- **Modified by bb2droid:** `audio` by the patches of B7; `display` and `media` no (A2 reuses
   part of `display/libgralloc` in the device tree).
 - **Where it ends up:** fetched at build time; the modules the product selects are built
-  into release images (from `audio`, `audio.primary.msm8960` in `dev` images only).
+  into release images.
 
 They remain under their original licences.
 
@@ -896,8 +904,21 @@ there, not because the LineageOS build does. None of them is committed to this r
 - **Modified by bb2droid:** **yes, one file.** The build overwrites one 21-byte string in
   `eglsubAndroid.so` (`EGL_KHR_gl_colorspace` becomes `DIS_ABL_ED_colorspace`,
   `patch-blobs.sh`), so the file in an image is not the file its vendor shipped. The other
-  nine are unmodified.
-- **Where it ends up:** fetched at build time; inside the vendor image of a release.
+  nine are unmodified. The installer does not modify anything: it takes `eglsubAndroid.so` from
+  the third commit above, where the vendor repository itself publishes it with that string
+  changed (the same bytes).
+- **Where it ends up (fork):** in no image the project publishes, and in no release folder or
+  zip. A `standard` image is built without the files (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for
+  that flavour; `tools/release/assemble.py` refuses a `standard` vendor image that holds one of
+  them). The installer fetches the ten files on the user's computer, from the repository and
+  commits above, checks each against the SHA-256 values of `installer/lib/profile.py` (the
+  build's values), keeps them in its cache folder, and has BB10 write them, compressed with
+  gzip, into the firmware area of the card or of the internal storage; Android unpacks them
+  into memory at every boot. `installer/bb2droid uninstall` clears that area. With
+  `--without-gpu-driver` nothing is fetched and Android renders in software. A `dev` image
+  built with the default `Q20_GPU_DRIVER_IN_IMAGE=true` carries the files, fetched at build
+  time; such an image is for the builder's own phone and is not for publication
+  (`release-info.txt` says so).
 
 These files remain the property of their vendors. bb2droid grants no right to them.
 
@@ -1018,7 +1039,7 @@ where an entry in group D says so.
 | Unicorn | running the loader's and the payload's machine code in host tests | <https://github.com/unicorn-engine/unicorn> | `GPL-2.0` (`COPYING`) |
 | `loksh`, `mksh`, `procps` (Alpine packages) | shells for the boot chooser's host test | <https://pkgs.alpinelinux.org> | per package |
 | Docker | running the build containers | <https://www.docker.com> | Docker's own terms |
-| ruff | lint of the Python scripts (`tools/ci/lint.py`, rules in `ruff.toml`) | <https://github.com/astral-sh/ruff> | `MIT` |
+| pyflakes | lint of the Python scripts (`tools/ci/lint.py`) | <https://github.com/PyCQA/pyflakes> | `MIT` |
 | PyYAML | reading the workflow and the issue forms (`tools/ci/check-yaml.py`) | <https://github.com/yaml/pyyaml> | `MIT` |
 | ShellCheck | lint of the shell scripts (`tools/ci/lint.py`) | <https://www.shellcheck.net> | `GPL-3.0-or-later` |
 | KornShell 93 (`ksh`) | syntax checks and host tests of the scripts that run under the BB10 shell | <https://github.com/ksh93/ksh> | `EPL-2.0`; `EPL-1.0` for the older release macOS ships |

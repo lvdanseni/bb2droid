@@ -43,14 +43,13 @@ ids and `Build.SOC_*` are read through reflection where Android 12 has them, and
 ## Source tree
 
 A LineageOS 18.1 checkout (`repo init -u https://github.com/LineageOS/android -b lineage-18.1`)
-plus three projects: the kernel the build takes its headers from, as in upstream's 19.1 manifest,
-the fork's launcher, and the CAF audio HAL (for images with sound):
+plus two projects: the kernel the build takes its headers from, as in upstream's 19.1 manifest, and
+the fork's launcher:
 
 | Path | Source |
 |---|---|
 | `kernel/sony/msm8x60` | `LineageOS/android_kernel_sony_msm8x60` at `e52cfeafb72d86941552af50afeb21407fb96778` (the base of `kernel/msm8960`), with upstream's patch `android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch` |
-| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `7d973e963bfe56f3a6baaa29535bac6a272c1cc1`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
-| `hardware/qcom-caf/msm8960/audio` | `LineageOS/android_hardware_qcom_audio` at `7d62e7d4ccbd600b09210c51bd2ab44853b484de` (branch `lineage-18.1-caf-msm8960`), pinned through the local manifest [`q20-audio-hal.xml`](q20-audio-hal.xml); needed only for images with `Q20_AUDIO_HAL=caf` |
+| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `87599f78e471f92040488be3be6bdc2d6dfc8b16`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
 
 The official 18.1 projects (system/bpf, system/netd, art, frameworks/native,
 hardware/qcom-caf/msm8960, device/qcom/sepolicy-legacy) build for 3.4 kernels as they are: LineageOS
@@ -77,12 +76,6 @@ Android 11 tree builds the system image at 1.2 GiB and vendor at 128 MiB for bot
 `android/ramdisk/mk-q20-ramdisk.py --emmc-init --emmc-map` adds the eMMC first step and the map to
 that ramdisk.
 
-For sound (`dev` only, not run on a phone with this tree yet) add `Q20_AUDIO_HAL=caf` to the
-`export`: the vendor image then carries Qualcomm's CAF audio HAL with the speaker and handset
-microphone configuration of `devices/classic/android-11/device/audio/` (copies of upstream's 12L
-files). The HAL source is not in the trimmed base tree (the BB Androids trim removes it with the
-other chipsets' CAF HALs): bring it in once, then apply the Android 11 patch series, which adds
-the HAL's voice-call switch:
 Sound: the vendor image carries Qualcomm's CAF audio HAL with the speaker and handset microphone
 configuration of `devices/classic/android-11/device/audio/` (copies of upstream's 12L files). It
 is the default of both flavours (`Q20_AUDIO_HAL=caf`) since the release kernel has the sound card
@@ -91,8 +84,6 @@ since), while the `standard` flavour has not been booted. Apply the Android 11 p
 first, which adds the HAL's voice-call switch:
 
 ```sh
-cp android/lineage-18.1/q20-audio-hal.xml "$BB2DROID_LOS18_TREE/.repo/local_manifests/"
-(cd "$BB2DROID_LOS18_TREE" && repo sync -c hardware/qcom-caf/msm8960/audio)
 android/lineage-18.1/run.sh 'BB2DROID_PATCH_SERIES=/bb2droid/android/lineage-18.1/series.txt /bb2droid/android/patches/apply-patches.sh /lineage'
 ```
 

@@ -34,18 +34,14 @@ Every image is built as one of two flavours. The definition is
 | Ramdisk in the boot bundle | plain (the build's, repacked) | debug (`mk-q20-ramdisk.py --debug`: adb without authorisation, debuggable system) |
 | Boot configuration | `devices/classic/boot/default.json` | `devices/classic/boot/development.json` |
 | USB root shell (`androidboot.q20.usb=acm` or `acm-first`) | never starts, whatever the command line says | starts when the command line asks. With `acm`, from the moment adbd can run (init's `zygote-start`), adb joins the serial port on the same cable, **without authentication and as root**; `androidboot.q20.acmadb=0` keeps the serial port alone. The steps were typed into a phone's serial shell once (2026-12-17); the init rules that do them at boot have not run on a phone ([`devices/classic/boot/README.md`](../devices/classic/boot/README.md), "adb beside the serial shell") |
-| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks. From the moment adbd can run (init's `zygote-start`), adb joins the serial port on the same cable, **without authentication and as root**; `androidboot.q20.acmadb=0` keeps the serial port alone. The steps were typed into a phone's serial shell once (2026-12-17); the init rules that do them at boot have not run on a phone ([`devices/classic/boot/README.md`](../devices/classic/boot/README.md), "adb beside the serial shell") |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
 | GPU clock rate from `persist.vendor.q20.gpu_mhz` | never applied | written to the test kernel's rate switch after boot and dropped when the phone does not run 120 seconds at it (`q20-boot.sh gpu-rate`; "GPU clock rate kept across boots" in [`kernel/msm8960/README.md`](../kernel/msm8960/README.md)) |
 | Clock tuner app (`/vendor/app/Q20Tuner`, "Q20 Tuner") and the CPU clock from `persist.vendor.q20.cpu_mhz` | not in the image | the app sets the GPU and CPU requests without root; `q20-boot.sh gpu-rate` and `cpu-rate` apply them through the test kernel's switches ([`docs/security.md`](../docs/security.md), "The clock tuner app and its helpers") |
 | Lock screen | stock: swipe lock after a fresh installation | off after a fresh installation (`ro.lockscreen.disable.default`, set in `device.mk`); in both, Settings can choose Swipe, PIN, password, pattern or None ([lock-screen.md](../docs/hardware/lock-screen.md)) |
-| Lock screen | stock (shown) | off by default (`overlay-dev/`) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
 | Hardware test app (`/system/system_ext/priv-app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
-| Primary audio HAL (`Q20_AUDIO_HAL`) | stub `audio.primary.default`, no sound, fixed (the release kernel has no sound card) | CAF `audio.primary.msm8960` by default, for the test kernel's sound card: speaker and handset microphone (mono), 48 kHz (`devices/classic/android/device/audio/`); the release assembly wants `q20_audio=play` and `q20_audio_amp=` on the command line |
-| Camera HAL (`Q20_CAMERA_HAL`) | none, fixed (the release kernel has neither the torch nor the capture driver) | `camera.q20` by default (`devices/classic/android/device/camera/`): rear and front cameras through the test kernel's capture nodes (`q20_cam=v4l2`), preview, YUV and JPEG made on the CPU, and the torch (`q20_torch=on`) as the rear camera's flash and the flashlight tile's torch; without capture nodes, the torch only |
-| Telephony (`Q20_WITH_TELEPHONY`) | off, fixed (no decision yet; the release kernel has no QMUX devices) | off by default; `true` (from the environment) builds rild with the QMI RIL `libq20-ril` (`devices/classic/android/device/modem/ril/`) for the test kernel's `/dev/smdcntl0` and `rmnet0` (boot word `q20_modem=data`): SIM, registration, signal and mobile data (on by default, `ro.vendor.q20.ril.data_default` in `ril.prop`; `setprop vendor.q20.ril.data hold` holds it); SMS and calls with the boot word `q20_modem_allow=wms,voice` (`ril-dev.prop`), a call's audio with `q20_audio_voice=on`. See the APN note below |
+| Telephony (`Q20_WITH_TELEPHONY`) | off, fixed (no decision yet; the release kernel has no QMUX devices) | off by default; `true` (from the environment) builds rild with the QMI RIL `libq20-ril` (`devices/classic/android/device/modem/ril/`) for the test kernel's `/dev/smdcntl0` and `rmnet0` (boot word `q20_modem=data`): SIM, registration, signal and mobile data (on by default, `ro.vendor.q20.ril.data_default` in `ril.prop`; `setprop vendor.q20.ril.data hold` holds it); SMS and calls with the boot word `q20_modem_allow=wms,voice` (`ril-dev.prop`), a call's audio with `q20_audio_voice=on`. See the APN note in [docs/hardware/telephony.md](../docs/hardware/telephony.md) |
 | BB10's Wi-Fi and Bluetooth files, and the GPU microcode `a225p5_pm4.fw` of the driver files, in the vendor image (`Q20_FIRMWARE_IN_IMAGE=true`) | refused: the installer copies them from the phone to the card | allowed, for bring-up without the installer |
 | Release assembly | needs the build record, a release kernel configuration and a command line without the debug switches | no extra rules |
 
@@ -53,10 +49,6 @@ The image carries its flavour as `ro.vendor.q20.flavour` in `/vendor/build.prop`
 their defaults from it, so a standard image keeps those guarantees even when booted with a development
 command line. What `standard` still does not have (SELinux enforcing, a `user` build, encrypted user
 data, verified boot, hardware-backed keys) is listed in [`docs/security.md`](../docs/security.md).
-
-With telephony, on BB10, set the mobile network APN to your carrier's LTE APN (Settings > Network
-Connections > Mobile Network > APN) before starting Android. The modem's LTE attach uses it; with
-an APN the network does not know, the network refuses LTE and the phone stays on 3G.
 
 ## What you need
 
@@ -107,6 +99,13 @@ android/build/export.sh <new folder>
 
 Variables for the scripts inside the container go inside the quoted command, as above;
 for example `'BB2DROID_WITHOUT_GPU_DRIVER=1 /bb2droid/android/install-device-tree.sh /lineage --tree-only'`.
+
+Fork, Android 11 tree: `Q20_GPU_DRIVER_IN_IMAGE=false` builds a vendor image without the files of
+the Adreno user-space driver, with a link at each file's path instead; the `standard` flavour
+fixes it, since those files may not be passed on. The installer then fetches them for the phone
+([docs/install.md](../docs/install.md), "The GPU driver"), and an image whose phone has none falls
+back to software rendering at boot. The default `true` (the `dev` flavour) keeps the files in the
+image, for the builder's own phone.
 Each script documents its variables in the comment at its top and prints that comment when
 called without arguments.
 
@@ -201,6 +200,24 @@ the disk image on separate offline media.
 Android user data to install an image signed with other keys.** The same holds for the first change
 from the AOSP test keys to your own. Say so in the release notes.
 
+### A standard image with the AOSP test keys
+
+A `standard` image can be signed with the public AOSP test keys instead, for a release that says so
+([`docs/security.md`](../docs/security.md), item 1 of the minimum bar: the maintainer's decision for
+the project's public releases, and what such a signature is worth). It takes an explicit request:
+
+```sh
+BB2DROID_TEST_KEYS=1 BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+    'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+```
+
+`BB2DROID_TEST_KEYS=1` goes with no key folder: the build signs with its default keys, so that
+`ro.build.tags` of the image reads `test-keys`, and the build record says `build-default`. `build.sh`
+refuses it together with `BB2DROID_SIGNING_KEYS` and for the `dev` flavour, which takes those keys as it
+is. Nothing else of the flavour changes. The release is then assembled with `assemble.py --test-keys`
+([`tools/release/README.md`](../tools/release/README.md)); without that flag `assemble.py` refuses these
+images as before.
+
 The repository is the master copy of the device tree. After editing it, run
 `install-device-tree.sh /lineage --tree-only` again; `--check` reports differences between
 the repository and the source volume without changing anything.
@@ -215,14 +232,6 @@ headers. `apply-patches.sh` tags each project `q20-base` before the first change
 only checks that they apply.
 
 Each patch is under the licence of the project it applies to.
-
-One binary is changed during the build instead of by a patch: the prebuilt system WebView of
-`external/chromium-webview`. The device tree's module `Q20WebView`
-(`devices/classic/android/device/webview/`) runs `patch-webview.py` on it, which changes a few
-instructions of `libwebviewchromium.so` so that the WebView can use the Adreno 225 (OpenGL ES 2.0)
-while WebGL, WebGL 2 and WebGPU stay off for web pages, and replaces the stock module `webview`. The script accepts only the WebView it was written for
-(158.0.8127.92, by SHA-256). A sync that brings another WebView stops the build there until the
-change has been found again in the new library; the head of the script says how.
 
 ## Reproducibility
 
@@ -239,15 +248,13 @@ android/hosttest/run.sh
 checks the flavour definition, `build/flavour.py` (switches, key folders made of stand-in certificate
 files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
 same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
-the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
-module definition, no logging or file calls in its source). It also checks the USB gadget rules of both
-device trees (`init.classic.usb.rc`, and `init.classic.dev.rc` for the serial modes): the product IDs and function list of each composition, the serial
-port first in the `acm-first` mode, no storage or modem function, only `dev` images leaving the normal
-mode, and nothing that turns adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)).
-No container, source tree, network or key is needed.
 the definition says, and that the hardware test app is in every image, privileged for one permission
-only (manifest, module definition, allow-list, no logging or file calls in its source). No container, source tree, network or key is
-needed.
+only (manifest, module definition, allow-list, no logging or file calls in its source). It also checks the
+USB gadget rules of both device trees (`init.classic.usb.rc`, and `init.classic.dev.rc` for the serial
+modes): the product IDs and function list of each composition, the serial port first in the `acm-first`
+mode, no storage or modem function, only `dev` images leaving the normal mode, and nothing that turns
+adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)). No container, source tree,
+network or key is needed.
 
 The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and
 `install-device-tree.sh /lineage --check`.

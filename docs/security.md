@@ -17,13 +17,12 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Area | State |
 |---|---|
 | Android build type | `userdebug` |
-| Image signing | `dev`: public AOSP test keys, or the builder's own (a `dev` image signed with keys made by `android/build/make-keys.py` booted on one phone, 2026-12-19). `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
-| SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (one phone has booted in that form, 2026-12-19); neverallow checks ignored at build time |
+| Image signing | `dev`: public AOSP test keys, or the builder's own (a `dev` image signed with keys made by `android/build/make-keys.py` booted on upstream's phone, 2026-12-19). `standard`: the builder's own keys by default; the public AOSP test keys when the release is built and assembled as a test-keys release and says so in its name ([item 1 of the minimum bar](#minimum-bar-for-a-standard-image)). No `standard` image has been built yet |
+| SELinux | Permissive with `default.json`, `development.json` and the fork's eMMC pair; neverallow checks ignored at build time. Upstream's device policy is in the 12L tree copy only; the Android 11 images keep the few labels they had. In the 12L tree: enforcing from boot with `hardened.json`, seen on upstream's phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)), and no domain of the vendor policy is permissive by declaration any more (upstream's phone has booted in that form, 2026-12-19). Not run on this fork's phone |
 | Verified boot | None. Boot state reported as `orange` |
-| User data | Unencrypted ext4 on a removable card unless the user starts encryption. Android's full-disk encryption is optional and has worked on one phone, once (2026-12-19, [data-encryption.md](data-encryption.md)); that phone has started from the encrypted data since, and three times its password prompt said "Decryption unsuccessful" after the right password, with the data intact |
+| User data | Unencrypted ext4 on a removable card unless the user starts encryption. Upstream's optional encryption (Android's full-disk encryption) is in the 12L tree copy only and has not been tried on this fork's phone. It has worked on upstream's phone, once (2026-12-19, [data-encryption.md](data-encryption.md)); that phone has started from the encrypted data since, and three times its password prompt said "Decryption unsuccessful" after the right password, with the data intact |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
-| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and in upstream's 12L tree, with `development.json`, it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
-| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on one phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was accepted on that phone on 2026-12-19) |
+| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and in upstream's 12L tree, with `development.json`, it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on upstream's phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was accepted on that phone on 2026-12-19); not verified on this fork's phone |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
 | Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; none in the test configuration built with the fragment `hardened.config` (seen on one phone); the release configuration has none (not booted on a phone yet) |
 | Bluetooth | In every image by default, off until the user turns it on; once on, a remote attack surface ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)) |
@@ -54,6 +53,20 @@ flavour and the release kernel is read from the source and checked by host tests
   release whose images or build record show a test key. Apps whose source folder carries a
   certificate of its own stay signed with that public key; `release-info.txt` lists them. Such
   an image reports `ro.build.tags=dev-keys`. No `standard` image has been built yet.
+- **A `standard` release may be signed with the public AOSP test keys when it says so.** This is
+  the maintainer's decision of 2026-12-10 for the project's public releases, which are published
+  without private release keys, as the maintainer's other ROMs are. It
+  takes two explicit requests, and without both the refusals above stay: the build with
+  `BB2DROID_TEST_KEYS=1` and no key folder, and `assemble.py --test-keys`. The images then report
+  `ro.build.tags=test-keys`, `release-info.txt` says `signing=aosp-test-keys`, the release id
+  ends in `-testkeys` and the folder's name contains `test-keys`. Everything else of `standard`
+  is unchanged: no USB root shell, the plain ramdisk, the release kernel, the forbidden files.
+  **What such a release is worth:** exactly what the second item of this list says of the test
+  keys. Anyone can sign an app that the system takes as its own (shared system user id,
+  signature permissions), or a system update, with keys that are public. The signature of the
+  system therefore proves nothing about who built it; what a user can check is the SHA-256 of
+  the release's files against the published ones. Moving later to images signed with other
+  keys means erasing the Android user data.
 - The base is LineageOS-UL's fork set for Android 12L on old kernels. The build merges the
   official LineageOS `frameworks/base` up to a pinned commit to pick up later security
   backports; the other forks are as their upstream left them. The base manifest is not pinned.
@@ -124,11 +137,6 @@ flavour and the release kernel is read from the source and checked by host tests
   in the serial root shell, step 3 below): the system services stayed up, Settings opened,
   the screen went off and on, the sensors were listed. Wi-Fi did not come up, and commands
   typed into the serial shell could not reach `system_server`. **The rules written after
-  that trial have not run on a phone**: the Wi-Fi HAL reading the per-phone calibration file
-  (new type `q20_wifi_nvram_file`), services writing to the serial port (`dev` only), labels
-  for the partition size file, the input devices' name files, `/proc/last_kmsg` and the
-  mass-storage gadget's file, a readable type for `ro.bluetooth.library_name`, and the new
-  name of the serial shell service. No phone has booted enforcing.
   that trial** were in the policy that enforced from boot on one phone (2026-12-18 and
   2026-12-19, [the hardened configuration](#the-hardened-configuration)), where Wi-Fi worked;
   which of the others those boots used is not written down: the Wi-Fi HAL reading the per-phone calibration file
@@ -148,13 +156,6 @@ flavour and the release kernel is read from the source and checked by host tests
     before the watchdog deadline), `q20_keys` (the key helper), `q20_marker` (the success
     marker for the boot chooser; added later, from the script alone, and not built yet).
   - `q20_entropy` (12L tree copy only; added later, not run on a phone, and not permissive: when a rule is missing
-    it does nothing and the boot waits as before) is the domain of `/vendor/bin/q20-entropy`,
-    which keeps a random seed across boots; see the weakening below.
-- **These six domains are permissive** in `userdebug` builds, the only kind built: their rules
-  come from reading the scripts, and a helper that is refused at boot can leave a phone that
-  does not start. A missing rule is logged and not refused. Each `permissive` line is to go
-  when that domain's log from a phone is clean.
-  - `q20_entropy` (added later, not run on a phone, and not permissive: when a rule is missing
     it does nothing and the boot waits as before) is the domain of `/vendor/bin/q20-entropy`,
     which keeps a random seed across boots; see the weakening below.
 - **None of these domains is permissive any more.** `q20_firmware`, `q20_settings` and
@@ -177,9 +178,6 @@ flavour and the release kernel is read from the source and checked by host tests
   - `q20_settings` and `q20_keys` are root processes that `system_server` obeys because their
     user id is root (settings, package state, key injection, starting activities).
   - `q20_firmware` may read the whole card (`root_block_device`), not only the firmware area.
-  - `q20_data` mounts a tmpfs over `/data` and sets `ro.crypto.state` when the card did not
-    mount. AOSP forbids such a mount to all but a few domains, so the policy does not allow it:
-    the fallback works only while `q20_data` is permissive.
     It also makes and replaces the marker key's file in `/data` (it copies the key from the
     firmware area; see [What the boot chooser adds](#what-the-boot-chooser-adds)).
   - When the card did not mount, `q20_data` sets `ro.crypto.state` and asks init for a tmpfs
@@ -192,7 +190,6 @@ flavour and the release kernel is read from the source and checked by host tests
     the success marker, with access for root alone and a label of its own. Until then Android
     did not mount that partition at all.
   - **The kernel counts a file on the card as secret random input** (12L tree copy only). This board gives the
-  - **The kernel counts a file on the card as secret random input.** This board gives the
     kernel no hardware random number generator, and one boot waited 47.9 seconds for the
     kernel's random pool before keystore2 and KeyMint could go on. `q20-entropy` keeps 512
     bytes of `/dev/urandom` in `/data/vendor/q20-entropy/seed` (root, `0600`, a type of its
@@ -229,7 +226,6 @@ flavour and the release kernel is read from the source and checked by host tests
   makes the same check. That tree has no device policy, so its boot helpers that both flavours run
   stay in `su` in `init.classic.rc` (see "Summary"). Host tests only; not built or booted yet.
 - **The process-group mount gives `system_server` more than AOSP does** (12L tree copy only). The 3.4 kernel has no
-- **The process-group mount gives `system_server` more than AOSP does.** The 3.4 kernel has no
   cgroup v2, so `init.classic.rc` mounts a cgroup v1 hierarchy without controllers at
   `/sys/fs/cgroup` (`name=q20procgroup`, `nodev noexec nosuid`) and gives the folder to
   `system`, as AOSP's `cgroups.json` asks for the v2 root. Its files have the type `cgroup`,
@@ -364,7 +360,6 @@ Not done yet. The steps, each of which can be undone:
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
 | `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. In a `dev` image of upstream's 12L tree, once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone; the fork's Android 11 tree does not have it). A `standard` image has no such service, in both trees: its definition is in `init.classic.dev.rc`, which only a `dev` image installs, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. Once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone). A `standard` image has no such service, whatever the command line says (not verified on a phone) |
 
 Two things `default.json` does not close:
 
@@ -381,15 +376,25 @@ Two things `default.json` does not close:
 With the test kernel, the first key presses and touch reports after boot go to the kernel log
 (`CONFIG_Q20_INPUT_LOG`; `q20_kbd=full`, `q20_touch=on`, `q20_tpad=on`). The release kernel has
 no such log, and `make-atags.py` refuses the `debug` words of `q20_touch=` and `q20_tpad=` for
-it. Both configurations also ask for selected logcat lines to be copied into the kernel log
-(`androidboot.q20.logkmsg=1`), which only a `dev` image does, and set `ignore_loglevel`. The
+it. The development configurations also ask for selected logcat lines to be copied into the kernel
+log (`androidboot.q20.logkmsg=1`), which only a `dev` image does; `default.json` and
+`default-emmc.json` name the copy as off. All of them set `ignore_loglevel`. The
 kernel log is kept in preserved memory and can be read from BB10 after a reset, so with the test
 kernel a passcode typed right after boot can end up readable there. The release kernel lets only
 privileged readers see the kernel log (`CONFIG_SECURITY_DMESG_RESTRICT`).
 
-Both set `q20_wdt_max=0`: a hung Android whose kernel still runs is never reset by the AP
-watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkmsg=1` and the
-`debug` words for a `standard` release, so neither file can be used for one as it is.
+All of them set `q20_wdt_max=0`, and a `standard` release must: the word is a maximum uptime,
+not a hang detector. With a number N the kernel stops petting N seconds after boot and the phone
+is reset within 45 s, healthy or not; without the word N is 240. What brings the phone back to
+BB10 is the kernel petting its three watchdogs itself (the AP watchdog from a timer, the PMIC's
+from a work item, TrustZone's from CPU0): a panic or an oops within seconds, a soft lockup after
+about 20 s (it panics), a CPU that holds the pet timer with interrupts off within 45 s, work items
+that no longer run within about 55 s. This is read from the kernel source; a panic's return to
+BB10 has been seen on the phone. **A hung Android whose kernel still runs is not covered: nothing
+resets the phone, and the way out is to hold the power key for about 15 seconds.** A hard lockup
+of the CPU that holds none of the pet timers is not covered either (no hard-lockup detector is
+built). `tools/release/assemble.py` requires the four watchdog words for a `standard` release
+(item 11 below) and refuses the USB shell switch, `logkmsg=1` and the `debug` words.
 
 ### The hardened configuration
 
@@ -513,8 +518,10 @@ kernel.
 - The card's first partition is writable from BB10 apps and from Android.
 - KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
   credential verifier are not protected by hardware.
-- In `dev` images a device overlay disables the lock screen for users who have not set a screen
-  lock. `standard` images keep the stock lock screen (not verified on a phone).
+- In `dev` images the lock screen is off after a fresh installation
+  (`ro.lockscreen.disable.default`); the user can choose Swipe, PIN, password or pattern in
+  Settings. `standard` images keep the stock lock screen (not verified on a phone). See
+  [hardware/lock-screen.md](hardware/lock-screen.md).
 
 ### The key-mapping app and its root helper
 
@@ -597,7 +604,6 @@ several roles, each in a domain of its own (see "SELinux"), and, in the `su` dom
 shell, the helper that puts adb beside it, the shell's guard, the log copier and a GPU test
 started only by a boot switch; these five exist only in a `dev` image
 (`init.classic.dev.rc`; four in the fork's Android 11 tree, which has no adb beside the shell). The sensors service is given the `input` group, so it can read every
-(`init.classic.dev.rc`). The sensors service is given the `input` group, so it can read every
 input device, keyboard and touch screen included.
 
 ### The hardware test app
@@ -713,6 +719,16 @@ alternative manifest for the official LineageOS base, which was never built.
 - The series adds root-writable `/proc/q20_*` control files with large effects (clock requests
   to the power manager, watchdog control). Some world-readable ones print physical addresses.
 - The kernel holds the TrustZone watchdog token material in memory for as long as it runs.
+- Sound is in both kernel configurations since kernel patch 0148: the sound card through the
+  audio DSP that BB10 left running, with no voice path, no DSP loader and no ADSP RPC built. The
+  speaker amplifier's switch files (`/sys/kernel/q20_audio/amp*`) are mode 0600 (root only). The
+  microphone is reached through Android's audio service and its `RECORD_AUDIO` permission, as on
+  any phone; `/dev/snd/*` is mode 0660 for system and the audio group (AOSP's ueventd rule).
+- The torch and the charge supervisor are in both kernel configurations since kernel patches 0150
+  and 0151. `/proc/q20_torch` and `/proc/q20_charge` are mode 0600 (root only). The torch's
+  `brightness` node is owned by the `cameraserver` user, mode 0644 (`init.q20.camera.rc`), so an
+  app switches it only through Android's camera service (the flashlight tile). The supervisor
+  writes three PMIC registers with BB10's values and refuses any other write.
 - The magnetometer's `cal` attribute (AMI306 serial number) is 0400 (root only) since kernel
   patch 0069 (not verified on a phone).
 - Wi-Fi uses a fixed, locally administered address per phone; there is no per-network address
@@ -737,23 +753,6 @@ alternative manifest for the official LineageOS base, which was never built.
 
 Not in any image by default. If you add them at build time, Google's services are installed as
 privileged apps, as on any Android device with them.
-
-### WebView
-
-- The system WebView is LineageOS's prebuilt Chromium with a few instructions changed
-  (`devices/classic/android/device/webview`), so that it can use the Adreno 225. It is signed with
-  the image's default key like the stock module. Security fixes for it arrive only with a new
-  image: Google Play cannot update this package, and the overlay `Q20WebViewProviders` stops
-  Android from switching to Google's WebView. Each WebView update needs the change made again
-  before it can ship.
-- WebGL, WebGL 2 and WebGPU stay off for web pages in both flavours: the changed WebView always
-  reports them as blocklisted or disabled, whatever the GPU lists and command-line switches say,
-  and Chromium's GPU service then refuses every WebGL context. Page scripts cannot send shaders or
-  GL commands to the driver. Not verified on a phone.
-- What remains is the compositor's own use of GL: every app that shows a web page drives the
-  2014-era GPU driver from its own process to composite tiles and video frames, as hwui already
-  does for the rest of the screen. Page content reaches the driver only as pixels (tiles are
-  rastered on the CPU) and as decoded video frames.
 
 ## BB10 side
 
@@ -781,7 +780,6 @@ bb2droid:
 - The app is unprivileged and unsigned. It can only write requests to one PPS object that is
   writable by the app's group; the boot chooser checks every request against allow-lists. With
   `go_confirm=app`, the default, a real start is confirmed only on the app's own screen;
-  `go_confirm=system` adds a system dialog that an app cannot imitate.
   `go_confirm=system` adds a system dialog that an app cannot imitate (one start of Android
   through that dialog has worked on a phone, 2026-12-20).
 - **What that channel can undo.** The allow-list for the app's `set` request includes
@@ -889,17 +887,17 @@ made yet.**
 
 | # | Requirement | State |
 |---|---|---|
-| 1 | Signed with the project's own release keys, kept outside the repository | Required. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused |
+| 1 | Signed with the builder's own release keys, kept outside the repository; or with the public AOSP test keys, in a release that says so | Required, in one of the two forms. Own keys are the default. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused. Test keys, by the maintainer's decision of 2026-12-10 ([Build and signing](#build-and-signing)): only with `BB2DROID_TEST_KEYS=1` for the build and `--test-keys` for `assemble.py`, which then requires the opposite of the above, so that the release is what its name says: the AOSP test platform certificate, `ro.build.tags=test-keys`, a build record of the build's default keys, a release id ending in `-testkeys`, a folder name containing `test-keys`, and `signing=aosp-test-keys` in `release-info.txt`. Such a release does not have the property the own-keys form gives: its signature can be made by anyone. The other items of the bar are unchanged for it |
 | 2 | No USB root shell: `default.json`, verified on a phone | Required. Image: a `standard` image never starts the shell. Tooling: `assemble.py` refuses `androidboot.q20.usb=` on the command line. `default.json` has never been booted |
 | 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. The plain ramdisk has booted on one phone in a `dev` release (the hardened configuration), where adb asked for the computer's key; no `standard` image has booted with it |
 | 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
-| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
-| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Written: type `q20_keys_prop`, domain `q20_keys` (ran on a phone that enforced, 2026-12-18; what a key press does was not recorded as used then). Without effect while SELinux is permissive |
+| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. `default.json` and `default-emmc.json` carry `androidboot.q20.logkmsg=0`; a host test checks that neither has a word of this item |
+| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain. The 12L tree copy has upstream's policy for it (type `q20_keys_prop`, domain `q20_keys`), not in the Android 11 images; it ran on upstream's phone with SELinux enforcing (2026-12-18; what a key press does was not recorded as used then), not on this fork's phone. Without effect while SELinux is permissive |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
 | 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, and one phone has booted that way (2026-12-19; "Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
-| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option exists and has worked on one phone, once ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
-| 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |
+| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here. Upstream's encryption option is in the 12L tree copy only ([data-encryption.md](data-encryption.md)) and has worked on upstream's phone, once; the Android 11 images of this fork do not have it, because their `data-grow` step fills the partition the footer would need. Whether the installer must state it is open |
+| 11 | The kernel's watchdogs armed and petted by the kernel for the whole run, with no uptime limit, so that a kernel that stops returns the phone to BB10 | Required. Tooling: `assemble.py` requires `q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet` on the command line, each exactly once and with no other word of that name (`required_command_line` of `flavours.json`); `default.json` and `default-emmc.json` have them. What it gives: BB10 again within about a minute after a panic, an oops, a soft lockup or a kernel whose timers or work items stop ([above](#the-two-boot-configurations-and-the-usb-port)). **What it does not give: a hung Android with a live kernel is reset by nothing; hold the power key for about 15 seconds.** Until 2026-12-11 this item asked for a finite `q20_wdt_max`. That word is a maximum uptime (240 s when it is absent): a finite value resets a healthy phone and catches a hang only by that scheduled reset. A deadline that Android has to renew is on the fork's roadmap ([FORK.md](../FORK.md)) |
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
 | 14 | The app package not world-writable during installation, or the window closed | Documented weakness. Mode `0666` |

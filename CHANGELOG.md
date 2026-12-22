@@ -11,6 +11,106 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.5-testkeys] - 2026-12-20
+
+Mora 10 Launcher 0.7.12 as the home. The kernel, the ramdisks and the BB10-side tools are those of 0.3.4; the Android
+images were built again from the same LineageOS tree and patches with the new launcher. Published without being started
+on a phone as a whole; 0.3.4, with 0.7.11, ran on one phone the same day.
+
+### Changed
+
+- Fork: Mora 10 Launcher is pinned at 87599f7 (0.7.12, code 71200), up from 0.7.11: BB10's peek on a swipe up that is
+  held (the strip of unread counts comes in, and bending right draws the Hub in), widgets moved, sized and taken off the
+  page as on Android's own home, the keyboards of the Titan phones moving the focus as a trackpad does, and ready
+  answers in the Hub drawn as bubbles to send. Its manifest and its allow-list are those of 0.7.11.
+
+## [0.3.4-testkeys] - 2026-12-20
+
+Upstream's main to 35ea5f4 (meowingwhitey/bb2droid, 18-20 December 2026) and its branch `fix/ims-probe-timer-and-tests`
+(0f64a24), with Mora 10 Launcher 0.7.11. It ran on one phone on 2026-12-20, installed over 0.3.3 with the user data
+kept: the rehearsal with the new loader passed, Android came up with the GPU, Wi-Fi and the launcher 0.7.11 as the home,
+`q20-trackpad-keys` came up with its key layout, Q20 keys showed the trackpad rows, the hardware test app held
+`CONTROL_DEVICE_LIGHTS` as a privileged app, and a red notification set the LED's bank with the new values and blinked it
+with no driver error. Not tried there: steps by a finger on the trackpad, how the LED looks, the rear camera's colours,
+mobile data (no SIM).
+
+### Added
+
+- Fork, from upstream: kernel 0196-0199 (upstream's 0151-0154). 0196: the trackpad sends arrow keys on a new input
+  device, `q20-trackpad-keys`, one key per 26 counts (as the Zinwa Q25's keyboard driver does), with a mouse mode and
+  run-time files under `/sys/devices/platform/q20-trackpad/`; keys is the default. 0197: two camera handoff states
+  (a request word 0 beside a closed rail, a PLL2 BB10 left running) and freed capture buffers kept 10 s. 0198: the test
+  aids build without a built-in initramfs (for upstream's hardened configuration); the help texts of the options this
+  fork's release kernel builds stay as they were. 0199: raw PMIC register files of the LED, for debugging; no
+  configuration sets them.
+- Fork, Android 11: the trackpad's key layout and device configuration (`q20-trackpad-keys.kl`, `.idc`;
+  `BlackBerry_Classic_Trackpad.idc` now says pointer, which only mouse mode uses), "Trackpad" and "Trackpad sensitivity"
+  rows in Q20 keys, and the service `q20-trackpad-apply` that carries `persist.q20.trackpad.*` to the kernel, as in
+  upstream's 12L tree.
+- Fork, from upstream: the boot chooser repeats a launch that backed out with CPU1 not parked, up to `launch_retries`
+  (2) times in the same watchdog window; the loader logs its scheduling and can raise its threads' priority
+  (`loader_prio`, off). With this fork's verified TrustZone hours the repeat needs the shorter launch minimum. The
+  phone-side install starts BB10's installer daemon when a job has no answer after 20 s and none runs.
+- Fork, from upstream: `bb2droid gui`, upstream's Tk window over the text installer. It offers the microSD card only;
+  the fork's desktop installer (`installer/gui/`) stays the way to the internal storage.
+- Fork, from upstream: `assemble.py` refuses a system image and a vendor image of two builds (different build
+  fingerprints: Android shows "There's an internal problem with your device" at every start). The fork compares
+  `vendor-emmc.img` with `system.img` too and records its fingerprint in `release-info.txt`. `release.json` says what each
+  flavour's boot bundle opens (root shell on USB, debug ramdisk, SELinux mode), from both bundles of an eMMC release.
+- Fork, from upstream: the hardware test app has an LED screen. It is a privileged app in `system_ext` for one permission,
+  `CONTROL_DEVICE_LIGHTS`, with its allow-list in both trees; the fork reaches `LightsManager` through reflection so
+  that the app still builds against API 30. With Android 11's `lights.msm8960` the service offers no light to apps, so
+  only the screen's notification blink works there.
+- Fork, from upstream, in the 12L tree copy only: the hardened configuration (`devices/classic/boot/hardened.json`,
+  `kernel/msm8960/hardened.config`), its own AIDL lights service with a camera and microphone indicator, the
+  square-screen and hardware-key patches of Settings, the lock screen, notifications, Camera2 and LatinIME, the vold
+  password check, `android/build/make-keys.py`, and the marker key that Android takes from the card's firmware area.
+
+### Changed
+
+- Fork, from upstream: kernel 0194 and 0195 carry upstream's later changes to its 0112 and 0142 (here 0157 and 0186) as
+  patches of their own. 0194: the rear S5K3H7 reports GRBG, not GBRG (upstream's phone showed red objects blue). 0195:
+  the LED bank runs on the 32 kHz clock (0x140 = 0x40) and the value is written while the bank runs; the values at full
+  become red 0x36, green 0x26, blue 0x26, which looked close to white on upstream's phone. The LED's colours and
+  brightness therefore differ from 0.3.1-0.3.3, where the earlier driver lit it on this fork's phone.
+- Fork, from upstream: the installer asks for the phrase of a phone left open on USB by what `release.json` says the
+  bundle opens, not by the flavour's name, and writes the boot chooser's marker key into the firmware area too: the
+  last slot, after the fork's GPU driver on the card and in `firmware.img`. Android 11 does not read that slot; its
+  markers stay in `marker.img`.
+- Fork, Android 11: mobile data goes ahead by default (`ro.vendor.q20.ril.data_default=on`, upstream's 48d5155), in the
+  images with telephony. This fork's phone has no SIM.
+- Fork: Mora 10 Launcher is pinned at bc24ba7 (0.7.11, code 71100), up from 0.7.5: a first page of the most used apps,
+  the ways to reach a contact from the search, pages that stay whole after the phone was on its side, gestures of
+  one's choice with a double tap that can lock the screen, touchpad keyboards that click the icons, Active Frames in
+  three rows, and one accent colour with corners in three sizes. Its manifest gains `DEVICE_POWER` and an accessibility
+  service (`LockService`) for the lock.
+
+### Fixed
+
+- Fork, from upstream: the IMS probe compares its transaction timer signed and builds without `memmem` (0f64a24).
+- Fork: on the internal storage the installer's note says the firmware files went into `firmware.img`, not into the
+  card's firmware area.
+
+## [0.3.3-testkeys] - 2026-12-20
+
+Mora 10 Launcher 0.7.5 as the home. The kernel and the BB10-side tools are those of 0.3.2-testkeys; the Android images
+were built again, from the same LineageOS tree and patches, with the new launcher. It ran on one phone on 2026-12-20,
+installed over 0.3.1 with the user data kept: the search handed words to an app and the built-in browser's "Add
+shortcut" put a page on the home ([README.md](README.md), Status).
+
+### Changed
+
+- Fork: Mora 10 Launcher is pinned at 6a7c7f7 (0.7.5, code 70500), up from 0.3.0. It brings a Hub that sorts its rows,
+  shows pictures and people, has an agenda and can read the phone's own call log and text messages; a search that
+  works answers out; a page of widgets, off until it is turned on; the system's font; the apps of a work profile; and
+  Active Frames that can be pinned. Since 0.7.2: the home can hide the status bar; shortcuts that other apps pin
+  ("Add to Home screen" of a browser) land on the home; the Hub's peek is drawn in the Hub's colour; the search can
+  hand the words to chosen apps and can open on a swipe down; a pile in the Hub shows its newest unread entry. Its privapp allowlist gains `BIND_APPWIDGET`, for other apps' widgets. The
+  permissions it did not have before (`READ_CALENDAR`, `READ_CALL_LOG`, `READ_SMS`, `SEND_SMS`) are not granted by the
+  image: the launcher asks for each when its part is turned on. Built in the LineageOS 18.1 tree (`m Mora10Launcher`)
+  and read back from the APK (0.7.2, the allowlist with its new entry); 0.7.5 needs no new permission. The APK taken
+  out of this release's system image is 0.7.5 (code 70500), signed with the platform key.
+
 ### Fixed
 
 - Fork: the launcher's settings showed "Version 11" in the image. Mora 10 Launcher is now pinned at 7d973e9, whose
@@ -1631,7 +1731,10 @@ kernel and the `dev` flavour only, and off here.
   reports within the buffer (patches 0138, 0139, test configuration). Not yet run on a phone
   with this series.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.2-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.5-testkeys...main
+[0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
+[0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys
+[0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys
 [0.3.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.2-testkeys
 [0.3.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.1-testkeys
 [0.3.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.0-testkeys

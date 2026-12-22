@@ -222,6 +222,8 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/keylayout/pmic8xxx_pwrkey.sleep.kl:$(TARGET_COPY_OUT_VENDOR)/etc/q20/pmic8xxx_pwrkey.sleep.kl \
     $(LOCAL_PATH)/idc/PM8922_keypad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/PM8922_keypad.idc \
     $(LOCAL_PATH)/idc/BlackBerry_Classic_Trackpad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/BlackBerry_Classic_Trackpad.idc \
+    $(LOCAL_PATH)/idc/q20-trackpad-keys.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-trackpad-keys.idc \
+    $(LOCAL_PATH)/keylayout/q20-trackpad-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/q20-trackpad-keys.kl \
     $(LOCAL_PATH)/idc/q20-touchscreen.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-touchscreen.idc
 
 # Action assignment for the six special keys. Keys whose action is "hot" are reported by the kernel
@@ -238,13 +240,18 @@ PRODUCT_PACKAGES += \
 # running as android.uid.system so that it can write persist.q20.key.*.
 
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
-# battery, audio and radios, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
-# tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of this
-# tree and the build compiles it there. Signed with the build's default key
-# (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. An ordinary
-# app: no shared user id, not privileged; it asks for its one runtime permission (microphone) itself.
+# LED, battery, audio and radios, in every image of both flavours as /system/system_ext/priv-app/Q20HwTest.
+# Its source is tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of
+# this tree and the build compiles it there. Signed with the build's default key
+# (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. No shared user id;
+# it asks for its one runtime permission (microphone) itself. Privileged for one permission since
+# upstream's LED screen (CONTROL_DEVICE_LIGHTS): the allow-list below names it and no other, which
+# ro.control_privapp_permissions=enforce needs. With lights.msm8960 (HIDL) the lights service of Android
+# 11 offers no light to apps, so the screen's steady colours say so; its notification blink works.
 PRODUCT_PACKAGES += \
     Q20HwTest
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/privapp-permissions-org.bb2droid.hwtest.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-org.bb2droid.hwtest.xml
 
 # Q20BlackShade (blackshade/): overlay of SystemUI with the black colours of the key-tile shade,
 # turned on and off by SystemUI together with LineageOS's black theme
@@ -753,7 +760,8 @@ endif
 #   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
 #   HAL is needed. red, green and blue (the notification LED, with the blink attributes the HAL
 #   writes through /sys/class/leds/red/device/) exist only with q20_led=on on the kernel command
-#   line (board-q20-led.c; its registers are not yet confirmed on a phone). The HAL has no battery
+#   line (board-q20-led.c), which the boot configurations set since 0.3.1; the registers were checked
+#   on a phone on 2026-12-18 (docs/hardware/notification-led.md). The HAL has no battery
 #   light (overlay-lineage: config_deviceLightCapabilities).
 #   The composer has no brightness control, so Android sets the backlight
 #   through the lights HAL; without the HAL the brightness is fixed, and on a

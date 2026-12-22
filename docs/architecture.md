@@ -63,7 +63,6 @@ The *boot chooser* (`bb10/boot-chooser`) is a shell script installed as an add-o
 
 With the default settings that is all it does at boot: BB10 keeps running, no dialog is shown and
 nothing starts Android. (Seen on upstream's phone on 2026-12-17, and covered by the host test.) This boot flow begins
-nothing starts Android. (Seen on a phone, and covered by the host test.) This boot flow begins
 with a pause of about 25 seconds (`settle_s`); a start asked before the flow has ended is
 refused as already running.
 
@@ -244,7 +243,6 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 
 | Partition | Size | Contents |
 |---|---|---|
-| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker |
 | 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker. After a handoff BB10 can report it as full although it is empty ([status.md](status.md), known defects) |
 | 2 | 3 GiB, ext4 | `system` |
 | 3 | 256 MiB, ext4 | `vendor` |
@@ -255,28 +253,23 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 - **Restart from Android.** The kernel programs a short AP watchdog timeout and lets it bite.
   The SoC resets and the stock boot chain boots BB10.
 - **Hang.** If the kernel stops, a watchdog resets the phone into BB10. A hang in Android
-  user space with a live kernel is not caught when `q20_wdt_max=0`, which both shipped boot
-  configurations set.
+  user space with a live kernel is not caught. The boot configurations set `q20_wdt_max=0`
+  because that word is a maximum uptime: a number would end such a run, and every healthy one
+  too.
 - **By hand.** Holding the power key for about 15 seconds forces a reset.
 
 On the next BB10 boot the chooser runs again. The marker files on the card's first partition
 connect the two systems: the chooser writes a nonce before each launch, and in upstream's 12L tree
 Android answers with a keyed token once it has booted (`q20-boot.sh boot-ok`: the first partition is mounted for that
 moment only, and one file is written). Android can do so only when it holds the phone's marker
-key, which nothing places there yet; without the key the chooser counts the launch as
-unconfirmed. A marker with which Android requests the system for the next boot is defined on the
-BB10 side and not written by Android. The Android side has not run on a phone.
-The fork's Android 11 images do not write the card markers; installed on the internal storage
-they write the started-fine and next-boot markers of `marker.img` instead
-([emmc-install.md](emmc-install.md)).
-connect the two systems: the chooser writes a nonce before each launch, and Android answers with
-a keyed token once it has booted (`q20-boot.sh boot-ok`: the first partition is mounted for that
-moment only, and one file is written). Android can do so only when it holds the phone's marker
 key. The installer has the phone copy the key into the last slot of the card's firmware area,
 and Android copies it from there into its data at boot (`q20-boot.sh marker-key-import`; host
 tests only, not run on a phone); without the key the chooser counts the launch as
 unconfirmed. A marker with which Android requests the system for the next boot is defined on the
 BB10 side and not written by Android. The Android side has not run on a phone.
+The fork's Android 11 images do not write the card markers; installed on the internal storage
+they write the started-fine and next-boot markers of `marker.img` instead
+([emmc-install.md](emmc-install.md)).
 
 ## Glossary
 
