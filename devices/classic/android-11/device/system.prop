@@ -39,6 +39,12 @@ dalvik.vm.boot-dex2oat-threads=2
 dalvik.vm.dex2oat-cpu-set=0
 dalvik.vm.boot-dex2oat-cpu-set=0,1
 
+# Dalvik heap: raise the free-space floor from 512 KiB (AOSP phone-xhdpi-2048-dalvik-heap.mk)
+# to 2 MiB, as [jf] and [htc] do on 2 GiB devices. It avoids a GC at the very start of an app
+# that allocates a burst of objects while loading its first screens; the cost is 1.5 MiB of
+# free heap per process. zygote reads this at startup (setprop then restart zygote to compare).
+dalvik.vm.heapminfree=2m
+
 # The UI thread and the RenderThread of the app on screen run SCHED_FIFO
 # (ActivityManagerService.java, sys.use_fifo_ui), so they preempt dex2oat, sync and background apps.
 # The kernel's global RT limit (950 ms of each second) bounds a thread that spins. From

@@ -191,6 +191,11 @@ endif
 Q20_WITH_LIGHTS ?= true
 ifeq ($(Q20_WITH_LIGHTS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights.xml
+# The CAF display repo is synced back in via q20-display.xml (needed as a build dependency of
+# the VIDC codecs). Its display/Android.mk would define lights.$(TARGET_BOARD_PLATFORM) too,
+# colliding with this tree's lights/ HAL. We ship our own Q20 lights HAL, so tell CAF to skip
+# its liblight (display/Android.mk: ifneq ($(TARGET_PROVIDES_LIBLIGHT),true)).
+TARGET_PROVIDES_LIBLIGHT := true
 endif
 # The vibrator is shipped by default too (same default as device.mk).
 Q20_WITH_VIBRATOR ?= true
