@@ -49,8 +49,8 @@ PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
 # lists SystemUI and Trebuchet (vendor/lineage/config); this adds the home, Mora 10 Launcher, and the
 # apps a user touches most with the providers behind them: Settings and its search, the input
 # method, the file picker, the installer dialogs, contacts and their provider, clock, calculator,
-# the browser and the WebView, the LineageOS settings, the Bluetooth app. Telephony apps are left as
-# they are. Price: more space in the system image (the 0.2.2 image had 211 MiB free) and a longer
+# the browser and the WebView, the LineageOS settings, the Bluetooth app. With telephony on, the
+# dialer is added too (below). Price: more space in the system image (the 0.2.2 image had 211 MiB free) and a longer
 # build. The list is upstream's of its 12L tree (2ea6d6b), with Mora 10 Launcher added.
 PRODUCT_DEXPREOPT_SPEED_APPS += \
     SystemUI \
@@ -732,11 +732,19 @@ $(error Q20: Q20_WITH_TELEPHONY=true needs the RIL module libril-q20 in $(Q20_RI
 endif
 PRODUCT_PACKAGES += \
     libril-q20
+# Compile the dialer in full when telephony is on, so the first call or the first opening of
+# the dialer does not pay for JIT/interpreting its code on two cores without frequency scaling.
+PRODUCT_DEXPREOPT_SPEED_APPS += Dialer
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
-    $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc
+    $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc \
+    $(LOCAL_PATH)/telephony/ims-up.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/ims-up.rc \
+    $(LOCAL_PATH)/telephony/ims-up.sh:$(TARGET_COPY_OUT_VENDOR)/bin/ims-up.sh \
+    $(LOCAL_PATH)/telephony/imsd:$(TARGET_COPY_OUT_VENDOR)/bin/imsd \
+    $(LOCAL_PATH)/telephony/qmi-query:$(TARGET_COPY_OUT_VENDOR)/bin/qmi-query
+# China Telecom 46011 is CS-detached; mobile data must be on at boot for the VoLTE IMS PDP.
 PRODUCT_SYSTEM_PROPERTIES += \
-    ro.com.android.mobiledata=false \
+    ro.com.android.mobiledata=true \
     ro.com.android.dataroaming=false \
     ro.telephony.default_network=9 \
     ro.telephony.call_ring.multiple=false \

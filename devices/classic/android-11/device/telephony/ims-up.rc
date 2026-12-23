@@ -1,0 +1,16 @@
+# ims-up: bring up the user-space VoLTE/IMS stack on Q20 with a China Telecom (46011) SIM.
+# Installed as /vendor/etc/init/ims-up.rc only when Q20_WITH_TELEPHONY=true.
+# The DMUX control-channel numbering changes across modem restarts, so ims-up.sh probes
+# /dev/smdcntl1..9 instead of assuming a fixed channel.
+
+service ims-up /vendor/bin/ims-up.sh
+    user root
+    group root radio inet
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+    stdout /data/local/modem/ims-up.log
+    stderr /data/local/modem/ims-up.log
+
+on property:sys.boot_completed=1
+    start ims-up

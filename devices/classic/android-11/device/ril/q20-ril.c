@@ -1939,7 +1939,7 @@ static void dial(const RIL_Dial *d, size_t len, RIL_Token t)
 {
     uint8_t req[100], clir;
     size_t k = 0, n = d && len >= sizeof(RIL_Dial) && d->address ? strlen(d->address) : 0;
-    struct qmi_msg m;
+    struct qmi_msg m = {0};
     int err = 0;
     uint16_t l;
     const uint8_t *v;
@@ -1986,10 +1986,24 @@ static void dial(const RIL_Dial *d, size_t len, RIL_Token t)
         clir = d->clir == 1 ? 2 : 1;
         qmi_put_tlv(req, sizeof(req), &k, 0x11, &clir, 1);
     }
-    if (ask(QMI_SVC_VOICE, (uint8_t)c_voice, 0x0020, req, k, &m, &err) || err) {
-        QLOG("dial: refused by the modem (qmi error %d)", err);
-        RIL_onRequestComplete(t, RIL_E_GENERIC_FAILURE, NULL, 0);
-        return;
+    // Some modems (China Telecom CDMA/LTE CSFB) start the call and raise the DIALING
+    // indication promptly, but do not answer the QMI VOICE DIAL request within 5 s.
+    // Give the response more time, and if it still does not arrive, check the call list:
+    // a live MO call means the dial succeeded, so let telephony track it instead of
+    // declaring failure and hanging up.
+    int rc = qmi_request(QMI_SVC_VOICE, (uint8_t)c_voice, 0x0020, req, k, &m, &err, 8000);
+    if (rc || err) {
+        struct qcall q[MAX_CALLS];
+        int n = call_list(q), mo = 0;
+        for (int i = 0; i < n; i++)
+            if (q[i].dir != 2 && q[i].state != 8 && q[i].state != 9)
+                mo = 1;
+        if (!mo) {
+            QLOG("dial: refused by the modem (qmi error %d, rc %d)", err, rc);
+            RIL_onRequestComplete(t, RIL_E_GENERIC_FAILURE, NULL, 0);
+            return;
+        }
+        QLOG("dial: QMI DIAL response timed out but an outgoing call is active; proceeding");
     }
     v = qmi_tlv(&m, 0x10, &l);
     QLOG("dial: call %d started (%zu digits)", v && l >= 1 ? v[0] : -1, n);

@@ -748,3 +748,9 @@ identifiers by construction, but read them first.
   after the handoff, the QMUX channel driver, the A2 BAM-DMUX takeover and the QMI RIL.
 - linux-msm's [rmtfs](https://github.com/linux-msm/rmtfs) (BSD-3-Clause): the remote file system
   server whose read-only mode keeps the modem's writes in RAM, the model for step R1.
+
+## 2026-12-23 dev17 VoLTE fix archive
+
+See [telephony-volte-dev17.md](telephony-volte-dev17.md) for the reproduced China Telecom
+(46011, CS detached) VoLTE bring-up: automatic DMUX control-channel discovery, resident
+`qmi-query` IMS PDP, `imsd` registration, and the `q20-ril.c` CS DIAL fallback.
