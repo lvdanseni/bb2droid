@@ -213,7 +213,8 @@ public class MainActivity extends Activity {
             String value;
             if (position == ROW_MODE) {
                 title = mTrackpadRows[0];
-                value = describeTrackpad(TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes, 0);
+                /* the kernel default is mouse (patch 0207): an unset property shows Pointer */
+                value = describeTrackpad(TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes, 1);
             } else if (position == ROW_THRESHOLD) {
                 title = mTrackpadRows[1];
                 value = describeTrackpad(TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds,
