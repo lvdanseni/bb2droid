@@ -13,15 +13,16 @@
 #     own session and process group, out of reach of that cleanup.
 #   * The service runs in the su domain (the shell domain had no entrypoint permission for the
 #     vendor file and was denied on every write under /data/local/modem).
-service ims-up /vendor/bin/ims-up.sh /data/local/modem/ims-up.log
-    user root
-    group root radio inet
-    seclabel u:r:su:s0
-    disabled
-    oneshot
-    # This init supports only "console" (Android 11 dropped the service-level
-    # stdout/stderr keywords; init logged "Invalid keyword" for them). The wrapper
-    # redirects its own output to the log file and mirrors it to the kernel log.
-
+# An "exec" action, not a "service": init kills a service's whole process group
+# when the service ends, and on Android R+ it does that for oneshot services too
+# ("Killed 2 additional processes from a oneshot process group for service
+# 'ims-up'"). The cleanup goes through the service's cgroup, which is per uid, so
+# setsid does not help: the resident qmi-query and imsd died with the wrapper.
+# An exec action is not a service: init runs it once, puts it in no service
+# cgroup and cleans up no process group, so the daemons stay up.
+#
+# The script takes the log file as its first argument and redirects itself:
+# Android 11's init has no service-level stdout/stderr keywords (only "console";
+# init logged "Invalid keyword" for them).
 on property:sys.boot_completed=1
-    start ims-up
+    exec /system/bin/sh /vendor/bin/ims-up.sh /data/local/modem/ims-up.log
