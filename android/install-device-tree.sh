@@ -18,10 +18,10 @@
 # What it does
 #   1) manifests/q20.xml -> <root>/.repo/local_manifests/q20.xml            (before repo sync)
 #   2) devices/classic/android/device/ -> <root>/device/blackberry/classic/  (after repo sync)
-#      BB2DROID_DEVICE_TREE names another tree in the repository; the fork's Android 11 build
+#      BB2DROID_DEVICE_TREE names another tree of the repository; the fork's Android 11 build
 #      uses devices/classic/android-11/device, which holds the telephony folder with the
-#      VoLTE stack. Without the variable the telephony files would not be installed at all
-#      and the image would lose the VoLTE boot fix.
+#      VoLTE stack. Without the variable the telephony files are not installed at all and the
+#      image loses the VoLTE boot fix.
 #   3) the board flags and the driver file list from devices/classic/android/graphics/
 #      -> <root>/device/blackberry/classic/graphics/
 #   4) symbolic link hardware/qcom-caf/msm8960/Android.mk -> ../common/os_pickup.mk
@@ -78,14 +78,11 @@ ROOT=$(cd "$1" && pwd)
 MODE=${2:-all}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
-# The device tree to install. The default is the tree for the upstream Android versions;
-# the fork builds Android 11 from devices/classic/android-11/device, which carries the
-# telephony folder with the VoLTE stack (ims-up.rc, ims-up.sh, imsd, qmi-query). Set
-# BB2DROID_DEVICE_TREE to that path when building Android 11, so the tree is installed
-# from the repository and no file of it has to be copied into the source tree by hand
-# (a hand copy is lost at the next install: the target folder is deleted and written
-# again, and the telephony files are not part of the tree that is copied).
-TREE_SRC="$REPO/${BB2DROID_DEVICE_TREE:-devices/classic/android/device}"
+# BB2DROID_DEVICE_TREE names another device tree of the repository (the fork's Android 11 tree:
+# devices/classic/android-11/device, see android/lineage-18.1/README.md). That tree carries the
+# telephony folder with the VoLTE stack (ims-up.rc, ims-up.sh, imsd, qmi-query): without the
+# variable the telephony files are not installed at all and the image loses the VoLTE boot fix.
+TREE_SRC=${BB2DROID_DEVICE_TREE:-$REPO/devices/classic/android/device}
 GFX_SRC="$REPO/devices/classic/android/graphics"
 MANIFESTS="$HERE/manifests"
 GAPPS_SRC="$HERE/gapps"
