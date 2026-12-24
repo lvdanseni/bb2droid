@@ -273,6 +273,25 @@ uses the GPU only when the installer put the driver into the phone's firmware ar
 
 审计后 `android/install-device-tree.sh` 与上游的差异**只剩注释**。
 
+### 附：BB10（QNX）侧的同类坑 —— 刷机与切换时踩到的
+
+刷 dev19 时在 BB10 侧遇到的问题，与 Android 侧那批是同一类（**某个环境里你以为存在的命令，
+其实不存在**）：
+
+| 坑 | 现象 | 正解 |
+|---|---|---|
+| QNX 没有 `printf` | `printf: cannot execute`（rc=126），而 `command -v printf` 会返回成功 | 用 ksh 内建 `print -r -- "..."` |
+| QNX 的 `date -t` 返回空 | nonce 变成 `7777702.` → serve 报 `malformed nonce` | epoch 取**主机**的时间；serve 只拒绝超过 120 秒或早于自身启动的请求 |
+| PPS request 对象会累积 | 每次发请求，serve 先收到上一次的残留（旧 nonce）→ 一条 `malformed nonce` 噪声 | 判定成功要看 `Start Android confirmed in the app`，**不要把 malformed 当失败** |
+| request 文件权限 | `root:dev16 0620`，devuser 的 shell 用 `>` 写不进去 | 经 `/base/bin/__root` 写（wrapper 本来就走它） |
+| app 路径要求手机解锁 | `go stopped: the phone is locked (screenLocked)`，请求被安全检查拒掉 | 这是设备端的设计，不是 bug；发请求前确认 `lock: notLocked` |
+| 排练后 serve 会退出 | serve.pid 变成陈旧的，`pidin` 里没有进程 → 请求写进去没人读 | `sh -c 'sh boot-chooser.sh serve >> boot.log 2>&1 &'` 重新拉起（QNX 无 nohup，`&` 在 `sh -c` 里可用） |
+| QNX 的 ksh 不接受某些 `&` 位置 | `syntax error: ';' unexpected` | 后台任务一律包在 `sh -c '... &'` 里 |
+
+**教训（与 Android 侧同源）**：`command -v` 返回成功不代表命令能执行（QNX 与 Android 都有这个
+陷阱）；在一个环境里手工跑通，不代表脚本在另一个环境里能跑——**每个环境都要单独验证它真正
+需要的那几个命令**。
+
 ## 八、遗留
 
 | 事项 | 说明 |
