@@ -84,6 +84,9 @@ runbg() { # <pidfile> <logfile> <command...>
     cpid=$(pidof "$_name" 2>/dev/null | tr " " "\n" | sort -n | tail -1)
     [ -n "$cpid" ] || cpid=$sp
     echo "$cpid" >"$pf"
+    # Leave init's service cgroup, or init kills the daemon together with the
+    # script when the service ends.
+    uncgroup "$cpid"
 }
 
 killpid() {
@@ -98,6 +101,26 @@ killpid() {
 # pid file (setsid's wrapper pid, or a number reused after a reboot) leaves the
 # old imsd holding the IMS PDP on rmnet1, and the next run then fails with
 # "no control channel brought up the IMS PDP".
+# Move a process out of init's service cgroup. init kills every pid in a
+# service's cgroup when the service ends, whatever its process group is
+# (system/core/libprocessgroup/processgroup.cpp: DoKillProcessGroupOnce reads
+# the cgroup's cgroup.procs and kills every pid in it), so setsid alone does
+# not save the daemons. Writing the pid to the root cgroup moves it out.
+# The cpuacct controller is at /acct on this kernel (init falls back to it
+# when the memory controller has no per-app group).
+uncgroup() {
+    for _p in ${1:-}; do
+        [ -n "$_p" ] || continue
+        for _cg in /acct/cgroup.procs /dev/cpuctl/cgroup.procs /dev/memcg/cgroup.procs; do
+            [ -w "$_cg" ] || continue
+            if echo "$_p" > "$_cg" 2>/dev/null; then
+                echo "   moved pid $_p out of the service cgroup ($_cg)"
+                break
+            fi
+        done
+    done
+}
+
 killname() {
     for _n in $(ps -A 2>/dev/null | awk -v n="$1" '$NF == n { print $2 }'); do
         kill "$_n" 2>/dev/null
@@ -112,8 +135,10 @@ ctl_ready() { [ -e /dev/smdcntl1 ]; }
 sim_loaded() { [ "$(getprop gsm.sim.state)" = "LOADED" ]; }
 
 if [ "$1" = "status" ]; then
-    "$IMSD" -X status -W 8 -u "$MOD/imsd.sock"
-    exit $?
+    # imsd runs with "-O 1001" and creates no unix socket, so the status client
+    # cannot connect ("no_daemon"). Read the last state lines from its log.
+    tail -5 "$MOD/imsd.log" 2>/dev/null
+    exit 0
 fi
 
 # Wait for the modem control channels and the SIM on a cold boot.
@@ -181,6 +206,20 @@ SUBNET6=$(echo "$ADDR6" | cut -d: -f1-4)::
 if [ -z "$GATEWAY6" ] || [ -z "$SUBNET6" ]; then
     echo "   FAIL: GATEWAY6/IPV6 missing from env"; exit 1
 fi
+
+# Every run of this script asks the modem for the IMS PDP and the modem adds
+# another IPv6 address to rmnet1. The old ones stay, each with its own /64
+# route, so the kernel can pick one of them as the source address and the
+# P-CSCF's answer then follows a route that does not lead back: the
+# registration fails with "answer stage=protected status=none" although the
+# P-CSCF answers a ping. Remove the addresses that are not the current one.
+for _a in $(ip -6 addr show dev rmnet1 2>/dev/null | awk '/inet6 /{print $2}'); do
+    case "$_a" in
+        "$ADDR6"/*) continue ;;
+    esac
+    _p=${_a%%/*}
+    ip -6 addr del "$_p" dev rmnet1 2>/dev/null && echo "   removed the stale address $_a from rmnet1"
+done
 ip -6 route replace "$SUBNET6/64" dev rmnet1 table "$RTTAB"
 ip -6 route replace default via "$GATEWAY6" dev rmnet1 table "$RTTAB"
 ip -6 route replace "$SUBNET6/64" dev rmnet1
@@ -196,9 +235,12 @@ if ! alive "$PID/imsd.pid"; then
 fi
 echo "   imsd running, pid $(cat "$PID/imsd.pid")"
 
+# imsd runs with "-O 1001" so that rild can connect as AID_RADIO; in that mode
+# imsd does not create the unix socket, and "imsd -X status -u $MOD/imsd.sock"
+# answers "no_daemon". Read the state from imsd.log, where imsd writes it.
 n=0
 while [ "$n" -lt 90 ]; do
-    if "$IMSD" -X status -W 5 -u "$MOD/imsd.sock" 2>/dev/null | grep -q 'registration state=registered'; then
+    if grep -q 'registration state=registered' "$MOD/imsd.log" 2>/dev/null; then
         echo "== 5. VoLTE registered (data=$DATA_CTL, imsd=$IMSD_CTL)"
         exit 0
     fi
