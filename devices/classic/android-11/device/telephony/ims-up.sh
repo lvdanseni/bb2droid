@@ -26,6 +26,19 @@ QMI=/vendor/bin/qmi-query
 IMSD=/vendor/bin/imsd
 [ -x "$QMI" ] || QMI=/data/local/tmp/qmi-query
 [ -x "$IMSD" ] || IMSD=/data/local/tmp/imsd
+
+# Android 11's init has no service-level stdout/stderr keywords (only "console"),
+# so init cannot redirect this service's output: init dropped the lines as
+# "Invalid keyword" and the log file was never created. init passes the log file
+# as the first argument instead, and the script redirects itself. Plain
+# redirection, not ">(tee ...)": /system/bin/sh is mksh, no process substitution.
+LOGF=$1
+[ "$LOGF" = "status" ] && LOGF=
+if [ -n "$LOGF" ]; then
+    mkdir -p "$(dirname "$LOGF")" 2>/dev/null
+    exec >>"$LOGF" 2>&1
+    echo "== ims-up.sh started at $(date) =="
+fi
 RTTAB=legacy_system
 
 mkdir -p "$MOD" "$PID"
@@ -58,15 +71,41 @@ runbg() { # <pidfile> <logfile> <command...>
     # script starts. setsid puts them in their own session and process group, out of
     # reach of that cleanup. Android's toybox has setsid (verified on the phone).
     setsid "$@" >"$lf" 2>&1 </dev/null &
-    echo $! >"$pf"
+    # setsid forks when it is not already a process-group leader, so $! is the
+    # wrapper's pid and the command runs as its child, which init re-parents to
+    # itself at once (PPID 1). The parent link is therefore gone before it can
+    # be read, and alive() would check the wrong pid and report a false failure.
+    # Look the daemon up by name with pidof instead; with several processes of
+    # that name, the highest pid is the one just started (the probe loop kills
+    # the previous one before starting the next).
+    sp=$!
+    _name=$(basename "$1")
+    sleep 1
+    cpid=$(pidof "$_name" 2>/dev/null | tr " " "\n" | sort -n | tail -1)
+    [ -n "$cpid" ] || cpid=$sp
+    echo "$cpid" >"$pf"
 }
 
 killpid() {
-    alive "$1" || return 0
+    alive "$1" || { rm -f "$1"; return 0; }
     kill "$(cat "$1")" 2>/dev/null
     sleep 1
     alive "$1" && kill -9 "$(cat "$1")" 2>/dev/null
     rm -f "$1"
+}
+
+# Kill every process with the given name, not just the one in a pid file. A stale
+# pid file (setsid's wrapper pid, or a number reused after a reboot) leaves the
+# old imsd holding the IMS PDP on rmnet1, and the next run then fails with
+# "no control channel brought up the IMS PDP".
+killname() {
+    for _n in $(ps -A 2>/dev/null | awk -v n="$1" '$NF == n { print $2 }'); do
+        kill "$_n" 2>/dev/null
+    done
+    sleep 1
+    for _n in $(ps -A 2>/dev/null | awk -v n="$1" '$NF == n { print $2 }'); do
+        kill -9 "$_n" 2>/dev/null
+    done
 }
 
 ctl_ready() { [ -e /dev/smdcntl1 ]; }
@@ -89,6 +128,9 @@ svc data enable 2>/dev/null
 # policy rule 9050 (errno=17 on the next run). Flush before probing.
 echo "== 0. clean up any previous imsd"
 killpid "$PID/imsd.pid"
+killpid "$PID/ims-call.pid"
+killname imsd
+killname qmi-query
 ip -6 xfrm state flush 2>/dev/null
 ip -6 xfrm policy flush 2>/dev/null
 ip -6 route flush table 9050 2>/dev/null
