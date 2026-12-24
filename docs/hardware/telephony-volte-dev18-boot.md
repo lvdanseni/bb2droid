@@ -219,7 +219,37 @@ ril-dev.prop  sepolicy/  telephony.prop
 
 **结论：此后每次构建都会带上修复，不再需要手工干预。**
 
-## 七、遗留
+## 七、回归验证清单（下次更新后照此跑一遍）
+
+每次出新的镜像后跑这一套，确认 VoLTE 开机自启没退化。全部通过才算合格。
+
+| # | 步骤 | 期望结果 | 判定依据 |
+|---|---|---|---|
+| V1 | 刷入镜像后重启手机，等待 Android 起来 | `adb devices` 出现 `Q20LINEAGE device` | — |
+| V2 | 等待 `sys.boot_completed=1` 后再等 60 秒 | `getprop sys.boot_completed` = 1 | — |
+| V3 | 查 init 是否自动拉起 | `ims-up.log` 存在，且首行是 `== ims-up.sh started at ...` | **日志文件必须存在**；不存在说明 init 没解析到 rc 或关键字又写错了 |
+| V4 | 查脚本是否跑完全部 5 步 | 日志含 `== 5. VoLTE registered (data=..., imsd=...)` | 停在第 4 步说明注册检查失败 |
+| V5 | 查守护进程是否存活 | `ps -A \| grep -E "imsd\|qmi-query"` 两个都在，PPID 为 1 | init 仍会发 SIGKILL（正常），只有 cgroup 移出才活得下来 |
+| V6 | 查守护进程的 cgroup | 两个进程的 `/proc/<pid>/cgroup` 都是 `cpuacct:/`（**根组**，不是 `uid_0/pid_<n>`） | 在 `uid_0/pid_*` 里 = 还在 init 的 service cgroup，下次启动会被杀 |
+| V7 | 查注册状态 | `imsd.log` 里有 `registration state=registered` | — |
+| V8 | **实拨** | 呼出能接通、对方能听到；对方拨入能响铃并接听 | 唯一不可替代的判据，前面全绿也不代表通话可用 |
+| V9 | 重启一次再验 V3–V7 | 全部仍然通过 | 排练"手动跑一次"与"开机自动跑"的差异 |
+
+一键采集（V3–V7）：
+
+```sh
+adb root
+adb shell 'cat /data/local/modem/ims-up.log'          # V3 V4
+adb shell 'ps -A | grep -E "imsd|qmi-query"'           # V5
+adb shell 'for p in $(pidof imsd qmi-query); do echo -n "pid $p: "; \
+          grep cpuacct /proc/$p/cgroup; done'          # V6
+adb shell 'grep "registration state=" /data/local/modem/imsd.log | tail -2'   # V7
+```
+
+**V6 是本次最关键的一条**：其余各步全绿但守护进程仍在 `uid_0/pid_*` 组里的话，
+本次启动仍然能通话，**下一次启动就会死**——dev18 就是这样"看着正常、实际不可用"。
+
+## 八、遗留
 
 | 事项 | 说明 |
 |---|---|
