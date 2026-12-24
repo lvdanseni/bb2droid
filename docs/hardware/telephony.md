@@ -754,3 +754,14 @@ identifiers by construction, but read them first.
 See [telephony-volte-dev17.md](telephony-volte-dev17.md) for the reproduced China Telecom
 (46011, CS detached) VoLTE bring-up: automatic DMUX control-channel discovery, resident
 `qmi-query` IMS PDP, `imsd` registration, and the `q20-ril.c` CS DIAL fallback.
+
+## 2026-12-24 dev18 VoLTE boot fix
+
+See [telephony-volte-dev18-boot.md](telephony-volte-dev18-boot.md) for the fix that makes the
+dev17 VoLTE stack come up by itself on every boot. The dev17 archive documented the stack
+working when it was started by hand; on dev18 init started it for the first time, and three
+defects that the manual run had hidden showed up: init has no service-level stdout/stderr
+keywords (only console), init kills a service by cgroup membership (setsid does not help),
+and the registration check asked a unix socket that imsd with -O 1001 never creates. The
+fix redirects the log from the script itself, moves the daemons out of init service cgroup,
+and reads the registration state from the imsd log.

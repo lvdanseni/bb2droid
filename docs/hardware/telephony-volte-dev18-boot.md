@@ -1,0 +1,193 @@
+# dev18 VoLTE 开机自启修复（init service 生命周期）
+
+> 日期：2026-12-24　设备：BlackBerry Classic SQC100-4（SD-only dev18）
+> SIM：中国电信 46011　上游文档：`telephony-volte-dev17.md`（dev17 的手工修复）
+> 结论：**开机自动拉起，呼入呼出均正常**。VoLTE 用户态 IMS 栈在 init 拉起的路径下
+> 注册成功，守护进程不再被 init 清理掉。
+
+---
+
+## 一、问题：dev18 刷完电话完全不通
+
+dev18 部署到实机后，**呼入和呼出都失效**。表面上与之前多次遇到的"4455/22 通道抖动"
+相似，实际是三个独立缺陷叠在一起。
+
+先确认固化的状态，避免误判方向：
+
+| 检查项 | 结果 |
+|---|---|
+| `5341592`（imsd tcp_watch 双分支，12-21） | `git merge-base --is-ancestor 5341592 HEAD` → **是 HEAD 的祖先**，在源码里 |
+| `6d98311`（dev17 修复固化，12-23 19:44） | 已含 `ims-up.rc` / `ims-up.sh` / 预编译 `imsd`+`qmi-query` / `q20-ril.c` DIAL 兜底 / Dialer dexspeed / 开机开移动数据 |
+| 设备端 `/vendor/bin/imsd` sha256 | `2bb2429085638d23966572c673f5e580ec4fae96ba0bf8fdfce2625a91fa9ddd`，与源码树预编译件**逐字节一致** |
+| 设备端 `ims-up.rc` / `ims-up.sh` | 都在 vendor.img 里（`debugfs` 确认 `etc/init/ims-up.rc` inode 278） |
+
+**结论：固化和镜像都没有丢东西。** dev17 能用、dev18 不能用的差别在于：
+dev17 的修复只**手工在设备上跑过**（`/data/local/tmp/imsd` 等残留即证据），从未由
+init 真正拉起；dev18 走 `on property:sys.boot_completed=1` 自动路径，是第一次。
+
+## 二、根因
+
+### 根因 1：init 没有 service 级 stdout/stderr 关键字
+
+Android 11 的 init 已移除 service 级的 `stdout`/`stderr`，只有 `console`
+（`system/core/init/service_parser.cpp` 的 `GetParserMap`）。原 `ims-up.rc` 写了这两行：
+
+```
+E init : /vendor/etc/init/ims-up.rc: 12: Invalid keyword 'stdout'
+E init : /vendor/etc/init/ims-up.rc: 13: Invalid keyword 'stderr'
+```
+
+init 丢弃了这两行 → stdout/stderr 的重定向目标**从未被创建** → `ims-up.log` 根本不存在
+→ **每一次失败都不可见**。这是前几轮排查毫无进展的直接原因。
+
+> 教训：先确认日志文件存在，再看日志内容。Android 11 的 init 关键字集要查源码，
+> 不能凭印象（`stdout`/`stderr`、`out`/`err` 都猜错过）。
+
+### 根因 2：init 清理 service 时按 cgroup 成员身份杀进程，setsid 无效
+
+```
+I init : Service 'ims-up' (pid 1225) exited with status 0 oneshot service took 14.493000 seconds
+I init : Sending signal 9 to service 'ims-up' (pid 1225) process group...
+W init : Killed 2 additional processes from a oneshot process group for service 'ims-up'.
+```
+
+`system/core/libprocessgroup/processgroup.cpp` 的 `DoKillProcessGroupOnce` 读的是
+service cgroup 的 `cgroup.procs`，**把里面每个 pid 都杀掉**，与进程的 pgid/session 无关
+（`kill(-pgid)` 只是其中一条路径，另一条是逐个 `kill(pid)`）。
+
+**所以 `setsid` 救不了**：子进程换了 session 和进程组，仍在同一个 cgroup 里。
+`exec` 动作也一样——`do_exec` 内部同样是 `MakeTemporaryOneshotService`，照样被杀。
+
+### 根因 3：脚本第 5 步的注册检查永远失败
+
+脚本用 `imsd -X status -u $MOD/imsd.sock` 查注册状态，但 imsd 是以 `-O 1001` 启动的
+（让 rild 能以 AID_RADIO 连它），**该模式下 imsd 根本不创建 unix socket**，客户端只会回
+`no_daemon`。于是脚本空等 90 秒才退出，正好给 init 清理进程组的时间窗口。
+
+## 三、修复（4 个 commit）
+
+| commit | 改动 |
+|---|---|
+| `404f3cb` | `stdout`/`stderr` → `out`/`err`；`nohup` → `setsid`；seclabel → su 域（**首版，out/err 仍是错的**） |
+| `539e5c0` | 改为"脚本自己重定向"（init 传日志路径作参数）；`pidof` 取真实 pid；按名清理残留进程使其幂等；su 域 |
+| `3e5767d` | service → **exec 动作**（不进 service cgroup） |
+| `16a98bc` | **uncgroup**：把守护进程移出 service cgroup；第 5 步改读 `imsd.log`；清理 rmnet1 陈旧 IPv6 地址 |
+
+最终形态：
+
+```rc
+on property:sys.boot_completed=1
+    exec /system/bin/sh /vendor/bin/ims-up.sh /data/local/modem/ims-up.log
+```
+
+```sh
+# runbg: setsid + 真实 pid + 移出 cgroup
+setsid "$@" >"$lf" 2>&1 </dev/null &
+sp=$!
+_name=$(basename "$1")
+sleep 1
+cpid=$(pidof "$_name" 2>/dev/null | tr " " "\n" | sort -n | tail -1)
+[ -n "$cpid" ] || cpid=$sp
+echo "$cpid" >"$pf"
+uncgroup "$cpid"          # echo $pid > /acct/cgroup.procs
+
+# uncgroup: init 按 cgroup 成员身份杀，setsid 改不了 cgroup，只能自己移出去
+uncgroup() {
+    for _p in ${1:-}; do
+        [ -n "$_p" ] || continue
+        for _cg in /acct/cgroup.procs /dev/cpuctl/cgroup.procs /dev/memcg/cgroup.procs; do
+            [ -w "$_cg" ] || continue
+            if echo "$_p" > "$_cg" 2>/dev/null; then
+                echo "   moved pid $_p out of the service cgroup ($_cg)"
+                break
+            fi
+        done
+    done
+}
+```
+
+要点说明：
+
+1. **init 只有 `console`**：Android 11 移除了 service 级 `stdout`/`stderr`。
+   init 把日志路径作为**参数**传给脚本，脚本自己 `exec >>"$LOGF" 2>&1`。
+   用普通重定向而非 `>(tee)`：`/system/bin/sh` 是 mksh，没有进程替换。
+2. **`setsid` 让守护进程独立 session/进程组**，但**必须再移出 cgroup** 才真正安全。
+   `setsid` 会 fork，`$!` 是包装进程的 pid；真子进程立刻被 init 收养（PPID 1），
+   父子链读不到，因此用 `pidof` 按名取 pid（多个同名取最大，即最新启动的那个）。
+3. **脚本必须幂等**：pid 文件可能陈旧（写错的 pid，或重启后被复用），旧 imsd 会占住
+   rmnet1 的 IMS PDP，导致下一轮 `FAIL: no control channel brought up the IMS PDP`。
+   故增加 `killname`，按名清掉残留的 `imsd`/`qmi-query`。
+4. **第 5 步读 `imsd.log`**：`-O 1001` 模式下没有 unix socket，status 客户端连不上。
+   `imsd.log` 里有 `registration state=registered`。
+5. **清理 rmnet1 上的陈旧 IPv6 地址**：每次向 modem 申请 IMS PDP 都会新增一个 IPv6
+   地址，旧地址带着各自的 /64 路由留在接口上，内核可能挑中旧地址作源地址，
+   P-CSCF 的应答走错路由 → `answer stage=protected status=none`（32 秒无应答），
+   尽管 P-CSCF ping 得通。脚本在注册前删掉非当前地址。
+
+## 四、验证（实机）
+
+**手工跑（模拟 init 的 exec 语义）**：
+
+```
+== ims-up.sh started at Thu Dec 24 12:08:56 CST 2026 ==
+== 1. probe DMUX control channel and start IMS PDP (rmnet1, profile 2, APN ims)
+   moved pid 4060 out of the service cgroup (/acct/cgroup.procs)
+   data channel=/dev/smdcntl1, env STATE=up
+== 2. pick a different QMI channel for imsd
+   imsd control channel=/dev/smdcntl2
+== 3. IPv6 routes (table legacy_system and main)
+   240e:573:38c0:15ee::/64 via 240e:573:38c0:15ee:1436:6cfb:f26:bb67 on rmnet1
+== 4. imsd (IPv6, -O 1001 so rild can connect as AID_RADIO)
+   moved pid 4088 out of the service cgroup (/acct/cgroup.procs)
+   imsd running, pid 4088
+== 5. VoLTE registered (data=/dev/smdcntl1, imsd=/dev/smdcntl2)
+```
+
+脚本退出 30 秒后：
+
+```
+root  4060  1  qmi-query     cgroup: 2:cpuacct:/     <- 根组，已脱离 init 的 service cgroup
+root  4088  1  imsd          cgroup: 2:cpuacct:/
+IMSD registration state=registered reason=none
+```
+
+**重启后由 init 自动拉起**（12:21:23）：
+
+```
+== ims-up.sh started at Thu Dec 24 12:21:23 CST 2026 ==
+...
+== 5. VoLTE registered (data=/dev/smdcntl1, imsd=/dev/smdcntl2)
+
+I init : Service 'exec 22 (/system/bin/sh /vendor/bin/ims-up.sh ...)' (pid 1147)
+         exited with status 0 waiting took 11.875000 seconds
+I init : Sending signal 9 to service 'exec 22 (...)' process group...
+```
+
+init 仍发了 SIGKILL（它对每个 service/exec 的固定行为），但**不再有
+"Killed 2 additional processes"**——守护进程已移出 cgroup，清理打不到它们，
+开机后进程仍在（PPID 1）且注册成功。
+
+**用户实测：呼入、呼出均正常。**
+
+## 五、经验
+
+1. **"设备上能跑"不等于"源码里正确"**。固化的价值不在于把脚本搬进仓库，而在于
+   **让 init 真正跑一遍**。dev17 的手工验证绕过了 init 的 service 生命周期，
+   三个潜伏缺陷就藏到 dev18 才暴露。固化时必须包含**开机自动路径的实机验证**。
+2. **故障不可见是最贵的**。日志文件没被创建，前几轮完全看不到 ims-up 的任何输出。
+   任何 init service 都要保证日志落地，且验证时**先确认日志文件存在**。
+3. **init 的 service 清理按 cgroup，不按进程组**。`setsid` / `exec` 都躲不掉，
+   唯一的办法是自己写 `cgroup.procs` 把进程移出去。
+4. **"启动失败"要区分"检测失败"**。setsid 之后 pid 记错，脚本报
+   `FAILED to start imsd` 而 imsd 实际已注册成功——误报会把排查引向错误方向。
+5. **状态查询要走守护进程实际暴露的接口**。`-O 1001` 下没有 unix socket，
+   读日志比问客户端可靠。
+
+## 六、遗留
+
+| 事项 | 说明 |
+|---|---|
+| `ro.com.android.mobiledata=true` 未落进 system.img | `PRODUCT_SYSTEM_PROPERTIES` 里声明了，但产物 build.prop 里没有。`ims-up.sh` 不依赖它（脚本自己 `settings put global mobile_data 1` + `svc data enable`），只影响 framework 侧"移动数据"开关的显示默认值 |
+| `IMS subscribe status=403 forbidden` | IMS 事件订阅被拒，注册本身成功。与呼入呼出无关（电信 IMS 的 SUBSCRIBE 权限），待查 |
+| 本地 main 领先 origin 199 个提交 | 本轮 4 个 commit 未推送到上游，按项目约定（谁的实现好就用谁的）待审计后同步 |
+| vendor.img 重编译 | 已用修复版重新编译并组装 release-dev19；dev18 的 vendor.img 仍是旧版 |
