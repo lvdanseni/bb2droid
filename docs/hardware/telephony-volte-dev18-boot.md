@@ -64,7 +64,7 @@ service cgroup 的 `cgroup.procs`，**把里面每个 pid 都杀掉**，与进�
 （让 rild 能以 AID_RADIO 连它），**该模式下 imsd 根本不创建 unix socket**，客户端只会回
 `no_daemon`。于是脚本空等 90 秒才退出，正好给 init 清理进程组的时间窗口。
 
-## 三、修复（4 个 commit）
+## 三、修复（6 个 commit）
 
 | commit | 改动 |
 |---|---|
@@ -72,6 +72,7 @@ service cgroup 的 `cgroup.procs`，**把里面每个 pid 都杀掉**，与进�
 | `539e5c0` | 改为"脚本自己重定向"（init 传日志路径作参数）；`pidof` 取真实 pid；按名清理残留进程使其幂等；su 域 |
 | `3e5767d` | service → **exec 动作**（不进 service cgroup） |
 | `16a98bc` | **uncgroup**：把守护进程移出 service cgroup；第 5 步改读 `imsd.log`；清理 rmnet1 陈旧 IPv6 地址 |
+| `78319bf` | **构建侧**：`install-device-tree.sh` 认 `BB2DROID_DEVICE_TREE`，让 Android 11 的设备树（含 telephony/）随构建自动安装，修复从此进入每一个镜像（见第六节） |
 
 最终形态：
 
@@ -183,11 +184,46 @@ init 仍发了 SIGKILL（它对每个 service/exec 的固定行为），但**不
 5. **状态查询要走守护进程实际暴露的接口**。`-O 1001` 下没有 unix socket，
    读日志比问客户端可靠。
 
-## 六、遗留
+## 六、构建侧：让修复进入每一个镜像（commit 78319bf）
+
+上面的修复都在 `devices/classic/android-11/device/telephony/` 里。但**镜像不会自动带上
+它们**，原因是一条独立于 VoLTE 的构建缺陷：
+
+`android/build/flavour.py` 写着设备树由 `install-device-tree.sh` 安装，"BB2DROID_DEVICE_TREE
+of install-device-tree.sh"；而 `android/install-device-tree.sh` 里**根本没有这个变量**，
+`TREE_SRC` 硬编码为 `devices/classic/android/device`。本项目构建 Android 11 用的是
+`devices/classic/android-11/device`（含 telephony/ 与 VoLTE 栈的那棵树），它**从来没有被
+自动安装过**——那些文件一直是手工拷进源码树的。
+
+手工拷贝撑不过下一次安装：脚本每次都会 `rm -rf "$DEST"` 再重写目标目录，而 telephony 的
+文件不在它拷贝的那棵树里，于是**下一次安装就把它们悄悄丢了**。dev18 就是这样丢掉了
+VoLTE 开机自启修复的（所以修完还得在设备上再手工来一遍）。
+
+修复：`install-device-tree.sh` 改为认 `BB2DROID_DEVICE_TREE`：
+
+```sh
+TREE_SRC="$REPO/${BB2DROID_DEVICE_TREE:-devices/classic/android/device}"
+```
+
+Android 11 的构建带上 `BB2DROID_DEVICE_TREE=devices/classic/android-11/device` 后，
+telephony 目录随设备树一起从仓库安装：
+
+```
+$ cp -R devices/classic/android-11/device/. <dest>/
+$ ls <dest>/telephony/
+hosttest/  ims-up.rc  ims-up.sh  imsd  init.q20.telephony.rc  qmi-query
+ril-dev.prop  sepolicy/  telephony.prop
+```
+
+（`ims-up.sh` 9939 字节、含 setsid；`ims-up.rc` 1989 字节、含 exec 动作——都是修复后的版本。）
+
+**结论：此后每次构建都会带上修复，不再需要手工干预。**
+
+## 七、遗留
 
 | 事项 | 说明 |
 |---|---|
 | `ro.com.android.mobiledata=true` 未落进 system.img | `PRODUCT_SYSTEM_PROPERTIES` 里声明了，但产物 build.prop 里没有。`ims-up.sh` 不依赖它（脚本自己 `settings put global mobile_data 1` + `svc data enable`），只影响 framework 侧"移动数据"开关的显示默认值 |
 | `IMS subscribe status=403 forbidden` | IMS 事件订阅被拒，注册本身成功。与呼入呼出无关（电信 IMS 的 SUBSCRIBE 权限），待查 |
 | 本地 main 领先 origin 199 个提交 | 本轮 4 个 commit 未推送到上游，按项目约定（谁的实现好就用谁的）待审计后同步 |
-| vendor.img 重编译 | 已用修复版重新编译并组装 release-dev19；dev18 的 vendor.img 仍是旧版 |
+| vendor.img | dev18 的 vendor.img 是修复前的版本；用修复版重新编译后，设备树由仓库自动安装（见第六节），镜像里带修复 |
