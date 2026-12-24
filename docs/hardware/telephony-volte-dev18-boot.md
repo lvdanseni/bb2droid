@@ -72,7 +72,8 @@ service cgroup 的 `cgroup.procs`，**把里面每个 pid 都杀掉**，与进�
 | `539e5c0` | 改为"脚本自己重定向"（init 传日志路径作参数）；`pidof` 取真实 pid；按名清理残留进程使其幂等；su 域 |
 | `3e5767d` | service → **exec 动作**（不进 service cgroup） |
 | `16a98bc` | **uncgroup**：把守护进程移出 service cgroup；第 5 步改读 `imsd.log`；清理 rmnet1 陈旧 IPv6 地址 |
-| `78319bf` | **构建侧**：`install-device-tree.sh` 认 `BB2DROID_DEVICE_TREE`，让 Android 11 的设备树（含 telephony/）随构建自动安装，修复从此进入每一个镜像（见第六节） |
+| `78319bf` | **构建侧**：让 Android 11 的设备树（含 telephony/）随构建自动安装，修复从此进入每一个镜像（见第六节） |
+| `bb49aaf` `21cf020` | **上游审计**：改用上游 `install-device-tree.sh` 的 `BB2DROID_DEVICE_TREE` 实现（重复造轮子已回退），并恢复上游丢失一半的 GPU 提示语。审计后该文件与上游只剩注释差异 |
 
 最终形态：
 
@@ -248,6 +249,29 @@ adb shell 'grep "registration state=" /data/local/modem/imsd.log | tail -2'   # 
 
 **V6 是本次最关键的一条**：其余各步全绿但守护进程仍在 `uid_0/pid_*` 组里的话，
 本次启动仍然能通话，**下一次启动就会死**——dev18 就是这样"看着正常、实际不可用"。
+
+### 上游审计：最终用的是上游的实现
+
+按项目约定（"谁的实现策略更好就用谁的，不搞本地修改优先"），这批改动与
+`origin/main` 逐条比对后，发现**上游早已实现了 `BB2DROID_DEVICE_TREE`**：
+
+```
+TREE_SRC=${BB2DROID_DEVICE_TREE:-$REPO/devices/classic/android/device}
+```
+
+本 fork 的副本是硬编码的，于是 Android 11 那棵树（含 telephony/）从来没被自动安装，
+文件一直靠手工 cp，而脚本每次 `rm -rf` 目标目录再重写——**手工拷贝撑不过下一次安装**，
+这就是 dev18 丢掉修复的机制。
+
+第一次提交（`78319bf`）是自己写了一份等价实现，属于重复造轮子；审计后改为直接采用上游
+的写法（`bb49aaf`），代码逻辑与上游完全一致，本 fork 只在注释里说明这个变量对自己的意义
+（Android 11 的树带 VoLTE 栈，缺了这个变量镜像就会丢掉开机自启修复）。
+
+审计还发现本 fork 的副本**丢了上游 GPU 提示语的一半信息**：上游说"An Android 11 image then
+uses the GPU only when the installer put the driver into the phone's firmware area"，
+少了这半句，提示对 Android 11 镜像就是错的。已恢复（`21cf020`）。
+
+审计后 `android/install-device-tree.sh` 与上游的差异**只剩注释**。
 
 ## 八、遗留
 
