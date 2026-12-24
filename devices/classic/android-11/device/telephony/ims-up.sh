@@ -52,7 +52,12 @@ runbg() { # <pidfile> <logfile> <command...>
     pf=$1; shift
     lf=$1; shift
     rm -f "$lf"
-    nohup "$@" >"$lf" 2>&1 </dev/null &
+    # setsid, not nohup: init kills the whole process group of a oneshot service when it
+    # exits (init: "Killed 2 additional processes from a oneshot process group for
+    # service 'ims-up'"), and that killed the resident qmi-query and imsd that this
+    # script starts. setsid puts them in their own session and process group, out of
+    # reach of that cleanup. Android's toybox has setsid (verified on the phone).
+    setsid "$@" >"$lf" 2>&1 </dev/null &
     echo $! >"$pf"
 }
 

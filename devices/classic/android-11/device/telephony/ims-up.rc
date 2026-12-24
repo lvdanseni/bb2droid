@@ -2,15 +2,24 @@
 # Installed as /vendor/etc/init/ims-up.rc only when Q20_WITH_TELEPHONY=true.
 # The DMUX control-channel numbering changes across modem restarts, so ims-up.sh probes
 # /dev/smdcntl1..9 instead of assuming a fixed channel.
-
+#
+# 2026-12-24 fixes (dev18 did not bring VoLTE up on its own):
+#   * "stdout"/"stderr" are not init keywords in Android 11 ("out"/"err" are); init dropped both
+#     lines, so the service's log file was never created and every failure stayed invisible.
+#   * A oneshot service gets its whole process group SIGKILLed when it exits. ims-up.sh starts the
+#     resident qmi-query and imsd, so they died with it (init: "Killed 2 additional processes from
+#     a oneshot process group"). The script now starts them with setsid, which puts them in their
+#     own session and process group, out of reach of that cleanup.
+#   * The service runs in the su domain (the shell domain had no entrypoint permission for the
+#     vendor file and was denied on every write under /data/local/modem).
 service ims-up /vendor/bin/ims-up.sh
     user root
     group root radio inet
-    seclabel u:r:shell:s0
+    seclabel u:r:su:s0
     disabled
     oneshot
-    stdout /data/local/modem/ims-up.log
-    stderr /data/local/modem/ims-up.log
+    out /data/local/modem/ims-up.log
+    err /data/local/modem/ims-up.log
 
 on property:sys.boot_completed=1
     start ims-up
