@@ -114,6 +114,13 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
       settings.example, the ramdisk segment is the ramdisk made here
     - the images: the platform certificate can be determined; the flavour property of the images
       (ro.vendor.q20.flavour in /vendor/build.prop), when present, names this flavour
+    - system.img and vendor.img are of one build: ro.system.build.fingerprint (/system/build.prop) and
+      ro.vendor.build.fingerprint (/vendor/build.prop), read from the image bytes, are equal. Android
+      compares the two at every start and shows "There's an internal problem with your device" when
+      they differ, which is what a release of a system image and a vendor image built at different
+      times gets: the build puts its date into the fingerprint. The refusal names both values and the
+      BUILD_DATETIME that builds one image again to go with the other (android/build/build.sh). A
+      fingerprint that is not found (an image that is not raw ext4) gives a NOTE, not a refusal
     - images with the Bluetooth HAL (ro.vendor.q20.bluetooth=1 in /vendor/build.prop, or the HAL
       service in the build record's file lists) come with q20_bt=on as the last q20_bt= word of
       the command line in the bundle: without it the kernel registers no Bluetooth UART, and the
@@ -272,7 +279,19 @@ PROPERTY_VALUE = rb'=([A-Za-z0-9._-]{1,64})\n'
 # and the HAL service as the build record lists it. Either means: the command line needs q20_bt=on.
 BLUETOOTH_PROPERTY = 'ro.vendor.q20.bluetooth'
 BLUETOOTH_HAL_FILES = ('/vendor/bin/hw/android.hardware.bluetooth@1.0-service',)
-READ_PROPERTIES = ('ro.build.type', 'ro.build.tags', BLUETOOTH_PROPERTY)
+# The build fingerprint each image carries, and the build date it was made from. Android's
+# Build.isBuildConsistent() compares the two fingerprints at every start and shows the dialog "There's an
+# internal problem with your device" when they differ. The build puts its date into the fingerprint (the
+# build number of a build without BUILD_NUMBER is the user name and the month, day, hour and minute of
+# BUILD_DATETIME), so images of two builds differ there unless the later build was given the date of the
+# earlier one. They are read from the image bytes, not from the build record: a record describes one run of
+# build.sh and names only the images that run made, so it cannot say which build another image is from.
+FINGERPRINTS = {'system.img': 'ro.system.build.fingerprint', 'vendor.img': 'ro.vendor.build.fingerprint'}
+BUILD_DATES = {'system.img': 'ro.system.build.date.utc', 'vendor.img': 'ro.vendor.build.date.utc'}
+# A fingerprint has / and : in it and is longer than the values above.
+FINGERPRINT_VALUE = rb'=([\x21-\x7e]{1,255})\n'
+READ_PROPERTIES = ('ro.build.type', 'ro.build.tags', BLUETOOTH_PROPERTY) + tuple(sorted(FINGERPRINTS.values())) \
+    + tuple(sorted(BUILD_DATES.values()))
 BLOCK = 1 << 24
 OVERLAP = 1 << 15
 
@@ -693,7 +712,9 @@ def place_image(source, target, packed, properties=READ_PROPERTIES, needles=None
     needles = needles or {}
     seen = {'ext4': False, 'hwtest': False, 'signers': set(), 'properties': dict((key, set()) for key in properties),
             'needles': set()}
-    patterns = [(key, re.compile(b'\n' + re.escape(key.encode()) + PROPERTY_VALUE)) for key in properties]
+    patterns = [(key, re.compile(b'\n' + re.escape(key.encode())
+                                 + (FINGERPRINT_VALUE if key in FINGERPRINTS.values() else PROPERTY_VALUE)))
+                for key in properties]
     digest, size, tail = hashlib.sha256(), 0, b''
     packer = lzma.LZMACompressor(format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6) if packed else None
     packed_digest, packed_size = hashlib.sha256(), 0
@@ -736,6 +757,35 @@ def place_image(source, target, packed, properties=READ_PROPERTIES, needles=None
             raise Refused('the copy of %s differs from the source' % source)
         fields = {'size': size, 'sha256': digest.hexdigest()}
     return fields, seen, digest.hexdigest()
+
+
+def check_fingerprints(images):
+    """system.img and vendor.img are of one build: their build fingerprints are equal.
+
+    Returns ({image: fingerprint or None}, notes). A fingerprint that is not found, or found with more than one
+    value, cannot be compared: that is a note, not a refusal."""
+    values, dates, notes = {}, {}, []
+    for role, key in sorted(FINGERPRINTS.items()):
+        seen = sorted(images[role]['properties'].get(key, ()))
+        values[role] = seen[0] if len(seen) == 1 else None
+        seen_dates = sorted(images[role]['properties'].get(BUILD_DATES[role], ()))
+        dates[role] = seen_dates[0] if len(seen_dates) == 1 and seen_dates[0].isdigit() else None
+        if len(seen) != 1:
+            notes.append('%s was %s in %s' % (key, 'found with %d values' % len(seen) if seen else 'not found', role))
+    if notes:
+        return values, notes
+    if values['system.img'] != values['vendor.img']:
+        def again(role, other):
+            return 'BUILD_DATETIME=%s for %s' % (dates[other], role) if dates[other] else \
+                'the value of %s in %s for %s' % (BUILD_DATES[other], other, role)
+        raise Refused('system.img and vendor.img are not of one build: %s is %s and %s is %s. Android compares the two '
+                      'at every start and shows "There\'s an internal problem with your device" when they differ. '
+                      'Build both images in one run of android/build/build.sh, or build one of them again with '
+                      'BUILD_DATETIME set to the build date of the other, in seconds (%s; or %s): the fingerprint '
+                      'takes the build date'
+                      % (FINGERPRINTS['system.img'], values['system.img'], FINGERPRINTS['vendor.img'],
+                         values['vendor.img'], again('vendor.img', 'system.img'), again('system.img', 'vendor.img')))
+    return values, notes
 
 
 def clone(source, target):
@@ -1118,6 +1168,7 @@ def assemble(options, root=ROOT):
                 if not images[role]['ext4']:
                     raise Refused('%s: %s is not a raw ext4 image, so its bytes cannot be searched for the '
                                   'flavour property and the platform signer' % (flavour, role))
+        fingerprints, fingerprint_notes = check_fingerprints(images)
         if emmc:
             for role in ('system.img', 'vendor-emmc.img'):
                 if not images[role]['ext4']:
@@ -1236,6 +1287,8 @@ def assemble(options, root=ROOT):
             'images_raw_ext4=%d' % all(images[role]['ext4'] for role in images),
             'android_build_type=%s' % value('ro.build.type'),
             'android_build_tags=%s' % value('ro.build.tags'),
+            'system_build_fingerprint=%s' % (fingerprints['system.img'] or 'not found'),
+            'vendor_build_fingerprint=%s' % (fingerprints['vendor.img'] or 'not found'),
         ]
         lines += ['image_%s=%s' % (key, value(key)) for key in sorted(rules['image_properties'])]
         lines += [
@@ -1309,6 +1362,10 @@ def assemble(options, root=ROOT):
             '(accepted on the command line).')
     if certificate in aosp_certificates:
         say('NOTE: the images are signed with the public AOSP test certificate.')
+    if fingerprint_notes:
+        say('NOTE: %s: whether system.img and vendor.img are of one build was not checked. Android shows "There\'s '
+            'an internal problem with your device" at every start when their build fingerprints differ.'
+            % '; '.join(fingerprint_notes))
     if test_keys:
         say('NOTE: a %s release signed with the public AOSP test keys (--test-keys). Anyone can sign an app or an '
             'update that this system takes as its own; docs/security.md, item 1 of the minimum bar.' % flavour)

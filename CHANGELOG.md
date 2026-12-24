@@ -11,6 +11,19 @@ are in UTC.
 
 ## [Unreleased]
 
+### Fixed
+
+- Release assembly restores the check that `system.img` and `vendor.img` carry the same build
+  fingerprint (added in `1f0c2f3`, accidentally dropped by the upstream merge reconciliation
+  `a61b969`). Android's `Build.isBuildConsistent()` compares
+  `ro.system.build.fingerprint` with `ro.vendor.build.fingerprint` at every start and shows
+  "There's an internal problem with your device" when they differ, which dev19 did because its
+  system image was built on 2026-12-23 and its vendor image alone on 2026-12-24. `assemble.py`
+  now refuses such a release with the `BUILD_DATETIME` to rebuild one image with, records both
+  fingerprints in `release-info.txt`, and the fork's host tests and `docs/building.md` /
+  `android/build/build.sh` / `tools/release/README.md` agree again. dev20 is dev19 with aligned
+  vendor build metadata (`BUILD_DATETIME=1798017020`), no functional image change.
+
 ## [0.1.0-dev19] - 2026-12-24
 
 The dev flavour for the BlackBerry Classic, SD card only, Android 11. It is the first release in

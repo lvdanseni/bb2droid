@@ -62,6 +62,17 @@ python3 tools/release/assemble.py --flavour standard --test-keys --version 0.1.0
     --out <folder>/bb2droid-classic-0.1.0-testkeys-standard-test-keys ...
 ```
 
+One build. `assemble.py` reads `ro.system.build.fingerprint` from the bytes of `system.img` and
+`ro.vendor.build.fingerprint` from those of `vendor.img` and refuses the release when they differ. Android compares
+the two at every start and shows "There's an internal problem with your device" when they differ (seen on one phone
+after every boot, with a vendor image built a day after the system image: the build puts its date into the
+fingerprint). The refusal names both values and the way out: build both images in one run, or build one again with
+`BUILD_DATETIME` set to the build date of the other, which the message gives when the image has it
+([`docs/building.md`](../../docs/building.md), "One image again"). The values come from the images and not from the
+build record, because a record names only the images its own run made. A fingerprint that is not found (an image
+that is not raw ext4, as a `dev` release may have) gives a NOTE and no refusal. Both values are in
+`release-info.txt` (`system_build_fingerprint`, `vendor_build_fingerprint`).
+
 A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware, the GPU
 microcode `a225p5_pm4.fw` or Google apps, or with a kernel that holds `a225p5_pm4.fw` (only a kernel built with a
 configuration fragment can) is for your own phone. Do not publish it; the run prints a NOTE.

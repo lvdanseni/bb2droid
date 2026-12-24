@@ -51,6 +51,11 @@ FILES = {'system.img': ['/system/app/OsuLogin/OsuLogin.apk', '/system/app/Prebui
                         '/system/app/Settings/Settings.apk', '/system/app/Shell/Shell.apk', '/system/bin/sh'],
          'vendor.img': ['/vendor/bin/q20-boot.sh', '/vendor/etc/init/hw/init.classic.rc'],
          'ramdisk.img': ['/ramdisk/fstab.classic', '/ramdisk/init']}
+# Build fingerprints as a build without BUILD_NUMBER makes them: the build's date (month, day, hour, minute) is in
+# them. Two builds, and the build date (ro.*.build.date.utc) of each.
+FINGERPRINT = 'Fixture/lineage_classic/classic:12/SQ3A.220705.004/build%s:userdebug/dev-keys'
+FIRST_BUILD, FIRST_DATE = FINGERPRINT % '03041545', '1709567100'
+SECOND_BUILD, SECOND_DATE = FINGERPRINT % '03051012', '1709633520'
 W = {}
 TREE_11 = 'devices/classic/android-11/device'
 # {sha256: path under /vendor} of the Adreno user-space driver's files, as the Android 11 tree lists them
@@ -288,6 +293,14 @@ def setUpModule():
     image(os.path.join(inputs, 'system.img'), 'system', certificate=OWN_CERT)
     image(os.path.join(inputs, 'system-nocert.img'), 'system')
     image(os.path.join(inputs, 'vendor.img'), 'vendor')
+    image(os.path.join(inputs, 'system-first.img'), 'system-first', certificate=OWN_CERT, properties=[
+        'ro.system.build.date.utc=' + FIRST_DATE, 'ro.system.build.fingerprint=' + FIRST_BUILD])
+    image(os.path.join(inputs, 'vendor-first.img'), 'vendor-first', properties=[
+        'ro.vendor.build.date.utc=' + FIRST_DATE, 'ro.vendor.build.fingerprint=' + FIRST_BUILD])
+    image(os.path.join(inputs, 'vendor-second.img'), 'vendor-second', properties=[
+        'ro.vendor.build.date.utc=' + SECOND_DATE, 'ro.vendor.build.fingerprint=' + SECOND_BUILD])
+    image(os.path.join(inputs, 'vendor-second-no-date.img'), 'vendor-second-no-date', properties=[
+        'ro.vendor.build.fingerprint=' + SECOND_BUILD])
     image(os.path.join(inputs, 'vendor-hwtest.img'), 'vendor', hwtest=True,
           properties=['ro.vendor.q20.flavour=standard'])
     image(os.path.join(inputs, 'vendor-sparse.img'), 'vendor-std', properties=['ro.vendor.q20.flavour=standard'],
@@ -603,6 +616,31 @@ class Accepted(unittest.TestCase):
         status, output, out = run('dev', boot=os.path.join(W['in'], 'dev-no-bt.json'))
         self.assertEqual(status, 0, output)
         self.assertIn('command_line_q20_bt=off\n', folder_bytes(out)['release-info.txt'].decode())
+
+    def test_images_of_one_build(self):
+        status, output, out = run('dev', replace={'system': 'system-first.img', 'vendor': 'vendor-first.img'})
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('system_build_fingerprint=' + FIRST_BUILD, 'vendor_build_fingerprint=' + FIRST_BUILD):
+            self.assertIn(line + '\n', info)
+        self.assertNotIn('of one build', output)
+
+    def test_fingerprint_not_found_is_a_note(self):
+        """Without a fingerprint in one image or in both there is nothing to compare: a NOTE, and the release is made."""
+        for replace, notes in (
+                ({}, ('ro.system.build.fingerprint was not found in system.img',
+                      'ro.vendor.build.fingerprint was not found in vendor.img')),
+                ({'system': 'system-first.img'}, ('ro.vendor.build.fingerprint was not found in vendor.img',)),
+                ({'vendor': 'vendor-second.img'}, ('ro.system.build.fingerprint was not found in system.img',))):
+            status, output, out = run('dev', replace=replace)
+            self.assertEqual(status, 0, output)
+            for note in notes:
+                self.assertIn(note, output)
+            self.assertIn('whether system.img and vendor.img are of one build was not checked', output)
+            self.assertEqual(output.count('was not found in'), len(notes), output)
+            info = folder_bytes(out)['release-info.txt'].decode()
+            self.assertIn('system_build_fingerprint=%s\n' % (FIRST_BUILD if 'system' in replace else 'not found'), info)
+            self.assertIn('vendor_build_fingerprint=%s\n' % (SECOND_BUILD if 'vendor' in replace else 'not found'), info)
 
     def test_same_inputs_same_bytes(self):
         first = run('dev', environment={'SOURCE_DATE_EPOCH': '1700000000'})
@@ -950,6 +988,25 @@ class Refused(unittest.TestCase):
         self.refused('the images have the Bluetooth HAL', 'standard', boot=standard_boot_config(
             os.path.join(W['in'], 'boot', 'std-bt-off.json'), ['q20_bt=off']), record=self.record(
             'std-bt', change=lambda r: r['images']['vendor.img']['files'].append(assemble.BLUETOOTH_HAL_FILES[0])))
+
+    def test_images_of_two_builds(self):
+        """A system image and a vendor image built at different times: Android would show its "internal problem"
+        dialog at every start. The refusal names both fingerprints and the BUILD_DATETIME for each way out."""
+        replace = {'system': 'system-first.img', 'vendor': 'vendor-second.img'}
+        self.refused('system.img and vendor.img are not of one build', 'dev', replace=replace)
+        status, output, _ = run('dev', replace=replace)
+        for text in ('ro.system.build.fingerprint is ' + FIRST_BUILD, 'ro.vendor.build.fingerprint is ' + SECOND_BUILD,
+                     'BUILD_DATETIME=%s for vendor.img' % FIRST_DATE, 'BUILD_DATETIME=%s for system.img' % SECOND_DATE,
+                     'internal problem with your device'):
+            self.assertIn(text, output)
+        # An image without its build date: the refusal says where the value is to be read instead.
+        status, output, _ = run('dev', replace=dict(replace, vendor='vendor-second-no-date.img'))
+        self.assertEqual(status, 3, output)
+        self.assertIn('BUILD_DATETIME=%s for vendor.img' % FIRST_DATE, output)
+        self.assertIn('the value of ro.vendor.build.date.utc in vendor.img for system.img', output)
+        # The standard flavour is refused the same way, build record or not.
+        self.refused('system.img and vendor.img are not of one build', 'standard',
+                     replace={'system': 'system-first.img', 'vendor': 'vendor-second.img'})
 
     # ---- the build record
     def record(self, name, change=None, **arguments):
