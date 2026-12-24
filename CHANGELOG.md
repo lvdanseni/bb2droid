@@ -11,6 +11,88 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.1.0-dev19] - 2026-12-24
+
+The dev flavour for the BlackBerry Classic, SD card only, Android 11. It is the first release in
+which **VoLTE comes up by itself on every boot**: the IMS stack is started by init, registers
+over SIP, and stays up. Verified on one phone (SQC100-4, China Telecom 46011) on 2026-12-24:
+from a cold boot the log file was created by init, the five steps ran to "VoLTE registered",
+the registration was `registered` with the data call up, and both daemons ended up in the root
+cgroup, which is what makes them survive the next boot. A call was placed from the dialer and
+the request reached the IMS side; the media path of a call the far end answers was not
+confirmed on this release.
+
+The dev flavour starts Android with a root shell on the USB port, a debug ramdisk and input
+logging, and the images are signed with the public AOSP test certificate: this release is for
+your own phone and is not to be redistributed.
+
+### Added
+
+- Fork: VoLTE over IPv6 on a China Telecom 46011 SIM (CS detached). The user-space IMS stack
+  (`imsd`) and the QMI helper (`qmi-query`) come in, `ims-up.sh` brings the IMS PDP up on a
+  discovered DMUX control channel and registers over SIP, and the RIL (`libril-q20`,
+  `q20-ril.c`) bridges the dialer's calls to it. `imsd` notices a dead SIP TCP connection and
+  registers again, and clears the IPsec rules and the routing table entry that a killed `imsd`
+  leaves behind. The stack comes up on its own: `ims-up.rc` and `ims-up.sh` are installed with
+  the telephony tree, `qmi-query` stays resident (killing it drops the forwarding of the IMS
+  PDP and the registration then times out), and the RIL gets a DIAL fallback for modems that
+  start the call but answer DIAL late. The script is boot-safe, its retry loop is fixed, and
+  `imsd` runs with `-O 1001` (AID_RADIO) so that the RIL can connect to it.
+- Fork: hardware video decoding (VIDC) with the ION client fixed at the first session, and the
+  notification LED: a lights service of the fork's own, the camera and microphone indicators, a
+  test tile in the hardware test app, the 32 kHz clock and the bank value written while the
+  bank runs.
+- Fork: the trackpad sends arrow keys on a new input device `q20-trackpad-keys`, one key per
+  26 counts (as the Zinwa Q25's keyboard driver does), with a mouse mode and a click.
+- Fork: the kernel patches 0201-0207: the fabric probes and `rpm.c` before `msm_rpm_init`, the
+  screen-off idle at 384 MHz, rmnet2 and rmnet3 on DMUX channels 2 and 3 for the IMS data
+  path, the notification LED's clock, the trackpad keys and the VIDC driver. `make-atags`
+  reads `q20_modem_allow=`, `q20_diag=` and `q20_rtc=` from the boot words.
+- Fork: a hardened configuration that keeps the hardware (the eMMC write fence, the allow table
+  of 256 entries, the screen blanking that turns the backlight off, the panel that sleeps with
+  the screen), an installer window over the text installer with a choice among several releases,
+  and the marker key route to Android through the card's firmware area.
+- Fork: the WebView zygote fix (the debugfs folder at 0751; with 0750 the zygote aborted at
+  every fork), the Chromium 156 library patched for the Adreno 225, and mobile data on by
+  default.
+
+### Fixed
+
+- Fork: the VoLTE stack did not survive a boot. Android 11's init has no service-level
+  `stdout`/`stderr` keywords (only `console`), so init dropped those lines and the service's
+  log file was never created; init kills a service by cgroup membership, so the resident
+  `qmi-query` and `imsd` died with the wrapper; and `imsd` with `-O 1001` creates no unix
+  socket, so the registration check always answered `no_daemon`. The script redirects its own
+  log, starts the daemons with `setsid` and moves them out of init's service cgroup, and reads
+  the registration state from `imsd.log`. The device tree that holds the telephony folder is
+  installed from the repository now (`BB2DROID_DEVICE_TREE`), so the files are no longer
+  copied in by hand and no longer lost at the next install.
+- Fork: the VoLTE script was not idempotent (a stale pid file left the old `imsd` holding the
+  IMS PDP, so the next run failed with "no control channel brought up the IMS PDP"), and rmnet1
+  kept every IPv6 address of every earlier run, so the kernel could pick a stale one as the
+  source address and the answer from the P-CSCF never came back.
+- Fork: the rear camera's colours, and a password check that holds.
+- Fork: the installer goes by what a release opens, not by its flavour name, and its daemon is
+  started when BB10 does not.
+
+### Changed
+
+- Fork: `development.json` fits `COMMAND_LINE_SIZE` again, with the console spam and the dead
+  words dropped for a faster start.
+- Fork: the installer daemon, the signing keys made by a script, no helper domain is permissive,
+  the hardened kernel carries no built-in initramfs, and the data gate matches the on default.
+- Upstream: main to `f28270f` (72 commits since `383d007`), the Mora 10 Launcher 0.7.12, the
+  hardware test app's lights and LED screens, the docs, and the Python lint baseline on ruff
+  with the pyflakes rules.
+
+### Documents
+
+- Fork: the VoLTE boot fix is archived in `docs/hardware/telephony-volte-dev18-boot.md`, with
+  the evidence, the three root causes, the build-side cause and a regression checklist (V1-V9)
+  to run after every new image. The BB10-side pitfalls of the deployment and the switch are
+  listed there as well.
+
+
 ## [0.3.5-testkeys] - 2026-12-20
 
 Mora 10 Launcher 0.7.12 as the home. The kernel, the ramdisks and the BB10-side tools are those of 0.3.4; the Android
