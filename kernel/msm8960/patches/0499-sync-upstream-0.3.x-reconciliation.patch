@@ -599,7 +599,7 @@ index 5ebf3dca..c4fa483d 100644
  		   v.verdict > 0 ? "OK (1.05 V or more)" :
  		   v.verdict < 0 ? "LOW OR CONTRADICTED" : "UNKNOWN", v.why);
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
-index 00b5eaf4..8e333f20 100644
+index 00b5eaf4..e236f853 100644
 --- a/arch/arm/mach-msm/board-q20-cpufreq.c
 +++ b/arch/arm/mach-msm/board-q20-cpufreq.c
 @@ -83,6 +83,7 @@
@@ -660,6 +660,14 @@ index 00b5eaf4..8e333f20 100644
  	if (!rc) {
  		snprintf(q20_cf_why, sizeof(q20_cf_why), "-");
  		pr_info("q20: cpufreq: online cores at %u MHz (L2CPMR cpu0 0x%08x cpu1 0x%08x)\n", mhz,
+@@ -451,6 +481,7 @@ static int q20_cf_set(unsigned int mhz)
+  */
+ static bool q20_cf_screen_low;
+ static unsigned int q20_cf_screen_mhz;
++static unsigned int q20_cf_now(void);
+ 
+ static unsigned int q20_cf_now(void)
+ {
 diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
 index 3e739fd1..8f2c0e81 100644
 --- a/arch/arm/mach-msm/board-q20-input.c
