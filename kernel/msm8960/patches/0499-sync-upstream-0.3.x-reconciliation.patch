@@ -1,0 +1,3521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:45:00 +0000
+Subject: [PATCH] q20: reconciliation of the fork power line with upstream 0.3.x
+
+The fork's power line and upstream's 0.3.x series (camera, notification
+LED, mm ASID corrections, GPU/USB quiet states, start-without-cable)
+touch the same board files.  This patch carries the union of both lines
+after a real three-way merge of the two tree states, resolved as:
+
+  - board-q20-cpufreq.c: the fork implementation (the HFPLL L and SAW2
+    VCTL the device actually runs with, proven 2026-12-26/27); the
+    upstream 0202/0204 versions are not in the series.
+  - board-q20-input.c: the fork trackpad (mouse default, keys mode,
+    click, flick, guard); upstream's 0196 arrows are its subset.
+  - the fork's suspend/USB/battery chain (0211-0223) whole, plus
+    upstream's touch jitter, RTC, camera capture and quiet states.
+  - Kconfig/defconfig carry both lines' options.
+
+Absorbs the fork patches 0211-0215, 0217, 0218, 0219 (the USB gate and
+sync, the SDIO card keep, the battery chain) and upstream's 0200/0201
+(the touch jitter, the RTC), 0205 (the cameras in the release kernel),
+whose per-file changes needed the merged context to apply.
+diff --git a/arch/arm/configs/msm8974_defconfig b/arch/arm/configs/msm8974_defconfig
+index 8456fb18..8ce3d511 100644
+--- a/arch/arm/configs/msm8974_defconfig
++++ b/arch/arm/configs/msm8974_defconfig
+@@ -172,11 +172,9 @@ CONFIG_VIDEOBUF2_MSM_MEM=y
+ # CONFIG_RADIO_ADAPTERS is not set
+ CONFIG_V4L_PLATFORM_DRIVERS=y
+ CONFIG_MSM_CAMERA_V4L2=y
+-<<<<<<< HEAD
+-=======
++
+ CONFIG_MSM_WFD=y
+ CONFIG_OV2720=y
+->>>>>>> 1efb995... msm: vidc: wfd: Add WFD support for msm8974
+ CONFIG_MSM_CAMERA_SENSOR=y
+ CONFIG_MSM_ACTUATOR=y
+ CONFIG_MSM_CAM_IRQ_ROUTER=n
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index b64f6e64..3e6b91d1 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -383,6 +383,7 @@ CONFIG_SND_SOC=y
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+ # CONFIG_DEVMEM is not set
++
+ # CONFIG_VT is not set
+ # CONFIG_DEVKMEM is not set
+ CONFIG_PROFILING=y
+@@ -420,6 +421,7 @@ CONFIG_SECURITY_DMESG_RESTRICT=y
+ CONFIG_Q20_SD=y
+ CONFIG_Q20_EMMC=y
+ CONFIG_FB=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
+ CONFIG_Q20_FB=y
+ CONFIG_I2C_QUP=y
+ CONFIG_Q20_INPUT=y
+@@ -456,3 +458,18 @@ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_Q20_TORCH=y
+ CONFIG_Q20_CHARGE=y
++# Video codec: the 1080p core of the MSM8960 and the decoder and encoder
++# drivers (drivers/video/msm/vidc).  The board file registers the platform
++# device, the clocks and the bus fabric (see board-q20.c).  The firmware
++# vidc_1080p.fw is requested at the first session; it comes from the file
++# system (/vendor/firmware, ueventd.firmware_directories), not built in.
++# Note: the driver is only *compiled* with CONFIG_FB_MSM as well:
++# drivers/video/Makefile has obj-$(CONFIG_FB_MSM) += msm/, and drivers/video/msm/Makefile
++# has obj-$(CONFIG_MSM_VIDC_1080P) += vidc/.  CONFIG_FB_MSM drags in the stock fb driver,
++# which needs its own display symbols (MDP40, OVERLAY, OVERLAY0/1_WRITEBACK,
++# WRITEBACK_MSM_PANEL, TRIPLE_BUFFER and MIPI_DSI, as blue_mint_defconfig of this tree
++# sets them) to compile under scripts/gcc-wrapper.py; that set is a follow-up change.
++CONFIG_MSM_VIDC=y
++CONFIG_MSM_VIDC_1080P=y
++CONFIG_MSM_VIDC_VDEC=y
++CONFIG_MSM_VIDC_VENC=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 8a492d6f..5140cfa0 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -409,6 +409,7 @@ CONFIG_SND_SOC=y
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+ CONFIG_Q20_SUSPEND_TEST=y
++CONFIG_Q20_RPM=y
+ # CONFIG_VT is not set
+ # CONFIG_DEVKMEM is not set
+ CONFIG_PROFILING=y
+@@ -443,6 +444,7 @@ CONFIG_Q20_TZ_WDT=y
+ CONFIG_Q20_SD=y
+ CONFIG_Q20_EMMC=y
+ CONFIG_FB=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
+ CONFIG_Q20_FB=y
+ CONFIG_Q20_TMPFS_USER_XATTR=y
+ CONFIG_I2C_QUP=y
+@@ -451,6 +453,7 @@ CONFIG_Q20_INPUT_LOG=y
+ # CONFIG_Q20_FORCE_UP is not set
+ CONFIG_Q20_SMP=y
+ CONFIG_Q20_GPU=y
++
+ CONFIG_Q20_GPU_RATE=y
+ CONFIG_MSM_KGSL=y
+ # CONFIG_MSM_KGSL_2D is not set
+@@ -514,3 +517,18 @@ CONFIG_Q20_MODEM=y
+ CONFIG_RTC_HCTOSYS=y
+ CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
+ CONFIG_RTC_DRV_Q20=y
++# Video codec: the 1080p core of the MSM8960 and the decoder and encoder
++# drivers (drivers/video/msm/vidc).  The board file registers the platform
++# device, the clocks and the bus fabric (see board-q20.c).  The firmware
++# vidc_1080p.fw is requested at the first session; it comes from the file
++# system (/vendor/firmware, ueventd.firmware_directories), not built in.
++# Note: the driver is only *compiled* with CONFIG_FB_MSM as well:
++# drivers/video/Makefile has obj-$(CONFIG_FB_MSM) += msm/, and drivers/video/msm/Makefile
++# has obj-$(CONFIG_MSM_VIDC_1080P) += vidc/.  CONFIG_FB_MSM drags in the stock fb driver,
++# which needs its own display symbols (MDP40, OVERLAY, OVERLAY0/1_WRITEBACK,
++# WRITEBACK_MSM_PANEL, TRIPLE_BUFFER and MIPI_DSI, as blue_mint_defconfig of this tree
++# sets them) to compile under scripts/gcc-wrapper.py; that set is a follow-up change.
++CONFIG_MSM_VIDC=y
++CONFIG_MSM_VIDC_1080P=y
++CONFIG_MSM_VIDC_VDEC=y
++CONFIG_MSM_VIDC_VENC=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 47f48f37..98a6e4fb 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1118,6 +1118,17 @@ config Q20_SUSPEND_TEST
+ 	  CPU1 offline (q20_smp=off).  Without the switch suspend stays
+ 	  blocked as before.  See arch/arm/mach-msm/board-q20-sleep-test.c.
+ 
++config Q20_RPM
++	bool "Q20: RPM channel and /proc/q20_rpm (voltage experiment)"
++	depends on MSM_RPM && MSM_RPM_REGULATOR
++	help
++	  Brings the RPM up with the stock 8960 table (this board never
++	  called msm_rpm_init(), so Linux never talked to it) and exposes
++	  the PM8921 S1..S4 voltage requests under /proc/q20_rpm.  Root
++	  only, active set only, word 1 (current, frequency, force mode)
++	  kept from the BB10 baseline.  Experiment aid: set one SMPS, watch
++	  the gauge current; a voltage below what the running cores need
++	  will crash the phone (the RAM console keeps the last log).
+ config Q20_TFT_WDT
+ 	bool "Q20: PM8922 TFT (thermal) watchdog over SSBI"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+@@ -1358,6 +1369,9 @@ config Q20_GPU
+ 	  fixed clocks, no regulator, no bus scaling and the GPU's own MMU.
+ 
+ 	  With this option kgsl has no "trustzone" power scale policy (no
++	  SCM call).  PLL2, the RPM, TrustZone and the PMIC are not touched.
++	  See arch/arm/mach-msm/board-q20-gpu.c.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 	  SCM call).  The RPM, TrustZone and the PMIC are not written.
+ 	  q20_gpu_mhz=192 takes the core clock to 192 MHz from PLL8, and
+ 	  q20_gpu_mhz=200, 228, 266, 320 or 400 to that rate from PLL2,
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index a286b269..fa0887a3 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -338,6 +338,11 @@ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan-all.o board-viskan_huashan-gpi
+ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan_huashan-camera.o
+ 
+ #BlackBerry Classic (Q20)
++obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
++obj-$(CONFIG_Q20_USB) += board-q20-usb.o
++obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
++obj-$(CONFIG_Q20_SUSPEND_TEST) += board-q20-sleep-test.o
++obj-$(CONFIG_Q20_RPM) += board-q20-rpm.o
+ obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o board-q20-a2-reserve.o
+ obj-$(CONFIG_Q20_USB) += board-q20-usb.o
+ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+diff --git a/arch/arm/mach-msm/board-q20-bamdmux.c b/arch/arm/mach-msm/board-q20-bamdmux.c
+index 1e0f74ba..f0f34aa6 100644
+--- a/arch/arm/mach-msm/board-q20-bamdmux.c
++++ b/arch/arm/mach-msm/board-q20-bamdmux.c
+@@ -18,6 +18,9 @@
+  * no global BAM reset, OPEN as command 4, never CLOSE.
+  * bam_dmux.c itself is not used.
+  *
++ * At boot (map_io, with any q20_modem= other than off) QNX's posted downlink
++ * buffers are reserved read-only before the page allocator runs (see
++ * q20_a2_map_io() below); the takeover is refused unless that succeeded.
+  * At every boot QNX's posted downlink buffers are reserved before the page
+  * allocator runs (board-q20-a2-reserve.c); the takeover is refused unless
+  * that succeeded.
+@@ -129,6 +132,7 @@
+ #include <linux/reboot.h>
+ #include <linux/seq_file.h>
+ #include <linux/ratelimit.h>
++#include <linux/memblock.h>
+ #include <linux/capability.h>
+ #include <linux/hrtimer.h>
+ #include <linux/ktime.h>
+@@ -137,10 +141,47 @@
+ #include <linux/sched.h>
+ #include <asm/div64.h>
+ #include <asm/mach-types.h>
++#include <asm/mach/map.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm_smsm.h>
+ #include <mach/irqs.h>
+ #include <mach/q20_modem.h>
++#include "smd_private.h"	/* struct smem_shared, BASE_ADDR_MASK, SZ_DIAG_ERR_MSG: read only */
++
++#define Q20_A2_PHYS		0x124C2000		/* bam_dmux.c A2_PHYS_BASE */
++#define Q20_A2_SIZE		0x2000
++#define Q20_A2_IRQ		A2_BAM_IRQ		/* SPI 209 */
++#define Q20_UL			4			/* memory to the A2 (consumer) */
++#define Q20_DL			5			/* the A2 to memory (producer) */
++
++/* BAM registers, legacy layout (drivers/platform/msm/sps/bam.c) */
++#define BAM_CTRL		0xF80
++#define BAM_REVISION		0xF84
++#define BAM_IRQ_STTS		0xF94
++#define BAM_IRQ_CLR		0xF98
++#define BAM_IRQ_EN		0xF9C
++#define BAM_NUM_PIPES		0xFBC
++#define BAM_IRQ_SRCS_EE0	0x1800
++#define BAM_IRQ_SRCS_MSK_EE0	0x1804
++#define P_CTRL(n)		(0x000 + 128 * (n))
++#define P_RST(n)		(0x004 + 128 * (n))
++#define P_IRQ_STTS(n)		(0x010 + 128 * (n))
++#define P_IRQ_CLR(n)		(0x014 + 128 * (n))
++#define P_IRQ_EN(n)		(0x018 + 128 * (n))
++#define P_SW_OFSTS(n)		(0x1000 + 64 * (n))
++#define P_EVNT_REG(n)		(0x1018 + 64 * (n))
++#define P_DESC_FIFO_ADDR(n)	(0x101C + 64 * (n))
++#define P_FIFO_SIZES(n)		(0x1020 + 64 * (n))
++#define P_EVNT_GEN_TRSHLD(n)	(0x1028 + 64 * (n))
++
++#define BAM_EN			0x2
++#define P_EN			0x2
++#define P_DIRECTION		0x8			/* 1: producer */
++#define P_SYS_STRM		0x10
++#define P_SYS_MODE		0x20			/* 1: system memory */
++#define P_IRQ_EOT		0x20
++#define P_IRQ_ERR		0x10
++#define BAM_IRQ_ERRORS		0x6			/* ERROR, HRESP_ERROR */
+ #include "board-q20-a2.h"
+ #include "smd_private.h"	/* struct smem_shared, BASE_ADDR_MASK, SZ_DIAG_ERR_MSG: read only */
+ 
+@@ -831,6 +872,167 @@ static void q20_bd_watch_fn(unsigned long data)
+ 	spin_unlock_irqrestore(&q20bd.lock, flags);
+ }
+ 
++/* ---- QNX's posted downlink buffers, reserved before the allocator runs ----------------- */
++
++/*
++ * Until pipe 5 is taken over, the descriptors QNX posted on it stay armed:
++ * each downlink frame is written into the next of QNX's receive buffers
++ * (32 of 2 KiB on BB10), and the BAM writes each descriptor back into
++ * QNX's descriptor FIFO.  Those pages are, after the handoff, most likely
++ * memory Linux owns.  q20_a2_map_io() runs from q20_map_io(), after the
++ * SMEM mapping and before bootmem and the page allocator take over from
++ * memblock, with q20_modem=cntl, data or dataearly: it maps the A2 BAM
++ * (static, 0xFA880000) and QNX's FIFO (static, 0xFA884000), reads pipe 5's
++ * registers and the outstanding descriptors, and memblock_reserve()s every
++ * buffer and the FIFO that lie in Linux memory.  Nothing is written to the
++ * BAM, the FIFO or a buffer; packet contents are never read.  The pages stay
++ * reserved for the whole boot (at most 64 KiB and the FIFO's page).
++ * Fail-safe: values that are not as BB10 leaves them reserve nothing and
++ * the data path refuses to take the BAM over; so does a range that overlaps
++ * memory already in use (the kernel, early page tables, CMA): that is
++ * logged, as it cannot be fixed without writing.
++ */
++#define Q20_A2_VIRT		0xFA880000		/* static mapping of the A2 BAM */
++#define Q20_A2_FIFO_VIRT	0xFA884000		/* QNX's pipe 5 FIFO, up to 16 KiB */
++#define Q20_A2_FIFO_MAX		0x2000
++#define Q20_RSV_MAX		(Q20_A2_FIFO_MAX / 8 + 1)
++
++enum { Q20_RSV_NOT_RUN, Q20_RSV_OK, Q20_RSV_NO_A2, Q20_RSV_ODD, Q20_RSV_IN_USE };
++static const char *const q20_rsv_words[] = {
++	"not run (q20_modem=off at boot)", "done", "not done: the A2 was not powered",
++	"not done: pipe 5 not as BB10 leaves it", "incomplete: a buffer overlaps memory already in use",
++};
++static int q20_rsv_state;
++static unsigned q20_rsv_posted, q20_rsv_bytes, q20_rsv_ranges, q20_rsv_linux, q20_rsv_inuse, q20_rsv_ul;
++static u32 q20_rsv_fifo, q20_rsv_fifo_size, q20_rsv_reserved;
++
++static struct { u32 start, end; } q20_rsv_r[Q20_RSV_MAX] __initdata;
++
++static void __init q20_rsv_add(u32 start, u32 len, unsigned *n)
++{
++	q20_rsv_r[*n].start = start & PAGE_MASK;
++	q20_rsv_r[*n].end = PAGE_ALIGN(start + len);
++	(*n)++;
++}
++
++/* Sort by start and merge overlapping or adjacent ranges; returns the new count. */
++static unsigned __init q20_rsv_merge(unsigned n)
++{
++	unsigned i, j, k = 0;
++
++	for (i = 1; i < n; i++)
++		for (j = i; j > 0 && q20_rsv_r[j - 1].start > q20_rsv_r[j].start; j--)
++			swap(q20_rsv_r[j - 1], q20_rsv_r[j]);
++	for (i = 0; i < n; i++) {
++		if (k && q20_rsv_r[i].start <= q20_rsv_r[k - 1].end)
++			q20_rsv_r[k - 1].end = max(q20_rsv_r[k - 1].end, q20_rsv_r[i].end);
++		else
++			q20_rsv_r[k++] = q20_rsv_r[i];
++	}
++	return k;
++}
++
++static bool q20_bd_rev_ok(u32 r)
++{
++	r &= 0xff;
++	return (r >= 3 && r <= 5) || (r >= 0x10 && r <= 0x12);	/* BB10's bamcore_check */
++}
++
++void __init q20_a2_map_io(void)
++{
++	static struct map_desc bam __initdata = {
++		.virtual = Q20_A2_VIRT,
++		.pfn = __phys_to_pfn(Q20_A2_PHYS),
++		.length = Q20_A2_SIZE,
++		.type = MT_DEVICE,
++	};
++	static struct map_desc fifo __initdata = {
++		.virtual = Q20_A2_FIFO_VIRT,
++		.type = MT_DEVICE,
++	};
++	void __iomem *a2 = (void __iomem *)Q20_A2_VIRT;
++	void __iomem *f;
++	u32 __iomem *sm;
++	unsigned size = 0, n = 0, i;
++	u32 m, rev, c5, base, fsize, rd, wr, off, addr, len;
++
++	if (!machine_is_bb_classic() || q20_mdm_mode == Q20_MDM_OFF)
++		return;
++	sm = (u32 __iomem *)smem_get_entry(SMEM_SMSM_SHARED_STATE, &size);
++	if (!sm || size < 4 * (SMSM_MODEM_STATE + 1)) {
++		q20_rsv_state = Q20_RSV_ODD;
++		goto out;
++	}
++	m = __raw_readl(sm + SMSM_MODEM_STATE);
++	if (!(m & SMSM_A2_POWER_CONTROL) || (m & SMSM_RESET)) {
++		q20_rsv_state = Q20_RSV_NO_A2;	/* a BAM without power does not write either */
++		goto out;
++	}
++	iotable_init(&bam, 1);
++	rev = readl_relaxed(a2 + BAM_REVISION);
++	c5 = readl_relaxed(a2 + P_CTRL(Q20_DL));
++	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_UL)) & 0xffff;
++	if (fsize >= 8 && !(fsize & (fsize - 1)))
++		q20_rsv_ul = (((readl_relaxed(a2 + P_EVNT_REG(Q20_UL)) & 0xffff) -
++			       (readl_relaxed(a2 + P_SW_OFSTS(Q20_UL)) & 0xffff)) & (fsize - 1)) / 8;
++	if (!q20_bd_rev_ok(rev)) {
++		q20_rsv_state = Q20_RSV_ODD;
++		goto out;
++	}
++	if (!(c5 & P_EN)) {
++		q20_rsv_state = Q20_RSV_OK;	/* pipe 5 off: the BAM writes nothing */
++		goto out;
++	}
++	base = readl_relaxed(a2 + P_DESC_FIFO_ADDR(Q20_DL));
++	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_DL)) & 0xffff;
++	rd = readl_relaxed(a2 + P_SW_OFSTS(Q20_DL)) & 0xffff;
++	wr = readl_relaxed(a2 + P_EVNT_REG(Q20_DL)) & 0xffff;
++	q20_rsv_fifo = base;
++	q20_rsv_fifo_size = fsize;
++	if ((c5 & 0x3A) != 0x2A || fsize < 8 || fsize > Q20_A2_FIFO_MAX || (fsize & (fsize - 1)) ||
++	    !base || (base & 7) || rd >= fsize || wr >= fsize || (rd & 7) || (wr & 7)) {
++		q20_rsv_state = Q20_RSV_ODD;
++		goto out;
++	}
++	fifo.pfn = __phys_to_pfn(base & PAGE_MASK);
++	fifo.length = PAGE_ALIGN((base & ~PAGE_MASK) + fsize);
++	iotable_init(&fifo, 1);
++	f = (void __iomem *)(Q20_A2_FIFO_VIRT + (base & ~PAGE_MASK));
++	q20_rsv_posted = ((wr - rd) & (fsize - 1)) / 8;
++	for (i = 0, off = rd; i < q20_rsv_posted; i++, off = (off + 8) & (fsize - 1)) {
++		addr = readl_relaxed(f + off);
++		len = readl_relaxed(f + off + 4) & 0xffff;
++		if (!addr || !len || (addr & 3) || addr + len < addr) {
++			q20_rsv_state = Q20_RSV_ODD;
++			goto out;
++		}
++		q20_rsv_bytes += len;
++		q20_rsv_add(addr, len, &n);
++	}
++	q20_rsv_add(base, fsize, &n);	/* the BAM writes the descriptors back */
++	n = q20_rsv_merge(n);
++	q20_rsv_ranges = n;
++	for (i = 0; i < n; i++) {
++		u32 s0 = q20_rsv_r[i].start, l0 = q20_rsv_r[i].end - s0;
++
++		if (!memblock_is_memory(s0) && !memblock_is_memory(s0 + l0 - 1))
++			continue;	/* not memory Linux was given */
++		q20_rsv_linux++;
++		if (memblock_is_region_reserved(s0, l0)) {
++			q20_rsv_inuse++;
++			continue;
++		}
++		if (!memblock_reserve(s0, l0))
++			q20_rsv_reserved += l0;
++		else
++			q20_rsv_inuse++;
++	}
++	q20_rsv_state = q20_rsv_inuse ? Q20_RSV_IN_USE : Q20_RSV_OK;
++out:
++	pr_info("QNX's downlink queue at the handoff (pipe 5): %u buffer(s) posted, %u bytes, FIFO 0x%08x/0x%x; %u range(s), %u in Linux memory, %u bytes reserved, %u already in use; uplink: %u descriptor(s) pending; reservation %s\n",
++		q20_rsv_posted, q20_rsv_bytes, q20_rsv_fifo, q20_rsv_fifo_size, q20_rsv_ranges, q20_rsv_linux,
++		q20_rsv_reserved, q20_rsv_inuse, q20_rsv_ul, q20_rsv_words[q20_rsv_state]);
++}
+ /* ---- set-up at arch_initcall --------------------------------------------------------- */
+ 
+ /* bam_pipe_init(): system mode, our FIFO; the pipe is off on entry. */
+@@ -907,6 +1109,9 @@ static noinline int q20_bd_attach(void)
+ 
+ 	if (q20bd.attached || q20bd.stopped)
+ 		return q20bd.attached && !q20bd.stopped ? 0 : -ENETDOWN;
++	if (q20_rsv_state != Q20_RSV_OK) {
++		pr_err("QNX's posted downlink buffers were not all reserved at boot (%s): BAM not touched\n",
++		       q20_rsv_words[q20_rsv_state]);
+ 	if (q20_a2_rsv.state != Q20_RSV_OK) {
+ 		pr_err("QNX's posted downlink buffers were not all reserved at boot (%s): BAM not touched\n",
+ 		       q20_a2_rsv_word());
+@@ -951,6 +1156,7 @@ static noinline int q20_bd_attach(void)
+ 		q20bd.why = "BAM not as BB10 leaves it";
+ 		return -ENODEV;
+ 	}
++
+ 	if ((q20bd.ctrl5 & P_EN) && q20bd.fifo5 != q20_a2_rsv.fifo) {
+ 		pr_err("pipe 5 has its FIFO at 0x%08x, the reservation at boot was for the one at 0x%08x: BAM not touched\n",
+ 		       q20bd.fifo5, q20_a2_rsv.fifo);
+@@ -1290,6 +1496,9 @@ void q20_bd_proc_show(struct seq_file *m)
+ 	unsigned long flags;
+ 	unsigned s, i;
+ 
++	seq_printf(m, "a2 boot reservation: %s; %u buffer(s) posted by QNX (%u bytes), %u range(s), %u in Linux memory, %u bytes reserved, %u in use; uplink %u pending\n",
++		   q20_rsv_words[q20_rsv_state], q20_rsv_posted, q20_rsv_bytes, q20_rsv_ranges, q20_rsv_linux,
++		   q20_rsv_reserved, q20_rsv_inuse, q20_rsv_ul);
+ 	seq_printf(m, "a2 boot reservation: %s; %u queue(s) found, FIFO 0x%08x, %u buffer(s) posted by QNX, %u range(s), %u in Linux memory, %u bytes reserved, %u from the contiguous area, %u in use\n",
+ 		   q20_a2_rsv_word(), q20_a2_rsv.queues, q20_a2_rsv.fifo, q20_a2_rsv.posted, q20_a2_rsv.ranges,
+ 		   q20_a2_rsv.in_linux, q20_a2_rsv.reserved, q20_a2_rsv.cma, q20_a2_rsv.inuse);
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index aad64d9e..ab3f5cbf 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -868,6 +868,64 @@ static struct q20p_state {
+ #define Q20P_USBIN_VALID(p)	(!!((p)->rt[0] & BIT(7)))
+ #define Q20P_BATT_INSERTED(p)	(!!((p)->rt[0] & BIT(5)))
+ #define Q20P_VBATDET_LOW(p)	(!!((p)->rt[0] & BIT(4)))
++
++/*
++ * The live USB VBUS presence, as the 10 s poll of the PMIC rt status
++ * sees it.  msm_otg's B_SESS_VLD is set at boot and never cleared on
++ * this board (there is no PMIC interrupt chain), so its suspend check
++ * asks this instead (patch 0211).
++ */
++static unsigned int q20_usb_inst_below;	/* consecutive 10 s polls, inst < -50 mA */
++static unsigned long q20_usb_chg_seen;	/* jiffies of the last inst > +50 mA poll */
++
++bool q20_batt_usb_valid(void)
++{
++	if (!q20p.rt_ok || !Q20P_USBIN_VALID(&q20p))
++		return false;
++	/*
++	 * On this PMIC, rt[0] bit 7 (and charger 0x004 bit 5) can stay
++	 * latched high for minutes after the cable is removed while a
++	 * charge is in progress.  Two gauge signals break the latch:
++	 * a sustained average discharge (patch 0215), and -- catching a
++	 * fresh unplug while avgcurrent is still dominated by the
++	 * just-ended charge -- six consecutive 10 s polls of strong
++	 * instantaneous discharge (patch 0217; dev31 measured a
++	 * 13-minute blackout without this).
++	 */
++	if (q20g.ever_ok) {
++		int inst_ua = q20g_ua(q20g.r.cur);
++		/*
++		 * A real plug-back starts charging within one poll (the charge
++		 * policy trusts the PMIC latch, patch 0217), so a strong
++		 * positive instantaneous current proves VBUS and overrides the
++		 * stale average right away (patch 0218; without this the
++		 * avgcurrent filter kept the verdict "removed" for ~10 min
++		 * after plug-back and the gadget never re-enumerated).
++		 */
++		if (inst_ua > 50000)
++			return true;
++		/*
++		 * Charging seen recently also proves VBUS: on plug-back the
++		 * PMIC re-validates VBUS a poll or two after insertion and the
++		 * instantaneous current dips hard, which -- with 0217's
++		 * leftover discharge counter -- flipped the verdict "removed"
++		 * for one cycle on dev33 and dropped the gadget for ~20 s
++		 * (patch 0219).
++		 */
++		if (time_before(jiffies, q20_usb_chg_seen + 90 * HZ))
++			return true;
++		if (q20g_ua(q20g.r.avgcur) < -30000)
++			return false;
++		if (q20_usb_inst_below >= 6)
++			return false;
++	}
++	return true;
++}
++EXPORT_SYMBOL_GPL(q20_batt_usb_valid);
++
++/* Q20 has no PMIC VBUS interrupt chain: feed the live poll state to msm_otg
++ * so its B_SESS_VLD / gadget follow cable plug and unplug (patch 0214). */
++extern void msm_otg_set_vbus_state(int online);
+ /* block 2 */
+ #define Q20P_CHGDONE(p)		(!!((p)->rt[1] & BIT(5)))
+ #define Q20P_CHGFAIL(p)		(!!((p)->rt[1] & BIT(4)))
+@@ -2080,6 +2138,28 @@ static void q20b_view_update(void)
+ 		q20v.online = Q20P_USBIN_VALID(&q20p);
+ 	else if (q20p.regs_ok)
+ 		q20v.online = !!(Q20P_R(0x004) & BIT(5));
++	{
++		static bool last_usb;
++		int inst_ua = q20g.ever_ok ? q20g_ua(r->cur) : 0;
++		bool usb;
++
++		/* strong discharge now, or count how long it has run (0217) */
++		if (inst_ua < -50000) {
++			if (q20_usb_inst_below < 255)
++				q20_usb_inst_below++;
++		} else
++			q20_usb_inst_below = 0;
++		/* real charge current: remember it for the verdict (0219) */
++		if (inst_ua > 50000)
++			q20_usb_chg_seen = jiffies;
++
++		usb = q20_batt_usb_valid();
++		if (usb != last_usb) {
++			last_usb = usb;
++			pr_info("q20: batt: USBIN_VALID %d -> msm_otg vbus state\n", usb);
++			msm_otg_set_vbus_state(usb ? 1 : 0);
++		}
++	}
+ 	/*
+ 	 * temperature: the accepted thermistor reading (kept through a failed
+ 	 * one); before the first, the gauge's copy of what BB10 wrote
+@@ -3400,6 +3480,15 @@ void q20_charge_step(void)
+ 				t / 10, q20b_iabs(t % 10), b);
+ 		q20k.band = b;
+ 	}
++	/*
++	 * The charge policy keeps trusting the PMIC latch (patch 0217):
++	 * with no VBUS the hardware simply cannot charge, and gating it
++	 * on the gauge verdict would deadlock re-detection -- charging
++	 * disabled keeps the instantaneous current negative, which keeps
++	 * the verdict "removed" for as long as the device draws current
++	 * from the cell (observed on dev31 after plug-back).
++	 */
++	usb = q20p.rt_ok && Q20P_USBIN_VALID(&q20p);
+ 	usb = Q20P_USBIN_VALID(&q20p);
+ 	if (!usb) {
+ 		q20k.timeout = false;
+@@ -3647,6 +3736,8 @@ void __init q20_charge_check(void)
+ 	 * be pinned awake for charging to work.
+ 	 */
+ 	wake_lock_init(&q20k.wake, WAKE_LOCK_SUSPEND, "q20_charge");
++	wake_lock_init(&q20k.wake, WAKE_LOCK_SUSPEND, "q20_charge");
++	wake_lock(&q20k.wake);
+ #endif
+ 	register_reboot_notifier(&q20k_reboot_nb);
+ 	if (!proc_create("q20_charge", S_IRUSR | S_IWUSR, NULL, &q20k_proc_fops))
+diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
+index 76436cb7..d8a9f24e 100644
+--- a/arch/arm/mach-msm/board-q20-camera-capture.c
++++ b/arch/arm/mach-msm/board-q20-camera-capture.c
+@@ -28,6 +28,7 @@
+  *
+  * Sensor writes (I2C, through q20_cap_i2c_write() alone, which checks each
+  * one): the registers and values of BB10's tables of the fitted sensor
++ * (init, mode, stream on/off, test pattern; the tables below), and at
+  * (init, mode, stream on/off, test pattern; the tables below), of the
+  * OV8835 also one mode made of two of BB10's (q20_cap_ov8835_mode3), and at
+  * runtime only the registers BB10 writes at runtime
+@@ -45,6 +46,7 @@
+  * Clock plans (q20_cap_plans[]): by default only PLL8 is used (CSI and
+  * CSIPHY timer 85.33 MHz, VFE 153.6 / 76.8 MHz); ",pll2" gives BB10's
+  * rates (177.78 / 228.57 MHz) and starts PLL2, which is off after the
++ * handoff.  The VFE's bus port halt (an RPM request) is never sent; its RPM
+  * handoff; when board-q20-gpu.c keeps PLL2 running for the GPU's clock
+  * (q20_gpu_mhz=200 and above) the stream uses it as it is and neither
+  * starts nor stops it.  The VFE's bus port halt (an RPM request) is never sent; its RPM
+@@ -107,6 +109,7 @@
+ #include <mach/msm_iomap.h>
+ 
+ #include <mach/q20_standby.h>
++
+ #include <mach/q20_gpu.h>
+ 
+ #include "board-q20-camera.h"
+@@ -672,6 +675,7 @@ static const struct q20_cap_reg q20_cap_ov8835_mode0[] = {
+ 	Q20_CAP_W8(0x10, 0x4004, 0x08),
+ };
+ 
++
+ /*
+  * OV8835, not one of BB10's modes: 1640x1232, binned, 30.0 fps.  It is
+  * SetSensorMode2 with the rows of SetSensorMode1: rows 0..2479 in pairs, of
+@@ -828,6 +832,8 @@ struct q20_cap_mode {
+  * BB10's runtime limits.
+  * The frame rate stays the mode's: the
+  * frame length written is the mode table's, so the exposure is clamped to
++ * it minus BB10's margin (S5K3H7 4, OV8835 14, A2030 0).
++ */
+  * it minus BB10's margin (S5K3H7 4, OV8835 14, A2030 0).  With the control
+  * V4L2_CID_EXPOSURE_AUTO_PRIORITY at 1 ("Exposure, Dynamic Framerate", 0
+  * after boot) a longer exposure makes the frame longer, as BB10 does in low
+@@ -862,6 +868,7 @@ struct q20_cap_sensor {
+ 	u32 csid_core;		/* CSID CORE_CTRL_0 as BB10 writes it */
+ 	u32 phy_pwr;		/* CSIPHY GLBL_PWR_CFG as BB10 writes it */
+ 	struct q20_cap_tab init, on, off, bars, nobars;
++	const struct q20_cap_mode *modes;	/* the rear variants list the same sizes in the same order */
+ 	const struct q20_cap_mode *modes;	/* the rear variants begin with the same sizes in the same order */
+ 	int nmodes;
+ 	bool vcm;
+@@ -896,6 +903,7 @@ static const struct q20_cap_mode q20_cap_ov8835_modes[] = {
+ 	{ "1640x926 binned", 1640,  926, 0x0e18, 0x03e4, 0x03bd, Q20_CAP_TAB(q20_cap_ov8835_mode2) },
+ 	{ "3280x2464 full",  3280, 2464, 0x0e28, 0x09c4, 0x0950, Q20_CAP_TAB(q20_cap_ov8835_mode1) },
+ 	{ "3280x1852 crop",  3280, 1852, 0x0e28, 0x07c2, 0x0773, Q20_CAP_TAB(q20_cap_ov8835_mode0) },
++
+ 	{ "1640x1232 binned", 1640, 1232, 0x0e18, 0x07cb, 0x07a4, Q20_CAP_TAB(q20_cap_ov8835_mode3) },
+ };
+ 
+@@ -1015,6 +1023,7 @@ struct q20_cap_node {
+ 	struct vb2_queue q;
+ 	struct v4l2_ctrl_handler hdl;
+ 	struct v4l2_ctrl *exposure, *gain, *focus, *pattern, *line_ns, *frame_lines, *sensor_id;
++
+ 	struct v4l2_ctrl *stretch;	/* longer frames for longer exposures allowed */
+ 	int mode;
+ 	u32 fourcc;			/* Bayer order reported (echo order ... > /proc/q20_cam_cap) */
+@@ -1039,6 +1048,7 @@ static struct {
+ 	bool sensor_bars;		/* the test pattern is on in the sensor */
+ 	int sensor_mode;		/* mode table written, -1 */
+ 	int focus_now;			/* DRV201 position written, -1 */
++
+ 	u32 frame_us;			/* frame time of the settings written last */
+ 	u32 frame_was_us;		/* the one before, until the change is through */
+ 	ktime_t frame_at;		/* when it changed */
+@@ -1052,6 +1062,7 @@ static struct {
+ 	bool irq_on;
+ 	int user;			/* who runs it: -1, a camera (V4L2) or Q20_CAP_GRAB */
+ 	const struct q20_cap_mode *mode;
++	u32 frame_us;
+ 	int mode_idx;
+ 	u32 irqs_at_start;		/* no interrupt since the start: the VFE port may be halted */
+ 	bool port_tried;		/* the VFE port check was made for this power-up */
+@@ -1305,6 +1316,15 @@ static s32 q20_cap_gain_real(const struct q20_cap_sensor *s, u16 code)
+ 	return (code & 0x7f) * 8 * ((code & 0x80) ? 2 : 1) * ((code & 0x100) ? 2 : 1);
+ }
+ 
++/*
++ * BB10's WriteExposureGain, in its order and grouped as it does.  OV8835:
++ * above.  S5K3H7:
++ * 0x0104 = 1, frame length (the mode's), lines, gain (8-bit halves), 0x0104
++ * = 0.  A2030: 0x0104 = 1, lines, 0x1000 | gain code, 0x0104 = 0 (frame
++ * length not written: the mode table's stays).
++ */
++static int q20_cap_exp_gain_write(const struct q20_cap_sensor *s, const struct q20_cap_mode *m,
++				  u32 lines, u16 code)
+ /* Frame length for an exposure: the mode's, or longer when the exposure needs it (q20_cap_exp_lines()). */
+ static u32 q20_cap_frame_lines(const struct q20_cap_sensor *s, const struct q20_cap_mode *m, u32 lines)
+ {
+@@ -1345,6 +1365,7 @@ static int q20_cap_exp_gain_put(const struct q20_cap_sensor *s, u16 fll, u32 lin
+ 
+ 	if (s->kind == Q20_CAM_SENSOR_OV8835) {
+ 		/* WriteExposureGain 0x8CD4: group 0 hold, VTS, exposure x 16, gain, end, launch */
++		u16 fll = m->frame_length;
+ 		u32 e = lines << 4;
+ 
+ 		rc = q20_cap_i2c_write(s, Q20_CAP_K_W8, a, 0x3208, 0x00);
+@@ -1365,6 +1386,7 @@ static int q20_cap_exp_gain_put(const struct q20_cap_sensor *s, u16 fll, u32 lin
+ 		return q20_cap_i2c_write(s, Q20_CAP_K_W8, a, 0x3208, 0xa0);
+ 	}
+ 	if (s->kind == Q20_CAM_SENSOR_S5K3H7) {
++		u16 fll = m->frame_length;
+ 		rc = q20_cap_i2c_write(s, Q20_CAP_K_W8, a, 0x0104, 1);
+ 		if (!rc)
+ 			rc = q20_cap_i2c_write(s, Q20_CAP_K_W8, a, 0x0340, fll >> 8);
+@@ -1389,6 +1411,8 @@ static int q20_cap_exp_gain_put(const struct q20_cap_sensor *s, u16 fll, u32 lin
+ 	return q20_cap_i2c_write(s, Q20_CAP_K_W8, a, 0x0104, 0) ?: rc;
+ }
+ 
++/* Lines for @us in mode @m, inside BB10's limits for that mode. */
++static u32 q20_cap_exp_lines(const struct q20_cap_sensor *s, const struct q20_cap_mode *m, u32 us)
+ static int q20_cap_exp_gain_write(const struct q20_cap_sensor *s, const struct q20_cap_mode *m,
+ 				  u32 lines, u16 code)
+ {
+@@ -1407,6 +1431,7 @@ static u32 q20_cap_exp_lines(const struct q20_cap_sensor *s, const struct q20_ca
+ 	const struct q20_cap_limits *l = s->lim;
+ 	u32 ns = q20_cap_line_ns(s, m);
+ 	u32 lines = (u32)div_u64((u64)us * 1000 + ns / 2, ns);
++	u32 max = m->frame_length > l->exp_margin ? m->frame_length - l->exp_margin : l->exp_min;
+ 	u32 frame = stretch ? max_t(u32, m->frame_length, Q20_CAP_FRAME_MAX_US * 1000 / ns) : m->frame_length;
+ 	u32 max = frame > l->exp_margin ? frame - l->exp_margin : l->exp_min;
+ 
+@@ -1868,6 +1893,7 @@ static struct {
+ 	int csi;
+ 	bool csi0_on;
+ 	bool pll2_started;
++
+ 	bool pll2_shared;	/* the GPU code keeps PLL2 running: not ours to stop */
+ 	u32 vfe_version;
+ } q20_cap_found;
+@@ -2143,6 +2169,7 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
+  */
+ #define Q20_PLL2_LOCK	(BIT(0) | BIT(16))
+ 
++static int q20_cap_pll2_on(char *why, size_t len)
+ static int q20_cap_pll2_start(char *why, size_t len)
+ {
+ 	u32 mode = mm_r(MM_PLL2_MODE), l = mm_r(MM_PLL2_L), m = mm_r(MM_PLL2_M), n = mm_r(MM_PLL2_N);
+@@ -2217,6 +2244,7 @@ static int q20_cap_pll2_start(char *why, size_t len)
+ 	return 0;
+ }
+ 
++
+ /*
+  * PLL2 for a stream.  board-q20-gpu.c is asked first (mach/q20_gpu.h): when
+  * it keeps PLL2 running for the GPU's clock, PLL2 is only looked at (output
+@@ -2259,6 +2287,7 @@ static void q20_cap_pll2_off(void)
+ {
+ 	int i;
+ 
++
+ 	if (q20_cap_found.pll2_shared) {
+ 		q20_cap_found.pll2_shared = false;
+ 		q20_gpu_pll2_camera(false);
+@@ -2270,6 +2299,7 @@ static void q20_cap_pll2_off(void)
+ 		return;
+ 	mm_clr(MM_PLL2_MODE, 0xF);
+ 	q20_cap_found.pll2_started = false;
++
+ 	q20_gpu_pll2_camera(false);
+ 	/* the lock bit lingers after the stop; the next start waits for it too */
+ 	for (i = 0; i < 2000 && (mm_r(MM_PLL2_STATUS) & Q20_PLL2_LOCK); i++)
+@@ -3448,6 +3478,7 @@ static int q20_cap_sensor_prepare(const struct q20_cap_sensor *s, int mode, bool
+ 		if (rc)
+ 			return rc;
+ 		q20_cap.sensor_mode = mode;
++
+ 		q20_cap.frame_us = q20_cap_frame_us(s, &s->modes[mode]);
+ 		q20_cap.frame_was_us = 0;	/* the sensor does not stream here */
+ 	}
+@@ -3464,6 +3495,7 @@ static int q20_cap_sensor_prepare(const struct q20_cap_sensor *s, int mode, bool
+ 	}
+ 	if (n) {
+ 		const struct q20_cap_mode *m = &s->modes[mode];
++		u32 lines = q20_cap_exp_lines(s, m, n->exposure->cur.val);
+ 		u32 lines = q20_cap_exp_lines(s, m, n->exposure->cur.val, n->stretch->cur.val);
+ 		u16 code = q20_cap_gain_code(s, n->gain->cur.val);
+ 
+@@ -3582,6 +3614,7 @@ static int q20_cap_start_hw(int user, const struct q20_cap_sensor *s, int mode,
+ 	spin_lock_irqsave(&q20_cap.irq_lock, flags);
+ 	q20_cap.user = user;
+ 	q20_cap.mode = m;
++	q20_cap.frame_us = q20_cap_frame_us(s, m);
+ 	q20_cap.readout_ns = (u64)q20_cap_line_ns(s, m) * m->height;
+ 	q20_cap.mode_idx = mode;
+ 	q20_cap.irqs_at_start = q20_cap.irqs;
+@@ -3632,6 +3665,7 @@ static void q20_cap_stop_hw(void)
+ 		q20_cap_crumb("stop: sensor %s stream off", s->name);
+ 		q20_cap_run_tab(s, &s->off);
+ 		/* BB10's OutputStop: one frame time, 1 ms, then the CSI stop */
++		q20_cap_wait_us(q20_cap.frame_us + 1000);
+ 		q20_cap_wait_us(q20_cap_frame_now_us() + 1000);
+ 	}
+ 	q20_cap_rx_stop();
+@@ -4307,6 +4341,7 @@ static int q20_cap_s_ctrl(struct v4l2_ctrl *c)
+ 
+ 	switch (c->id) {
+ 	case V4L2_CID_EXPOSURE:
++		lines = q20_cap_exp_lines(s, m, c->val);
+ 		lines = q20_cap_exp_lines(s, m, c->val, n->stretch->cur.val);
+ 		code = q20_cap_gain_code(s, n->gain->cur.val);
+ 		if (q20_cap_node_live(n))
+@@ -4314,6 +4349,8 @@ static int q20_cap_s_ctrl(struct v4l2_ctrl *c)
+ 		if (!rc)
+ 			c->val = q20_cap_lines_us(s, m, lines);
+ 		break;
++	case V4L2_CID_GAIN:
++		lines = q20_cap_exp_lines(s, m, n->exposure->cur.val);
+ 	case V4L2_CID_EXPOSURE_AUTO_PRIORITY:
+ 		/* off again: a longer exposure goes back into the mode's frame */
+ 		lines = q20_cap_exp_lines(s, m, n->exposure->cur.val, c->val);
+@@ -4383,6 +4420,7 @@ static int __init q20_cap_ctrls_init(struct q20_cap_node *n)
+ 					q20_cap_lines_us(n->s, m, m->exposure));
+ 	n->gain = v4l2_ctrl_new_std(h, &q20_cap_ctrl_ops, V4L2_CID_GAIN, l->gain_min, l->gain_max, 1,
+ 				    l->gain_def);
++
+ 	n->stretch = v4l2_ctrl_new_std(h, &q20_cap_ctrl_ops, V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0, 1, 1, 0);
+ 	if (n->s->vcm)
+ 		n->focus = v4l2_ctrl_new_std(h, &q20_cap_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
+@@ -4732,6 +4770,8 @@ static int q20_cap_pll2_check(void)
+ 			 why, rc);
+ 	} else {
+ 		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result),
++			 "pll2: locked (MODE 0x%x STATUS 0x%x); stopped again", mm_r(MM_PLL2_MODE),
++			 mm_r(MM_PLL2_STATUS));
+ 			 "pll2: locked (MODE 0x%x STATUS 0x%x); %s", mm_r(MM_PLL2_MODE),
+ 			 mm_r(MM_PLL2_STATUS), q20_cap_found.pll2_shared ?
+ 			 "it runs for the GPU's clock and stays on" : "stopped again");
+@@ -5054,6 +5094,7 @@ static int q20_cap_proc_show(struct seq_file *m, void *v)
+ 	seq_printf(m, "frames: seq %u delivered %u dropped %u overflows %u bus errors %u irqs %u\n",
+ 		   q20_cap.seq, q20_cap.delivered, q20_cap.dropped, q20_cap.overflows,
+ 		   q20_cap.errors_bus, q20_cap.irqs);
++
+ 	if (q20_cap.held >= 0)
+ 		seq_printf(m, "sensor: %s, frame time %u us, lens at %d\n", q20_cap_sens[q20_cap.held]->name,
+ 			   q20_cap.frame_us, q20_cap.focus_now);
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 5ebf3dca..659a08f2 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -117,6 +117,7 @@
+  * of the request page (0x00108600 + 4 * MSM_RPM_8960_ID_*: what BB10 last
+  * asked the RPM for) and of the acknowledge page (0x00108A00 + 4 * id),
+  * the supported-resource words, every non-zero status word, and the
++ * VDD_DIG verdict the q20_gpu_mhz=192 gate of board-q20-gpu.c goes by
+  * VDD_DIG verdict the q20_gpu_mhz= gate of board-q20-gpu.c goes by for 1.05 V
+  * (mach/q20_rails.h).  The whole RPM page (0x1000) is mapped for that and
+  * read only; it is written only with q20_mmfab= as before.
+@@ -192,6 +193,7 @@ static struct q20_clk_sel {
+ 	u32 hz, raw_short, raw_full;
+ } q20_clk_list[] = {
+ 	/* what the two slow paths run on */
++	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3); 192.0 MHz with q20_gpu_mhz=192 (PLL8 x 1/2)" },
+ 	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3); q20_gpu_mhz=192: 192.0 (PLL8 x 1/2); =200, 228, 266, 320, 400: 200.0, 228.6, 266.7, 320.0, 400.0 (PLL2 x 1/4, 2/7, 1/3, 2/5, 1/2)" },
+ 	{ "gmem_axi",	T_MM_HS, 0x11, "the GPU's bus clock = mmfab" },
+ 	{ "mdp",	T_MM_HS, 0x1A, "76.8 MHz (PLL8 / 5, as BB10 left it)" },
+@@ -826,6 +828,7 @@ static const struct q20_clk_reg {
+ 	{ 1, 0x1DC, "DBG_BUS_VEC_F",	"" },
+ 	{ 1, 0x1E8, "DBG_BUS_VEC_I",	"" },
+ 	{ 1, 0x240, "DBG_BUS_VEC_J",	"" },
++	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here" },
+ 	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here (board-q20-gpu.c starts it for q20_gpu_mhz=200 and above)" },
+ 	{ 1, 0x334, "MM_PLL1_STATUS",	"" },
+ 	{ 1, 0x320, "MM_PLL1_L_VAL",	"800 MHz from 27 MHz: L 29, M 17, N 27" },
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index 00b5eaf4..8e333f20 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -83,6 +83,7 @@
+ #include <asm/mach-types.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm-krait-l2-accessors.h>
++#include <mach/q20_suspend.h>
+ 
+ #define Q20_CF_NCPU		2
+ #define Q20_CF_PRI_SEC		0	/* primary mux: the secondary source */
+@@ -398,6 +399,8 @@ static int q20_cf_switch_cpu(int cpu, int to)
+ static int q20_cf_set(unsigned int mhz)
+ {
+ 	int to, cpu, rc = 0, rc1;
++	int cx;
++	unsigned int cur;
+ 
+ 	q20_cf_st.requests++;
+ 	for (to = 0; to < 3; to++)
+@@ -419,6 +422,27 @@ static int q20_cf_set(unsigned int mhz)
+ 			return -EPERM;
+ 		}
+ 	}
++
++	/*
++	 * VDDCX follows the clock.  384 MHz needs 850 mV, 756 MHz 975 mV,
++	 * 1512 MHz 1150 mV (BB10's own tables; acpuclock-8960.c agrees).
++	 * Going up the rail comes first and the RPM needs a moment; going
++	 * down the clock comes first so the cores never run faster than
++	 * the voltage allows.
++	 */
++	cur = q20_cf_now();
++	if (mhz > cur || (cur != 384 && cur != 756 && cur != 1512)) {
++		cx = q20_rpm_cx(mhz == 756 ? 975000 : 1150000);
++		if (cx == -ENODEV)
++			; /* the rpm experiment driver is not there */
++		else if (cx)
++			pr_err("q20: cpufreq: cx to %u uv for %u MHz: %d\n",
++			       mhz == 756 ? 975000 : 1150000, mhz, cx);
++		else
++			udelay(2000);
++	} else if (mhz == 384) {
++		/* lowered after the switch, below */
++	}
+ 	for_each_online_cpu(cpu) {
+ 		rc1 = q20_cf_switch_cpu(cpu, to);
+ 		if (rc1) {
+@@ -428,6 +452,12 @@ static int q20_cf_set(unsigned int mhz)
+ 				break;
+ 		}
+ 	}
++	if (!rc && mhz < cur) {
++		cx = q20_rpm_cx(mhz == 384 ? 850000 : 975000);
++		if (cx && cx != -ENODEV)
++			pr_err("q20: cpufreq: cx down to %u uv: %d\n",
++			       mhz == 384 ? 850000 : 975000, cx);
++	}
+ 	if (!rc) {
+ 		snprintf(q20_cf_why, sizeof(q20_cf_why), "-");
+ 		pr_info("q20: cpufreq: online cores at %u MHz (L2CPMR cpu0 0x%08x cpu1 0x%08x)\n", mhz,
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index a25bd89f..fcafdeb0 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -39,6 +39,7 @@
+  *           when VDD_DIG reads 1.05 V or more by mach/q20_rails.h (the
+  *           RPM's request, acknowledge and status words of PM8921 S3, and
+  *           with q20_rail_pmic=on the PM8922's S3 register; read only);
++ *           otherwise 128 MHz and a line in the log.  The
+  *           otherwise 128 MHz and a line in the log.  With q20_gpu_mhz=200,
+  *           228, 266, 320 or 400: PLL2, see "Rates" below.  The
+  *           bank BB10 left selected is the one programmed: the glitch-free
+@@ -59,6 +60,7 @@
+  *   smmu    smmu_p on, then the GPU's SMMU (0x07C00000, clocked by gfx3d_clk)
+  *           is read; a context with translation on (pointing at page tables
+  *           of the dead QNX) is switched off, as for MDP.  0x07D00000 is the
++ *           gfx2d0 SMMU on this SoC and is not touched.
+  *           gfx2d0 SMMU on this SoC and is not touched.  A fault BB10 left
+  *           in a context is cleared first and the GPU has to read idle at
+  *           the end; see "GPU live at the handoff" below.
+@@ -70,6 +72,8 @@
+  * handlers installed too, ours come later and pass on what is not ours.
+  *
+  * Command line:
++ *   q20_gpu=off          (default) nothing is mapped, read or written, and
++ *                        kgsl does not initialise
+  *   q20_gpu=off          (default) no step runs and kgsl does not
+  *                        initialise.  A GPU handed over at work is brought to
+  *                        a stop all the same (q20_gpu_quiet())
+@@ -89,6 +93,8 @@
+  *               checks the branch and switches it on again if it is off;
+  *               disabling does nothing, so the GPU is never clock gated and
+  *               "nap" and "sleep" are states of the driver only.  The rate
++ *               is the one the core step programmed (128 MHz, or 192 MHz
++ *               with q20_gpu_mhz=192) whatever is asked for.
+  *               is the one the core step programmed (128 MHz, or the
+  *               rate of q20_gpu_mhz=) whatever is asked for.
+  *   power       no "vdd" regulator: kgsl then leaves the rail alone.  The
+@@ -114,6 +120,12 @@
+  *               oopses without an ION device, so one is registered with the
+  *               system (vmalloc) heap and nothing else.
+  *
++ * Not touched: PLL2 (never switched on: 128 MHz is the most PLL8 gives this
++ * table and the most the LOW corner of VDD_DIG allows; 192 MHz is PLL8 too),
++ * the RPM (three words of its message RAM are read for q20_gpu_mhz=192; no
++ * request), TrustZone, the PMIC (for q20_gpu_mhz=192 with q20_rail_pmic=on
++ * seven registers are read over SSBI, and SAW2 VCTL of CPU0; nothing is
++ * written), IMEM 0x2A03F000, SDCC1.
+  * Rates (q20_gpu_rates[]; q20_gpu_mhz= on the command line, 128 without):
+  *
+  *   128  PLL8 x 1/3   any VDD_DIG
+@@ -288,6 +300,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/workqueue.h>
+ #include <linux/jiffies.h>
++
+ #include <linux/ktime.h>
+ #include <linux/hrtimer.h>
+ #include <linux/atomic.h>
+@@ -302,6 +315,10 @@
+ #include <linux/msm_ion.h>
+ 
+ #include <asm/mach-types.h>
++#include <asm/bug.h>
++#include <asm/signal.h>
++#include <asm/ptrace.h>
++#include <mach/irqs.h>
+ #include <asm/mach/map.h>
+ #include <asm/bug.h>
+ #include <asm/div64.h>
+@@ -340,6 +357,11 @@
+ #define MM_SW_RESET_AHB		0x20C	/* b10 gfx3d_p, b8 imem_p */
+ #define MM_SW_RESET_CORE	0x210	/* b12 gfx3d */
+ #define MM_MAXI_EN5		0x244	/* 8064/8960AB only (b25 gfx3d_axi).  Read only */
++#define MM_PLL1_MODE		0x31C	/* "PLL2".  Read only */
++#define MM_PLL1_L		0x320
++#define MM_PLL1_M		0x324
++#define MM_PLL1_N		0x328
++#define MM_PLL1_STATUS		0x334
+ #define MM_PLL1_MODE		0x31C	/* "PLL2": b0 OUTCTRL, b1 BYPASSNL, b2 RESET_N.  Written only for a PLL2 rate */
+ #define MM_PLL1_L		0x320	/* L, M, N, CONFIG, STATUS: read only */
+ #define MM_PLL1_M		0x324
+@@ -385,6 +407,21 @@
+ #define MM_SRC_PXO		0u
+ #define MM_SRC_PLL2		1u
+ #define MM_SRC_PLL8		2u
++/* F_GFX3D(128000000, pll8, 1, 3): MD4(4, 1, 0, 3), ~(n - m) in the NS */
++#define Q20_GPU_HZ		128000000
++#define MD_128			0x1Cu
++#define NS_N_128		0xDu
++/* F_GFX3D(192000000, pll8, 1, 2): a row of clk_tbl_gfx3d (8064, 8930), not of clk_tbl_gfx3d_8960 */
++#define Q20_GPU_HZ_192		192000000
++#define MD_192			0x1Du
++#define NS_N_192		0xEu
++
++static unsigned int q20_gpu_mhz_want = 128;		/* q20_gpu_mhz= */
++static unsigned long q20_gpu_hz = Q20_GPU_HZ;		/* what the core step programs */
++static u32 q20_gpu_md = MD_128, q20_gpu_ns_n = NS_N_128;
++static struct q20_vdd_dig q20_gpu_vdd;			/* q20_gpu_mhz=192: what the gate saw */
++static bool q20_gpu_rail_pmic;				/* q20_rail_pmic=on */
++static int q20_gpu_rate_state;	/* 0 not decided, 1 as asked, 2 192 MHz refused */
+ #define Q20_GPU_HZ		128000000
+ 
+ /*
+@@ -450,6 +487,7 @@ static char q20_gpu_pll2_why[200] = "not asked for";
+ #define A2_RBBM_PERIPHID1	(0x03F9 << 2)
+ #define A2_RBBM_PERIPHID2	(0x03FA << 2)
+ #define A2_RBBM_STATUS		(0x05D0 << 2)
++
+ #define A2_RBBM_STATUS_IDLE	0x110	/* is_adreno_rbbm_status_idle() of adreno.c */
+ /* Pipeline, caches and memory hub at work: the busy bits of a2xx_reg.h without the command processor's own (b9, b16, b31). */
+ #define A2_RBBM_STATUS_WORK	0x5F6C5C20
+@@ -459,6 +497,9 @@ static char q20_gpu_pll2_why[200] = "not asked for";
+ /* ---- MSM SMMU v0 (msm_iommu_hw-8xxx.h), as in board-q20-display.c -------- */
+ #define SMMU_CTX(n)		((n) << 12)
+ #define SMMU_SCTLR		0x000
++#define SMMU_TTBR0		0x010
++#define SMMU_TTBCR		0x018
++#define SMMU_FSR		0x020
+ #define SMMU_ACTLR		0x004	/* b14 CFCFG: stall on a context fault */
+ #define SMMU_TTBR0		0x010
+ #define SMMU_TTBCR		0x018
+@@ -474,6 +515,7 @@ static char q20_gpu_pll2_why[200] = "not asked for";
+ #define SMMU_REV		0xFFFF4
+ #define SMMU_IDR		0xFFFF8
+ #define SMMU_SCTLR_M		BIT(0)
++
+ #define SMMU_FSR_SS		BIT(30)
+ #define SMMU_RESUME_TNR		BIT(0)
+ #define Q20_GPU_SMMU_TRIES	4	/* clear and terminate, per look at a context */
+@@ -519,6 +561,7 @@ static const struct q20_gpu_reg q20_gpu_mm_regs[] = {
+ 	{ "SW_RESET_AXI", MM_SW_RESET_AXI }, { "SW_RESET_AHB", MM_SW_RESET_AHB },
+ 	{ "SW_RESET_CORE", MM_SW_RESET_CORE }, { "MAXI_EN5", MM_MAXI_EN5 },
+ 	{ "PLL2_MODE", MM_PLL1_MODE }, { "PLL2_L", MM_PLL1_L }, { "PLL2_M", MM_PLL1_M },
++	{ "PLL2_N", MM_PLL1_N }, { "PLL2_STATUS", MM_PLL1_STATUS },
+ 	{ "PLL2_N", MM_PLL1_N }, { "PLL2_CONFIG", MM_PLL1_CONFIG },
+ 	{ "PLL2_STATUS", MM_PLL1_STATUS },
+ };
+@@ -554,12 +597,14 @@ static struct q20_gpu_dev {
+ 	bool running;
+ 
+ 	bool domain_switched;	/* the power step ran the footswitch sequence */
++	bool core_ready;	/* gfx3d_clk runs at q20_gpu_hz from PLL8 */
+ 	bool core_ready;	/* gfx3d_clk runs at q20_gpu_hz from its PLL */
+ 	bool id_ok, smmu_ok, registered, clocks_added, ion_added;
+ 	u32 periphid1, periphid2, patch_release, rbbm_status, chipid_raw;
+ 	u32 mh_mmu_config;
+ 	int smmu_on;		/* contexts found with translation on */
+ 	u32 smmu_sctlr[2];
++
+ 	u32 smmu_fsr[2], smmu_fsr_now[2];	/* FSR as found and as left */
+ 	int smmu_faults;	/* looks at a context that found FSR != 0 */
+ 	u32 settle_status;	/* RBBM_STATUS at the end of the smmu step */
+@@ -690,6 +735,7 @@ static void q20_gpu_guarded_write(u32 v, void __iomem *p, bool *bad)
+ 		*bad = true;
+ }
+ 
++
+ /* ---- at the handoff --------------------------------------------------------- */
+ 
+ static struct {
+@@ -916,12 +962,15 @@ static bool q20_gpu_core_running(void)
+ 	       !(mm_r(MM_VEC_A) & HALT_A_GFX3D);
+ }
+ 
++/* Is the selected bank PLL8 with the M/N of q20_gpu_hz (1/3 or 1/2), counter on? */
++static bool q20_gpu_core_is_128(void)
+ /* Is the selected bank the source and the M/N of q20_gpu_hz, counter on? */
+ static bool q20_gpu_core_is_rate(void)
+ {
+ 	u32 cc = mm_r(MM_GFX3D_CC), ns = mm_r(MM_GFX3D_NS);
+ 	int bank = !!(cc & CC_BANK_SEL);
+ 
++	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == MM_SRC_PLL8 &&
+ 	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == q20_gpu_src &&
+ 	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == q20_gpu_ns_n &&
+ 	       !(ns & NS_RST(bank)) &&
+@@ -931,6 +980,8 @@ static bool q20_gpu_core_is_rate(void)
+ }
+ 
+ /*
++ * Program one bank: PLL8 with the M/N of q20_gpu_hz (1/3 = 128 MHz, or
++ * 1/2 = 192 MHz after q20_gpu_rate_decide()), or PXO undivided (27 MHz,
+  * Program one bank: the source and the M/N of q20_gpu_hz (PLL8 x 1/3 =
+  * 128 MHz, or the row q20_gpu_rate_decide() took), or PXO undivided (27 MHz,
+  * the reset rate of gfx3d_fs_data).  With @counter the NS source and the
+@@ -946,6 +997,9 @@ static void q20_gpu_core_program(int bank, bool pxo, bool counter)
+ 	if (counter) {
+ 		ns &= ~NS_MASK(bank);
+ 		ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
++			  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++		mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO, no divider"
++					  : "core: bank source PLL8, N-M of the rate");
+ 			  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (q20_gpu_src << NS_SRC_SHIFT(bank));
+ 		mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO, no divider"
+ 					  : "core: bank source of the rate (1 PLL2, 2 PLL8), N-M of the rate");
+@@ -972,6 +1026,8 @@ static void q20_gpu_core_enable(int bank, bool pxo)
+ 
+ 	ns = mm_r(MM_GFX3D_NS) & ~NS_MASK(bank);
+ 	ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
++		  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO" : "core: bank source PLL8, N-M of the rate");
+ 		  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (q20_gpu_src << NS_SRC_SHIFT(bank));
+ 	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO"
+ 				  : "core: bank source of the rate (1 PLL2, 2 PLL8), N-M of the rate");
+@@ -1004,6 +1060,7 @@ static void q20_gpu_core_stop(void)
+ 	}
+ }
+ 
++/* gfx3d_clk at q20_gpu_hz from PLL8, or at 27 MHz from PXO. */
+ /* gfx3d_clk at q20_gpu_hz from its PLL, or at 27 MHz from PXO. */
+ static int q20_gpu_core_set(bool pxo)
+ {
+@@ -1036,18 +1093,33 @@ static int q20_gpu_core_set(bool pxo)
+ 	}
+ 	if (!q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 20)) {
+ 		pr_err("core: gfx3d_clk does not start on bank %d (%s): GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
++		       bank, pxo ? "PXO" : q20_gpu_hz == Q20_GPU_HZ_192 ? "PLL8 1/2" : "PLL8 1/3",
+ 		       bank, pxo ? "PXO" : q20_gpu_what,
+ 		       mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS),
+ 		       mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1), mm_r(MM_VEC_A));
+ 		return -EIO;
+ 	}
+ 	pr_info("core: gfx3d_clk runs on bank %d, %s: GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
++		bank, pxo ? "PXO 27 MHz" : q20_gpu_hz == Q20_GPU_HZ_192 ?
++		"PLL8 1/2 = 192 MHz" : "PLL8 1/3 = 128 MHz", mm_r(MM_GFX3D_CC),
+ 		bank, pxo ? "PXO 27 MHz" : q20_gpu_what, mm_r(MM_GFX3D_CC),
+ 		mm_r(MM_GFX3D_NS), mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1),
+ 		mm_r(MM_VEC_A));
+ 	return 0;
+ }
+ 
++/*
++ * q20_gpu_mhz=192.  clock-8960.c lets gfx3d_clk run above 128 MHz only from
++ * VDD_DIG nominal on, and nothing on this board asks the RPM for that rail:
++ * it is what BB10 left.  Read it every way mach/q20_rails.h knows (the
++ * RPM's status, request and acknowledge words of PM8921 S3; with
++ * q20_rail_pmic=on the PM8922's S3 register, its map checked by S5 against
++ * SAW2 of CPU0) and stay at 128 MHz unless one of them says 1.05-1.3 V and
++ * none says otherwise.  Read only, once.  The status word alone
++ * reads 0 on this phone: its RPM firmware does not report regulators there.
++ */
++static noinline void q20_gpu_rate_decide(void)
++{
+ static const struct q20_gpu_rate *q20_gpu_rate_find(unsigned int mhz)
+ {
+ 	unsigned int i;
+@@ -1089,6 +1161,12 @@ static noinline void q20_gpu_rate_decide(void)
+ 	if (q20_gpu_rate_state)
+ 		return;
+ 	q20_gpu_rate_state = 1;
++	if (q20_gpu_mhz_want != 192)
++		return;
++	p = ioremap(Q20_RPM_PHYS, PAGE_SIZE);
++	if (!p) {
++		q20_gpu_rate_state = 2;
++		pr_err("rate: q20_gpu_mhz=192 refused: cannot map the RPM's message RAM: gfx3d_clk stays at 128 MHz\n");
+ 	if (!want || !want->need_uv)
+ 		return;
+ 	q20_gpu_need_uv = want->need_uv;
+@@ -1116,6 +1194,19 @@ static noinline void q20_gpu_rate_decide(void)
+ 			}
+ 		}
+ 	}
++	q20_vdd_dig_judge(v);
++	if (v->verdict <= 0) {
++		q20_gpu_rate_state = 2;
++		pr_err("rate: q20_gpu_mhz=192 refused: VDD_DIG %s (%s): gfx3d_clk stays at 128 MHz\n",
++		       v->verdict < 0 ? "is below 1.05 V or the readings disagree" : "is not known",
++		       v->why);
++		return;
++	}
++	q20_gpu_hz = Q20_GPU_HZ_192;
++	q20_gpu_md = MD_192;
++	q20_gpu_ns_n = NS_N_192;
++	pr_info("rate: q20_gpu_mhz=192: VDD_DIG 1.05 V or more (%s): gfx3d_clk will be PLL8 x 1/2 = 192 MHz (MD 0x%x, N field 0x%x)\n",
++		v->why, q20_gpu_md, q20_gpu_ns_n);
+ 	/*
+ 	 * The asked row, then each row below it, until the readings carry one;
+ 	 * the first row needs none.
+@@ -1287,6 +1378,9 @@ static int q20_gpu_step_core(void)
+ 	if (rc)
+ 		return rc;
+ 	q20_gpu_rate_decide();
++	if (q20_gpu_core_running() && q20_gpu_core_is_128()) {
++		pr_info("core: gfx3d_clk already runs at %lu MHz from PLL8: GFX3D_CC 0x%08x NS 0x%08x\n",
++			q20_gpu_hz / 1000000, mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
+ 	if (q20_gpu_src == MM_SRC_PLL2) {
+ 		bool was_kept = q20_gpu_pll2_kept;
+ 
+@@ -1518,6 +1612,7 @@ static int q20_gpu_step_id(void)
+ 
+ /* ---- step: smmu ----------------------------------------------------------- */
+ 
++
+ /*
+  * A context with a fault recorded (see "GPU live at the handoff" above).
+  * The two writes of msm_iommu_fault_handler(): FSR back to itself, RESUME 1.
+@@ -1647,6 +1742,7 @@ static int q20_gpu_step_smmu(void)
+ 
+ 	q->smmu_ok = false;
+ 	q->smmu_on = 0;
++
+ 	q->smmu_faults = 0;
+ 	/* msm_iommu.9: iface_clk smmu_p_clk, core_clk gfx3d_clk (clock-8960.c). */
+ 	rc = q20_gpu_ready("smmu");
+@@ -1671,6 +1767,9 @@ static int q20_gpu_step_smmu(void)
+ 			q20_gpu_guarded_read(b + SMMU_M2VCBR(1), &bad));
+ 	for (c = 0; c < 2 && !bad; c++) {
+ 		u32 sctlr = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_SCTLR, &bad);
++		u32 after;
++
++		q->smmu_sctlr[c] = sctlr;
+ 		u32 fsr = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_FSR, &bad);
+ 		u32 after;
+ 
+@@ -1680,6 +1779,9 @@ static int q20_gpu_step_smmu(void)
+ 			c, sctlr,
+ 			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBR0, &bad),
+ 			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBCR, &bad),
++			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_FSR, &bad),
++			q20_gpu_guarded_read(b + SMMU_CBACR(c), &bad),
++			(sctlr & SMMU_SCTLR_M) ? " TRANSLATION ON" : "");
+ 			fsr,
+ 			q20_gpu_guarded_read(b + SMMU_CBACR(c), &bad),
+ 			(sctlr & SMMU_SCTLR_M) ? " TRANSLATION ON" : "");
+@@ -1702,6 +1804,7 @@ static int q20_gpu_step_smmu(void)
+ 			q->smmu_on = on;
+ 			return -EIO;
+ 		}
++
+ 		/* An access that faulted between the two writes waits again. */
+ 		if (fsr)
+ 			q20_gpu_smmu_look(c, &bad);
+@@ -1714,6 +1817,7 @@ static int q20_gpu_step_smmu(void)
+ 	}
+ 	pr_info("smmu: %d context(s) had translation on%s\n", on,
+ 		on ? ", now off" : ": the GPU's bus addresses are physical addresses");
++
+ 	rc = q20_gpu_settle();
+ 	if (rc)
+ 		return rc;
+@@ -1726,6 +1830,7 @@ static int q20_gpu_step_smmu(void)
+ #ifdef CONFIG_MSM_KGSL
+ enum { Q20_CLK_CORE, Q20_CLK_IFACE, Q20_CLK_MEM };
+ 
++
+ #ifdef CONFIG_Q20_GPU_RATE
+ /* The rate switch and the enable callback both write GFX3D_CC. */
+ static int q20_gpu_clk_core_enable_locked(struct clk *c);
+@@ -1812,6 +1917,7 @@ static unsigned long q20_gpu_clk_get_rate(struct clk *c)
+ }
+ 
+ static struct clk_ops q20_gpu_core_clk_ops = {
++	.enable = q20_gpu_clk_core_enable,
+ 	.enable = Q20_GPU_CORE_ENABLE,
+ 	.set_rate = q20_gpu_clk_set_rate,
+ 	.round_rate = q20_gpu_clk_round_rate,
+@@ -2048,6 +2154,7 @@ static int q20_gpu_step_register(void)
+ }
+ #endif
+ 
++
+ /* ---- rate switch without a boot (test aid) ----------------------------------- */
+ 
+ #ifdef CONFIG_Q20_GPU_RATE
+@@ -2481,6 +2588,11 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 	unsigned int i;
+ 
+ 	seq_printf(m, "mode: %s\n", q->mode);
++	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s); VDD_DIG %s\n",
++		   q20_gpu_mhz_want, q20_gpu_hz,
++		   q20_gpu_rate_state == 0 ? "the core step has not run" :
++		   q20_gpu_rate_state == 2 ? "192 MHz REFUSED" : "as asked",
++		   q20_gpu_vdd.why[0] ? q20_gpu_vdd.why : "not read (only for 192)");
+ 	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s; %s); PLL2 %s; needs VDD_DIG %u uV; VDD_DIG %s; refused: %s\n",
+ 		   q20_gpu_mhz_want, q20_gpu_hz, q20_gpu_what,
+ 		   q20_gpu_rate_state == 0 ? "the core step has not run" :
+@@ -2499,6 +2611,7 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "state: off (q20_gpu=probe|kgsl|manual on the kernel command line)\n");
+ 		return 0;
+ 	}
++
+ 	seq_printf(m, "pll2: %s; MODE 0x%x L %u M %u N %u CONFIG 0x%x STATUS 0x%x (%s); camera streams on it: %d\n",
+ 		   q20_gpu_pll2_why, mm_r(MM_PLL1_MODE), mm_r(MM_PLL1_L), mm_r(MM_PLL1_M),
+ 		   mm_r(MM_PLL1_N), mm_r(MM_PLL1_CONFIG), mm_r(MM_PLL1_STATUS),
+@@ -2528,6 +2641,9 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 			   q->chipid_raw, q->periphid1, q->periphid2, q->patch_release,
+ 			   q->rbbm_status, q->mh_mmu_config, q20_gpu_chipid);
+ 	if (q->step_state[Q20_GPU_STEP_SMMU] != ST_NOT_RUN)
++		seq_printf(m, "smmu: %s sctlr_found=0x%08x,0x%08x translation_on=%d\n",
++			   q->smmu_ok ? "ok" : "FAILED", q->smmu_sctlr[0], q->smmu_sctlr[1],
++			   q->smmu_on);
+ 		seq_printf(m, "smmu: %s sctlr_found=0x%08x,0x%08x translation_on=%d fsr_found=0x%08x,0x%08x fsr_now=0x%08x,0x%08x faults_cleared=%d rbbm_status=0x%08x reset_again=%d\n",
+ 			   q->smmu_ok ? "ok" : "FAILED", q->smmu_sctlr[0], q->smmu_sctlr[1],
+ 			   q->smmu_on, q->smmu_fsr[0], q->smmu_fsr[1], q->smmu_fsr_now[0],
+@@ -2567,6 +2683,7 @@ static int q20_gpu_proc_open(struct inode *inode, struct file *file)
+ 	return single_open(file, q20_gpu_proc_show, NULL);
+ }
+ 
++/* Root writes a chain: "probe", "kgsl", "id", "found+bus", ... */
+ /*
+  * Root writes a chain: "probe", "kgsl", "id", "found+bus", ...; with
+  * CONFIG_Q20_GPU_RATE also "rate <MHz>".
+@@ -2583,6 +2700,7 @@ static ssize_t q20_gpu_proc_write(struct file *file, const char __user *ubuf,
+ 	if (copy_from_user(buf, ubuf, n))
+ 		return -EFAULT;
+ 	buf[n] = 0;
++
+ #ifdef CONFIG_Q20_GPU_RATE
+ 	if (!strncmp(buf, "rate ", 5)) {
+ 		unsigned int mhz;
+@@ -2623,6 +2741,10 @@ static int __init q20_gpu_mhz_setup(char *p)
+ {
+ 	unsigned int v;
+ 
++	if (p && !kstrtouint(p, 10, &v) && (v == 128 || v == 192))
++		q20_gpu_mhz_want = v;
++	else
++		pr_warn("q20_gpu_mhz=%s ignored: 128 or 192\n", p ? p : "");
+ 	if (p && !kstrtouint(p, 10, &v) && q20_gpu_rate_find(v))
+ 		q20_gpu_mhz_want = v;
+ 	else
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 3e739fd1..8f2c0e81 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -398,6 +398,33 @@ static const unsigned short q20_kbd_map[Q20_KBD_ROWS][Q20_KBD_COLS] = {
+ 	  0 },	/* column 7, the End key: q20_kbd_line_key() */
+ };
+ 
++/* ---- the trackpad as keys or as a mouse --------------------------------- */
++/*
++ * Two modes for the optical trackpad, chosen by
++ * /sys/devices/platform/q20-trackpad/mode ("keys" or "mouse", the word
++ * /vendor/bin/q20-keys.sh trackpad writes from persist.q20.trackpad.mode):
++ *  - keys: the motion becomes arrow keys, one press and release per
++ *    q20_tpk_threshold counts, on the second input device q20-trackpad-keys
++ *    (q20-trackpad-keys.idc/.kl).  The dome switch stays KEY_OK of the keypad.
++ *  - mouse (the default): the motion goes to the "BlackBerry Classic Trackpad"
++ *    device as before and the dome switch becomes BTN_MOUSE on it (BTN_RIGHT
++ *    with Alt held), so the click taps where the cursor points instead of
++ *    moving the keyboard focus, which starts at the top left.
++ * Default mouse: the pointer is how this tree always moved the trackpad and
++ * the click was the missing half of it.
++ */
++static bool q20_tpk_mouse = true;
++static unsigned q20_tpk_threshold = 26;	/* motion counts per arrow key */
++static bool q20_tpk_flick;		/* quick vertical runs: PAGE_UP/DOWN */
++static unsigned q20_tpk_guard_ms = 150;	/* the flick window */
++static bool q20_tpk_alt;		/* the matrix Alt, held: right click */
++static struct input_dev *q20_tpk_input;	/* q20-trackpad-keys */
++static int q20_tpk_x, q20_tpk_y;	/* accumulated motion, keys mode */
++static unsigned long q20_tpk_last_j;	/* last vertical arrow, for flick */
++
++static bool q20_tpk_click(bool down);
++static void q20_tpk_motion(int x, int y);
++
+ /* Power key and side keys: PM8921 interrupt block and bit, level when down. */
+ struct q20_kbd_side {
+ 	const char *name;
+@@ -905,8 +932,16 @@ static void q20_kbd_poll_matrix(void)
+ 			}
+ 			input_event(q20_kbd_input, EV_MSC, MSC_SCAN,
+ 				    r * Q20_KBD_COLS + c);
+-			if (code && !held)
+-				input_report_key(q20_kbd_input, code, is_down);
++			if (code == KEY_LEFTALT)
++				q20_tpk_alt = is_down;
++			if (code && !held) {
++				if (code == Q20_KEY_CLICK &&
++				    q20_tpk_click(is_down))
++					; /* the trackpad device took the click */
++				else
++					input_report_key(q20_kbd_input, code,
++							 is_down);
++			}
+ 			q20_in_trace("kbd key %u %s row %d col %d%s", code,
+ 				     is_down ? "down" : "up", r, c,
+ 				     held ? " NOT SENT" : "");
+@@ -2610,6 +2645,50 @@ static int q20_oj_read(u8 reg, u8 *buf, int len)
+ 			       buf, len);
+ }
+ 
++/* The dome switch in mouse mode: a click where the cursor points, on the
++ * "BlackBerry Classic Trackpad" device.  Returns true when it was taken here;
++ * the keypad then keeps its KEY_OK. */
++static bool q20_tpk_click(bool down)
++{
++	if (!q20_tpk_mouse || !q20_oj_input)
++		return false;
++	input_report_key(q20_oj_input,
++			 q20_tpk_alt ? BTN_RIGHT : BTN_MOUSE, down);
++	input_sync(q20_oj_input);
++	q20_in_trace("tpad click %s (%s) on the trackpad device",
++		     down ? "down" : "up", q20_tpk_alt ? "right" : "left");
++	return true;
++}
++
++/* Keys mode: one arrow press and release per threshold counts of motion; a
++ * vertical arrow that follows the previous one within guard_ms becomes
++ * PAGE_UP/PAGE_DOWN when flick is on. */
++static void q20_tpk_motion(int x, int y)
++{
++	int *acc = x ? &q20_tpk_x : &q20_tpk_y;
++	unsigned code = x ? (x < 0 ? KEY_LEFT : KEY_RIGHT)
++			  : (y < 0 ? KEY_UP : KEY_DOWN);
++
++	if (!q20_tpk_input || (!x && !y))
++		return;
++	*acc += x ? x : y;
++	while (abs(*acc) >= q20_tpk_threshold) {
++		bool page = q20_tpk_flick && !x &&
++			    time_is_after_jiffies(q20_tpk_last_j +
++				msecs_to_jiffies(q20_tpk_guard_ms));
++		unsigned key = page ? (code == KEY_UP ? KEY_PAGEUP :
++					KEY_PAGEDOWN) : code;
++
++		*acc += *acc > 0 ? -(int)q20_tpk_threshold :
++				   (int)q20_tpk_threshold;
++		q20_tpk_last_j = jiffies;
++		input_report_key(q20_tpk_input, key, 1);
++		input_sync(q20_tpk_input);
++		input_report_key(q20_tpk_input, key, 0);
++		input_sync(q20_tpk_input);
++	}
++}
++
+ static bool q20_oj_service(void)
+ {
+ 	static const u8 clear[] = { Q20_OJ_REG_MOTION | Q20_OJ_BURST, 0x00 };
+@@ -2672,9 +2751,15 @@ static bool q20_oj_service(void)
+ 				x = -x;
+ 			if (q20_oj_invy)
+ 				y = -y;
+-			input_report_rel(q20_oj_input, REL_X, x);
+-			input_report_rel(q20_oj_input, REL_Y, y);
+-			input_sync(q20_oj_input);
++			if (q20_tpk_mouse) {
++				input_report_rel(q20_oj_input, REL_X, x);
++				input_report_rel(q20_oj_input, REL_Y, y);
++				input_sync(q20_oj_input);
++			} else {
++				/* keys mode: arrows on q20-trackpad-keys; this
++				 * device sends nothing, so no cursor appears */
++				q20_tpk_motion(x, y);
++			}
+ 			if (!(q20_oj_reports & 7))
+ 				q20_in_trace("tpad a %d b %d -> x %d y %d",
+ 					     (s8)m[1], (s8)m[2], x, y);
+@@ -2794,6 +2879,98 @@ static struct device_attribute q20_oj_attr =
+ static struct device_attribute q20_oj_axes_attr =
+ 	__ATTR(axes, S_IRUGO | S_IWUSR, q20_oj_axes_show, q20_oj_axes_store);
+ 
++static ssize_t q20_tpk_mode_show(struct device *dev,
++				 struct device_attribute *a, char *buf)
++{
++	return sprintf(buf, "%s\n", q20_tpk_mouse ? "mouse" : "keys");
++}
++
++static ssize_t q20_tpk_mode_store(struct device *dev,
++				  struct device_attribute *a,
++				  const char *buf, size_t count)
++{
++	bool mouse;
++
++	if (sysfs_streq(buf, "mouse"))
++		mouse = true;
++	else if (sysfs_streq(buf, "keys"))
++		mouse = false;
++	else
++		return -EINVAL;
++	if (mouse != q20_tpk_mouse) {
++		q20_tpk_mouse = mouse;
++		q20_tpk_x = q20_tpk_y = 0;
++		pr_info("q20: tpad: mode -> %s\n", mouse ? "mouse" : "keys");
++	}
++	return count;
++}
++
++static ssize_t q20_tpk_threshold_show(struct device *dev,
++				      struct device_attribute *a, char *buf)
++{
++	return sprintf(buf, "%u\n", q20_tpk_threshold);
++}
++
++static ssize_t q20_tpk_threshold_store(struct device *dev,
++				       struct device_attribute *a,
++				       const char *buf, size_t count)
++{
++	unsigned v;
++
++	if (kstrtouint(buf, 10, &v) || v < 4 || v > 255)
++		return -EINVAL;
++	q20_tpk_threshold = v;
++	return count;
++}
++
++static ssize_t q20_tpk_flick_show(struct device *dev,
++				  struct device_attribute *a, char *buf)
++{
++	return sprintf(buf, "%u\n", q20_tpk_flick ? 1 : 0);
++}
++
++static ssize_t q20_tpk_flick_store(struct device *dev,
++				   struct device_attribute *a,
++				   const char *buf, size_t count)
++{
++	unsigned v;
++
++	if (kstrtouint(buf, 10, &v) || v > 1)
++		return -EINVAL;
++	q20_tpk_flick = v;
++	return count;
++}
++
++static ssize_t q20_tpk_guard_show(struct device *dev,
++				  struct device_attribute *a, char *buf)
++{
++	return sprintf(buf, "%u\n", q20_tpk_guard_ms);
++}
++
++static ssize_t q20_tpk_guard_store(struct device *dev,
++				   struct device_attribute *a,
++				   const char *buf, size_t count)
++{
++	unsigned v;
++
++	if (kstrtouint(buf, 10, &v) || v > 1000)
++		return -EINVAL;
++	q20_tpk_guard_ms = v;
++	return count;
++}
++
++static struct device_attribute q20_tpk_mode_attr =
++	__ATTR(mode, S_IRUGO | S_IWUSR, q20_tpk_mode_show, q20_tpk_mode_store);
++static struct device_attribute q20_tpk_threshold_attr =
++	__ATTR(threshold, S_IRUGO | S_IWUSR, q20_tpk_threshold_show,
++	       q20_tpk_threshold_store);
++static struct device_attribute q20_tpk_flick_attr =
++	__ATTR(flick, S_IRUGO | S_IWUSR, q20_tpk_flick_show,
++	       q20_tpk_flick_store);
++static struct device_attribute q20_tpk_guard_attr =
++	__ATTR(guard_ms, S_IRUGO | S_IWUSR, q20_tpk_guard_show,
++	       q20_tpk_guard_store);
++
+ static struct platform_device q20_oj_device = {
+ 	.name = "q20-trackpad",
+ 	.id = -1,
+@@ -2878,6 +3055,11 @@ static void __init q20_oj_init(void)
+ 	if (device_create_file(&q20_oj_device.dev, &q20_oj_attr) ||
+ 	    device_create_file(&q20_oj_device.dev, &q20_oj_axes_attr))
+ 		pr_err("q20: tpad: sysfs file info or axes failed\n");
++	if (device_create_file(&q20_oj_device.dev, &q20_tpk_mode_attr) ||
++	    device_create_file(&q20_oj_device.dev, &q20_tpk_threshold_attr) ||
++	    device_create_file(&q20_oj_device.dev, &q20_tpk_flick_attr) ||
++	    device_create_file(&q20_oj_device.dev, &q20_tpk_guard_attr))
++		pr_err("q20: tpad: sysfs file mode/threshold/flick/guard_ms failed\n");
+ 	pr_info("q20: tpad: axes: x = %s%s, y = %s%s of the two deltas a, b (q20_tpad=...,swap,invx,invy)\n",
+ 		q20_oj_invx ? "" : "-", q20_oj_swap ? "b" : "a",
+ 		q20_oj_invy ? "-" : "", q20_oj_swap ? "a" : "b");
+@@ -2902,6 +3084,34 @@ static void __init q20_oj_init(void)
+ 		return;
+ 	}
+ 	q20_oj_input = in;
++	/* The keys-mode device: arrows (and, with flick, page keys) per
++	 * q20-trackpad-keys.kl.  Registered always; used only in keys mode. */
++	in = input_allocate_device();
++	if (in) {
++		in->name = "q20-trackpad-keys";
++		in->phys = "q20-trackpad/input1";
++		in->id.bustype = BUS_I2C;
++		in->dev.parent = &q20_oj_device.dev;
++		__set_bit(EV_KEY, in->evbit);
++		__set_bit(KEY_UP, in->keybit);
++		__set_bit(KEY_DOWN, in->keybit);
++		__set_bit(KEY_LEFT, in->keybit);
++		__set_bit(KEY_RIGHT, in->keybit);
++		__set_bit(KEY_PAGEUP, in->keybit);
++		__set_bit(KEY_PAGEDOWN, in->keybit);
++		/* declared, never sent: the click stays key 352 of the keypad;
++		 * a device with the four directions and a centre key is a d-pad
++		 * (EventHub.cpp) */
++		__set_bit(353, in->keybit);
++		if (input_register_device(in)) {
++			input_free_device(in);
++			pr_err("q20: tpad: keys device failed: keys mode sends nothing\n");
++		} else {
++			q20_tpk_input = in;
++		}
++	} else {
++		pr_err("q20: tpad: no keys device: keys mode sends nothing\n");
++	}
+ 	if (q20_oj_irq) {
+ 		rc = request_threaded_irq(q20_oj_irq, NULL, q20_oj_thread,
+ 					  IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index d93b20b9..7fb33efd 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -78,6 +78,8 @@
+  * q20_modem_allow=mode (alone or with the others, e.g. wms,voice,mode) adds NAS set system
+  * selection preference with the mode preference (0x11: CDMA 1x, HDR, GSM, UMTS and LTE bits,
+  * at least one) and the change duration (0x17), both required and nothing else.  The change duration
++ * selection preference with the mode preference (0x11: GSM, UMTS and LTE bits only, at least
++ * one) and the change duration (0x17), both required and nothing else.  The change duration
+  * must be 0x00, until the next power cycle: the modem forgets the setting at its next start and
+  * never writes it to its settings (0x01, permanent, is refused).  It also adds DMS set operating
+  * mode with the mode TLV (0x01) only, low power (0x01) or online (0x00): airplane mode and back,
+@@ -188,6 +190,7 @@
+ #define Q20_MDM_HDR		20				/* SMD_HEADER_SIZE: length, four zero words */
+ #define Q20_MDM_NQMUX		10			/* DATA5_CNTL..DATA16_CNTL */
+ #define Q20_MDM_NCH		12			/* + DIAG_CNTL, DIAG (q20_diag=on) */
++#define Q20_MDM_NCH		10
+ #define Q20_MDM_Q_PKTS		64				/* queued for a reader, oldest dropped beyond */
+ #define Q20_MDM_POLLOUT		256
+ #define Q20_MDM_CIDS		32				/* client IDs one file may hold */
+@@ -283,6 +286,9 @@ static const char *const q20_mdm_names[Q20_MDM_NCH] = {
+ 	"DATA5_CNTL", "DATA6_CNTL", "DATA7_CNTL", "DATA8_CNTL", "DATA9_CNTL",
+ 	"DATA12_CNTL", "DATA13_CNTL", "DATA14_CNTL", "DATA15_CNTL", "DATA16_CNTL",
+ 	"DIAG_CNTL", "DIAG",			/* q20_diag=on: /dev/q20diagcntl, /dev/q20diag */
++static const char *const q20_mdm_names[Q20_MDM_NCH] = {
++	"DATA5_CNTL", "DATA6_CNTL", "DATA7_CNTL", "DATA8_CNTL", "DATA9_CNTL",
++	"DATA12_CNTL", "DATA13_CNTL", "DATA14_CNTL", "DATA15_CNTL", "DATA16_CNTL",
+ };
+ 
+ /* The two half-channel headers of one channel (smd.c struct smd_shared_v2). */
+@@ -479,6 +485,8 @@ static const struct { u8 svc; u16 msg; } q20_mdm_allowed[] = {
+  *
+  * CTL get client ID (0x22) then also accepts WMS or VOICE, and IMSS or IMSA under ims.
+  * Not here: WMS reset, delivery setting (0x32),
++ *
++ * CTL get client ID (0x22) then also accepts WMS or VOICE.  Not here: WMS reset, delivery setting (0x32),
+  * delete (0x24), modify tag, set memory status (0x3B), set primary client, set SMSC address (0x35:
+  * the SIM's or NV's SMSC is BB10's too), broadcast settings; VOICE
+  * manage calls, burst DTMF, supplementary services, USSD, settings.  Emergency numbers are refused by
+@@ -670,11 +678,13 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		 * and a mode preference of CDMA 1x (0x01), HDR (0x02), GSM (0x04), UMTS (0x08) and LTE
+ 		 * (0x10) bits, at least one: the CDMA bits let a CDMA-variant phone fall back to 1x for
+ 		 * calls (a GSM-variant modem ignores them). */
++		 * and a mode preference of GSM (0x04), UMTS (0x08) and LTE (0x10) bits, at least one. */
+ 		v = q20_mdm_tlv(b, hdr, n, 0x17, &l);
+ 		if (!v || l != 1 || v[0] != 0x00)
+ 			return -EPERM;
+ 		v = q20_mdm_tlv(b, hdr, n, 0x11, &l);
+ 		if (!v || l != 2 || !q20_le16(v) || (q20_le16(v) & ~0x001F))
++		if (!v || l != 2 || !q20_le16(v) || (q20_le16(v) & ~0x001C))
+ 			return -EPERM;
+ 	}
+ 	if (*svc == Q20_QMI_DMS && *msg == 0x002E) {
+@@ -766,6 +776,7 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE)) ||
+ 				      (v[0] == Q20_QMI_IMSS && (q20_mdm_allow & Q20_MDM_ALLOW_IMS)) ||
+ 				      (v[0] == Q20_QMI_IMSA && (q20_mdm_allow & Q20_MDM_ALLOW_IMS))))
++				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE))))
+ 			return -EPERM;
+ 	}
+ 	spin_lock_irqsave(&ch->rx_lock, flags);
+@@ -936,6 +947,9 @@ static void q20_mdm_rx_start(struct q20_mdm_ch *ch, u32 len, bool drop)
+ 	if (len > ch->max_pkt) {
+ 		pr_info_ratelimited("%s: a %u-byte packet from the modem, longer than the %u bytes a reader gets: read and dropped\n",
+ 				    ch->name, len, ch->max_pkt);
++	if (len > Q20_MDM_MAX_PKT) {
++		pr_info_ratelimited("%s: a %u-byte packet from the modem, longer than the %d bytes a reader gets: read and dropped\n",
++				    ch->name, len, Q20_MDM_MAX_PKT);
+ 		return;
+ 	}
+ 	if (!ch->open)
+@@ -957,6 +971,7 @@ static void q20_mdm_rx_done(struct q20_mdm_ch *ch, bool drop)
+ 		return;
+ 	}
+ 	if (ch->rx_len > ch->max_pkt) {
++	if (ch->rx_len > Q20_MDM_MAX_PKT) {
+ 		ch->rx_long++;
+ 		return;
+ 	}
+@@ -1149,7 +1164,6 @@ static void q20_mdm_devname(unsigned idx, char *buf, size_t n)
+ 	else
+ 		snprintf(buf, n, idx == 10 ? "q20diagcntl" : "q20diag");
+ }
+-
+ static int q20_mdm_adopt(struct q20_mdm_ch *ch)
+ {
+ 	unsigned long flags;
+@@ -1184,6 +1198,9 @@ static int q20_mdm_adopt(struct q20_mdm_ch *ch)
+ 			ch->name, dn, dropped,
+ 			ch->rx_left ? "; one more is incomplete and will be dropped when complete" : "");
+ 	}
++	pr_info("%s adopted as /dev/smdcntl%d: %d packet(s) the modem had queued for BB10 dropped%s\n",
++		ch->name, (int)(ch - q20_mdm_ch), dropped,
++		ch->rx_left ? "; one more is incomplete and will be dropped when complete" : "");
+ 	return 0;
+ }
+ 
+@@ -1399,6 +1416,7 @@ static ssize_t q20_mdm_write(struct file *f, const char __user *buf, size_t coun
+ 	rc = 0;
+ 	if (!ch->raw)		/* the DIAG channels carry no QMUX: no allow-list */
+ 		rc = q20_mdm_qmi_check(ch, b, count, &svc, &msg, &rel);
++	rc = q20_mdm_qmi_check(ch, b, count, &svc, &msg, &rel);
+ 	if (rc) {
+ 		ch->refused++;
+ 		pr_info_ratelimited("%s: refused %s: service 0x%02x message 0x%04x, %zu bytes\n", ch->name,
+@@ -1702,6 +1720,8 @@ static int __init q20_mdm_init(void)
+ 				q20_mdm_devname(i, dn, sizeof(dn));
+ 				device_create(q20mdm.class, NULL, MKDEV(MAJOR(q20mdm.devt), i), NULL, "%s", dn);
+ 			}
++			if (q20_mdm_ch[i].found)
++				device_create(q20mdm.class, NULL, MKDEV(MAJOR(q20mdm.devt), i), NULL, "smdcntl%d", i);
+ 	}
+ 	if (!proc_create("q20_modem", S_IRUSR, NULL, &q20_mdm_proc_fops))
+ 		pr_err("no /proc/q20_modem\n");
+@@ -1710,6 +1730,8 @@ static int __init q20_mdm_init(void)
+ 	pr_info("%d channel(s) found; /dev/smdcntl0-9 adopt theirs at the first open (nothing written before)\n", found);
+ 	pr_info("DIAG adoption %s (q20_diag=on): /dev/q20diag (DIAG, raw wide-stream frames) and /dev/q20diagcntl (DIAG_CNTL) adopt theirs at the first open\n",
+ 		q20_diag_mode ? "on" : "off");
++	pr_info("%d of the %d QMUX control channels found; /dev/smdcntl0-9 adopt theirs at the first open (nothing written before)\n",
++		found, Q20_MDM_NCH);
+ 	pr_info("SMS (WMS) %s, call control (VOICE) %s, mode preference until power cycle and low power/online (NAS, DMS) %s, SIM authentication and a non-persistent profile for IMS (UIM, WDS) %s (q20_modem_allow=)\n",
+ 		q20_mdm_allow & Q20_MDM_ALLOW_WMS ? "allowed" : "refused",
+ 		q20_mdm_allow & Q20_MDM_ALLOW_VOICE ? "allowed" : "refused",
+diff --git a/arch/arm/mach-msm/board-q20-rpm.c b/arch/arm/mach-msm/board-q20-rpm.c
+new file mode 100644
+index 00000000..ed63716c
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-rpm.c
+@@ -0,0 +1,264 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid fork (lvdanseni), 2026 */
++/*
++ * BlackBerry Classic (Q20): bring the RPM up and expose its PM8921 SMPS
++ * voltage requests under /proc/q20_rpm.
++ *
++ * On the stock 8960 boards board-8960.c calls msm_rpm_init() early in the
++ * machine init; this board never did (board-q20-clkmeas.c even notes it),
++ * so the Linux side has never talked to the RPM: the sleep-set state BB10
++ * left behind stands, no regulator request has ever been sent, and the
++ * SoC rails keep whatever voltage BB10 last asked for -- 1.05 V VDDCX per
++ * the q20 USB rail stub, probably more.  This file closes that gap.
++ *
++ * What it does:
++ *  - msm_rpm_init() with the stock 8960 table (arch_initcall, before any
++ *    msm_rpm_set() from this or another driver);
++ *  - reads the RPM status words of PM8921 S1..S4 (active and sleep set)
++ *    as left by BB10 and keeps them as the baseline;
++ *  - /proc/q20_rpm: read shows the baseline and the last request;
++ *    write "s3 800000" asks the RPM for 800000 uV on S3 in the active
++ *    set (word 1 -- peak current, switch frequency, force mode -- is
++ *    kept from the baseline, only the uV field of word 0 changes).
++ *
++ * S3 is believed to feed VDDCX on this board (q20_usb_s3_vddcx in
++ * board-q20-usb.c).  Which SMPS really drives which rail is part of what
++ * this experiment answers: set one, watch the gauge current, reset if it
++ * crashes (the RAM console keeps the last kernel log).
++ *
++ * Safety: root only; voltage bounded to 700000..1350000 uV; the request
++ * goes only to the active set, the sleep set is left as BB10 set it
++ * (there is no suspend to use it yet).  Lowering VDDCX below the voltage
++ * that 1512 MHz needs will crash the phone when the screen wakes the
++ * cores: q20_cpufreq raises both cores back to 1512 MHz on screen on.
++ * Drop the clock first (q20_cpufreq=384 is not settable from user space;
++ * keep the screen off during the experiment) -- a crash here is a data
++ * point too, the RAM console shows where it died.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++#include <linux/string.h>
++
++#include <asm/mach-types.h>
++#include <mach/rpm.h>
++
++/* devices-8960.c: the stock 8960 RPM resource map. */
++extern struct msm_rpm_platform_data msm8960_rpm_data;
++
++#define Q20_RPM_VREG_MIN_UV	700000
++#define Q20_RPM_VREG_MAX_UV	1350000
++#define Q20_RPM_UV_MASK		0x007fffff
++
++struct q20_rpm_smps {
++	const char *name;
++	int req_id_0;		/* active set word 0 (uV | pd | pc | pf) */
++	int req_id_1;		/* active set word 1 (ip | ia | fm | pm | freq) */
++	int sta_id_0;		/* status: active set word 0 */
++	int sta_id_1;		/* status: sleep set word 0 */
++};
++
++#define Q20_RPM_SMPS(_name, _s)					\
++	{							\
++		.name = _name,					\
++		.req_id_0 = MSM_RPM_ID_PM8921_##_s##_0,		\
++		.req_id_1 = MSM_RPM_ID_PM8921_##_s##_1,		\
++		.sta_id_0 = MSM_RPM_STATUS_ID_PM8921_##_s##_0,	\
++		.sta_id_1 = MSM_RPM_STATUS_ID_PM8921_##_s##_1,	\
++	}
++
++static struct q20_rpm_smps q20_rpm_smps[] = {
++	Q20_RPM_SMPS("s1", S1),
++	Q20_RPM_SMPS("s2", S2),
++	Q20_RPM_SMPS("s3", S3),
++	Q20_RPM_SMPS("s4", S4),
++};
++
++static u32 q20_rpm_base[ARRAY_SIZE(q20_rpm_smps)][2];
++static bool q20_rpm_base_ok;
++
++static int q20_rpm_status_word(int sta_id, u32 *val)
++{
++	struct msm_rpm_iv_pair iv;
++	int rc;
++
++	iv.id = sta_id;
++	iv.value = 0;
++	rc = msm_rpm_get_status(&iv, 1);
++	if (rc)
++		return rc;
++	*val = iv.value;
++	return 0;
++}
++
++static void q20_rpm_read_base(void)
++{
++	struct q20_rpm_smps *s;
++	u32 v0, v1;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_rpm_smps); i++) {
++		s = &q20_rpm_smps[i];
++		if (q20_rpm_status_word(s->sta_id_0, &v0) ||
++		    q20_rpm_status_word(s->sta_id_1, &v1)) {
++			pr_err("q20: rpm: status of %s not readable\n", s->name);
++			q20_rpm_base_ok = false;
++			return;
++		}
++		q20_rpm_base[i][0] = v0;
++		q20_rpm_base[i][1] = v1;
++		pr_info("q20: rpm: %s baseline: active %08x (uv=%u) sleep %08x\n",
++			s->name, v0, v0 & Q20_RPM_UV_MASK, v1);
++	}
++	q20_rpm_base_ok = true;
++}
++
++static struct q20_rpm_smps *q20_rpm_find(const char *name, size_t len)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_rpm_smps); i++)
++		if (strlen(q20_rpm_smps[i].name) == len &&
++		    !strncmp(q20_rpm_smps[i].name, name, len))
++			return &q20_rpm_smps[i];
++	return NULL;
++}
++
++/* Set one SMPS of the active set; word 1 stays as the baseline has it. */
++static int q20_rpm_smps_set(struct q20_rpm_smps *s, unsigned int uv)
++{
++	struct msm_rpm_iv_pair req[2];
++	u32 w1;
++	int rc;
++
++	if (!q20_rpm_base_ok)
++		return -EAGAIN;
++	if (uv < Q20_RPM_VREG_MIN_UV || uv > Q20_RPM_VREG_MAX_UV)
++		return -ERANGE;
++
++	w1 = q20_rpm_base[s - q20_rpm_smps][1];
++	req[0].id = s->req_id_0;
++	req[0].value = uv & Q20_RPM_UV_MASK;
++	req[1].id = s->req_id_1;
++	req[1].value = w1;
++
++	rc = msm_rpm_set(MSM_RPM_CTX_SET_0, req, 2);
++	pr_info("q20: rpm: request %s active set uv=%u w1=%08x: rc=%d\n",
++		s->name, uv, w1, rc);
++	return rc;
++}
++
++/*
++ * The voltage of the rail the board wires to VDDCX (PM8921 S3 here), as
++ * board-q20-cpufreq.c asks for it around a clock switch: up before the
++ * cores run faster, down once they are back at 384 MHz.  Callers tolerate
++ * -ENODEV (the experiment driver may be absent) and log the rest.
++ */
++int q20_rpm_cx(unsigned int uv)
++{
++	int rc;
++
++	rc = q20_rpm_smps_set(&q20_rpm_smps[2], uv);
++	return rc;
++}
++EXPORT_SYMBOL_GPL(q20_rpm_cx);
++
++static int q20_rpm_show(struct seq_file *m, void *v)
++{
++	struct q20_rpm_smps *s;
++	u32 v0, v1;
++	int i, rc;
++
++	seq_printf(m, "rpm: initialized=%d baseline_ok=%d\n",
++		   1, q20_rpm_base_ok);
++	seq_printf(m, "%-4s %-9s %-9s %-9s %-9s %s\n",
++		   "name", "base_uv", "cur_uv", "base_w1", "cur_w1", "src");
++	for (i = 0; i < ARRAY_SIZE(q20_rpm_smps); i++) {
++		s = &q20_rpm_smps[i];
++		rc = q20_rpm_status_word(s->sta_id_0, &v0);
++		if (!rc)
++			rc = q20_rpm_status_word(s->sta_id_1, &v1);
++		if (rc) {
++			seq_printf(m, "%-4s status error %d\n", s->name, rc);
++			continue;
++		}
++		seq_printf(m, "%-4s %-9u %-9u %08x   %08x   %s\n",
++			   s->name,
++			   q20_rpm_base[i][0] & Q20_RPM_UV_MASK,
++			   v0 & Q20_RPM_UV_MASK,
++			   q20_rpm_base[i][1], v1,
++			   (v0 & Q20_RPM_UV_MASK) ==
++				(q20_rpm_base[i][0] & Q20_RPM_UV_MASK) ?
++					"bb10" : "linux");
++	}
++	seq_puts(m, "\nwrite: echo s3 800000 > /proc/q20_rpm  (uv in the active set)\n");
++	return 0;
++}
++
++static int q20_rpm_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_rpm_show, NULL);
++}
++
++static ssize_t q20_rpm_write(struct file *file, const char __user *ubuf,
++			     size_t count, loff_t *ppos)
++{
++	char buf[64];
++	char name[8];
++	unsigned int uv;
++	struct q20_rpm_smps *s;
++	int rc, n;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++
++	n = sscanf(buf, "%7s %u", name, &uv);
++	if (n != 2)
++		return -EINVAL;
++	s = q20_rpm_find(name, strlen(name));
++	if (!s)
++		return -ENOENT;
++
++	rc = q20_rpm_smps_set(s, uv);
++	if (rc)
++		return rc;
++	return count;
++}
++
++static const struct file_operations q20_rpm_fops = {
++	.owner		= THIS_MODULE,
++	.open		= q20_rpm_open,
++	.read		= seq_read,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++	.write		= q20_rpm_write,
++};
++
++static int __init q20_rpm_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++
++	rc = msm_rpm_init(&msm8960_rpm_data);
++	if (rc) {
++		pr_err("q20: rpm: msm_rpm_init failed: %d\n", rc);
++		return rc;
++	}
++	pr_info("q20: rpm: channel initialized (8960 table)\n");
++
++	if (!proc_create("q20_rpm", S_IRUGO | S_IWUSR, NULL, &q20_rpm_fops))
++		pr_err("q20: rpm: no /proc/q20_rpm\n");
++
++	/* the baseline must be read before any request overwrites it */
++	q20_rpm_read_base();
++	return 0;
++}
++arch_initcall(q20_rpm_init);
+diff --git a/arch/arm/mach-msm/board-q20-sleep-test.c b/arch/arm/mach-msm/board-q20-sleep-test.c
+index fa91f396..0de76b0c 100644
+--- a/arch/arm/mach-msm/board-q20-sleep-test.c
++++ b/arch/arm/mach-msm/board-q20-sleep-test.c
+@@ -68,10 +68,8 @@
+ #include <asm/mach-types.h>
+ #include <asm/hardware/gic.h>
+ #include <asm/mach/time.h>
+-#include <asm/system.h>
+ 
+ #include <mach/msm_iomap.h>
+-#include <mach/irqs.h>
+ #include <mach/q20_suspend.h>
+ 
+ #include "timer.h"
+@@ -81,20 +79,6 @@
+ #define Q20_SLP_TZ_MARGIN_MS	60000
+ #define Q20_SLP_GIC_WORDS	9	/* 288 interrupts (docs/research) */
+ 
+-/* The CPU0 clock event GPT (stopped by the clockevent suspend), used as
+- * the wake timer of the sleep loop: 32.768 kHz, same source as the SCLK
+- * the loop already reads.  See timer.c: regbase MSM_TMR_BASE + 0x4, the
+- * match and enable registers relative to that, IRQ INT_GP_TIMER_EXP --
+- * a PPI of CPU0, word 0 bit 18 of the distributor. */
+-#define Q20_SLP_GPT_BASE	(MSM_TMR_BASE + 0x4)
+-#define Q20_SLP_GPT_PPI_WORD	0
+-#define Q20_SLP_GPT_PPI_BIT	(INT_GP_TIMER_EXP - 32 * Q20_SLP_GPT_PPI_WORD)
+-
+-/* The GPT registers, as timer.c drives them (offsets from its regbase). */
+-#define Q20_SLP_GPT_MATCH	0x0000
+-#define Q20_SLP_GPT_ENABLE	0x0008
+-#define Q20_SLP_GPT_EN		1
+-
+ enum {
+ 	Q20_SLP_NONE,
+ 	Q20_SLP_TIME,
+@@ -130,19 +114,13 @@ static u32 q20_slp_ticks_to_ms(u32 ticks)
+ 	return (u32)div_u64((u64)ticks * 1000, Q20_SLP_SCLK_HZ);
+ }
+ 
+-/* The lowest pending SPI (word 1+) or PPI (word 0, bits 16..31) that is
+- * enabled, or 0.  During suspend only the wakeup set and the GPT the
+- * loop itself enables are on. */
++/* The lowest pending SPI that is enabled (during suspend: a wakeup one), or 0. */
+ static int q20_slp_pending_irq(void)
+ {
+ 	void __iomem *dist = MSM_QGIC_DIST_BASE;
+ 	u32 p;
+ 	int i;
+ 
+-	p = (readl_relaxed(dist + GIC_DIST_PENDING_SET + 0) &
+-	     readl_relaxed(dist + GIC_DIST_ENABLE_SET + 0)) & 0xffff0000u;
+-	if (p)
+-		return __ffs(p);
+ 	for (i = 1; i < Q20_SLP_GIC_WORDS; i++) {
+ 		p = readl_relaxed(dist + GIC_DIST_PENDING_SET + 4 * i) &
+ 		    readl_relaxed(dist + GIC_DIST_ENABLE_SET + 4 * i);
+@@ -186,39 +164,17 @@ static void q20_slp_pet(void)
+ static int q20_slp_begin(suspend_state_t state)
+ {
+ 	q20_slp_entered = false;
+-	/*
+-	 * CPU1 may still be online here: the suspend core takes the
+-	 * non-boot CPUs down after this, and platsmp-q20.c can now die
+-	 * and come back.  The check moved to enter(), which runs when
+-	 * only CPU0 should be left.
+-	 */
++	if (num_online_cpus() > 1) {
++		pr_warn("q20: suspend test: refused: CPU1 is online and cannot be taken down on this board (boot with q20_smp=off)\n");
++		return -EBUSY;
++	}
+ 	return 0;
+ }
+ 
+-/* Arm the CPU0 GPT to fire @ms from now and make the interrupt visible.
+- * The clockevent suspend stopped the timer and the GIC syscore dropped
+- * its enable bit; the loop reprograms both.  The handler never runs:
+- * with interrupts off the match just ends the WFI, and the loop's
+- * pending_irq() sees the PPI on the next poll. */
+-static void q20_slp_gpt_arm(u32 from_ticks, u32 in_ticks)
+-{
+-	writel_relaxed(from_ticks + in_ticks, Q20_SLP_GPT_BASE + Q20_SLP_GPT_MATCH);
+-	writel_relaxed(Q20_SLP_GPT_EN, Q20_SLP_GPT_BASE + Q20_SLP_GPT_ENABLE);
+-	writel_relaxed(1u << Q20_SLP_GPT_PPI_BIT,
+-		       MSM_QGIC_DIST_BASE + GIC_DIST_ENABLE_SET +
+-		       4 * Q20_SLP_GPT_PPI_WORD);
+-}
+-
+-/* CPU0 alone, interrupts off, time keeping suspended.
+- *
+- * The loop sleeps in WFI between the events it must act on -- the next
+- * watchdog pet (every 5 s) and the end of the plan -- and lets the GPT
+- * interrupt end each WFI.  A real wakeup interrupt (anything the
+- * drivers asked enable_irq_wake() for) also ends it, one poll earlier.
+- * The CPU is in WFI almost all the time now, instead of spinning. */
++/* CPU0 alone, interrupts off, time keeping suspended. */
+ static int q20_slp_enter(suspend_state_t state)
+ {
+-	u32 t0, now, limit, step, pet_at;
++	u32 t0, now, ticks = 0, limit, step, pet_at;
+ 	unsigned int plan, tz;
+ 
+ 	q20_slp_entered = true;
+@@ -227,12 +183,6 @@ static int q20_slp_enter(suspend_state_t state)
+ 	q20_slp_irq = 0;
+ 	q20_slp_read_wakeset();
+ 
+-	if (num_online_cpus() > 1) {
+-		pr_warn("q20: suspend: refused: CPU1 is still online (disable_nonboot_cpus failed)\n");
+-		q20_slp_reason = Q20_SLP_NONE;
+-		return -EBUSY;
+-	}
+-
+ 	plan = q20_suspend_test_s * 1000;
+ 	tz = q20_tz_sleep_budget_ms();
+ 	q20_slp_tz_ms = tz;
+@@ -264,24 +214,21 @@ static int q20_slp_enter(suspend_state_t state)
+ 			q20_slp_reason = Q20_SLP_NO_CLOCK;
+ 			break;
+ 		}
+-		if (now - t0 >= limit)
++		ticks = now - t0;
++		if (ticks >= limit)
+ 			break;
+-		if (now >= pet_at) {
++		if (ticks >= pet_at) {
+ 			q20_slp_pet();
+ 			pet_at += step;
+ 		}
+ 		q20_slp_irq = q20_slp_pending_irq();
+-		if (q20_slp_irq && q20_slp_irq != INT_GP_TIMER_EXP) {
++		if (q20_slp_irq) {
+ 			q20_slp_reason = Q20_SLP_IRQ;
+ 			break;
+ 		}
+-		/* sleep until the next pet or the end of the plan */
+-		q20_slp_gpt_arm(now,
+-				(pet_at < t0 + limit ? pet_at : t0 + limit) - now);
+-		wfi();
+ 	}
+ 	q20_slp_pet();
+-	q20_slp_ms = q20_slp_ticks_to_ms(now - t0);
++	q20_slp_ms = q20_slp_ticks_to_ms(ticks);
+ 	return 0;
+ }
+ 
+diff --git a/arch/arm/mach-msm/board-q20-usb.c b/arch/arm/mach-msm/board-q20-usb.c
+index 27085b7c..0b022d90 100644
+--- a/arch/arm/mach-msm/board-q20-usb.c
++++ b/arch/arm/mach-msm/board-q20-usb.c
+@@ -33,6 +33,7 @@
+  * PHY tuning (ULPI 0x80-0x83) is the set BB10 uses on this board.
+  *
+  * Kernel command line:
++ *   q20_usb=off		register nothing
+  *   q20_usb=off		register nothing (a controller BB10 left running is
+  *				stopped all the same, see q20_usb_quiet())
+  *   board_q20_usb.vbus=0	start with "no VBUS"; later
+@@ -45,6 +46,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/clkdev.h>
++
+ #include <linux/io.h>
+ #include <linux/mutex.h>
+ #include <linux/string.h>
+@@ -55,6 +57,9 @@
+ #include <linux/usb/android.h>
+ 
+ #include <asm/mach-types.h>
++
++#include <mach/clk-provider.h>
++#include <mach/irqs.h>
+ #include <asm/mach/map.h>
+ 
+ #include <mach/clk-provider.h>
+@@ -86,6 +91,7 @@ static int __init q20_usb_setup(char *p)
+ early_param("q20_usb", q20_usb_setup);
+ 
+ /* ------------------------------------------------------------------ */
++
+ /* At the handoff: the controller BB10 left running                    */
+ /* ------------------------------------------------------------------ */
+ #define Q20_HSUSB_VIRT		0xFA88A000	/* static mapping, for map_io */
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index 46f815ac..d9c266ed 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -53,6 +53,9 @@
+ #include <linux/notifier.h>
+ #include <linux/kdebug.h>
+ #include <linux/string.h>
++#include <linux/clk.h>
++#include <linux/clkdev.h>
++#include <linux/msm_ion.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/arch.h>
+@@ -69,6 +72,14 @@
+ #include <mach/mpm.h>
+ #include <mach/q20_breadcrumb.h>
+ #include <mach/q20_camstack.h>
++#include <mach/q20_suspend.h>
++#include <mach/q20_modem.h>
++#include <mach/irqs-8960.h>
++#include <mach/msm_bus_board.h>
++#include <mach/msm_memtypes.h>
++
++#include "timer.h"
++#include "clock-local.h"
+ #include <mach/q20_gpu.h>
+ #include <mach/q20_suspend.h>
+ #include <mach/q20_modem.h>
+@@ -392,6 +403,8 @@ static void __init q20_map_breadcrumb(void) { }
+ static void __init q20_map_io(void)
+ {
+ 	msm_shared_ram_phys = Q20_SHARED_RAM_PHYS;
++	msm_map_msm8960_io(); Q20_A2_MAP_IO();
++	q20_map_breadcrumb();
+ 	msm_map_msm8960_io();
+ 	/*
+ 	 * The page first: a register of a block without a clock never answers,
+@@ -490,6 +503,7 @@ static void __init q20_init_early(void)
+ #endif
+ 	register_die_notifier(&q20_die_nb);
+ 	atomic_notifier_chain_register(&panic_notifier_list, &q20_panic_nb);
++
+ 	q20_a2_init_early();
+ 	q20_breadcrumb(0x32);
+ }
+@@ -551,6 +565,654 @@ static void q20_power_off(void)
+ }
+ 
+ /* ------------------------------------------------------------------ */
++/* Video codec (VIDC, CONFIG_MSM_VIDC)                                 */
++/* ------------------------------------------------------------------ */
++#ifdef CONFIG_MSM_VIDC
++/*
++ * The 1080p video core of the MSM8960 and the platform device its driver
++ * (drivers/video/msm/vidc) probes with.  The window and the interrupt are
++ * the MSM8960 ones, the same devices-8960.c registers for its own boards:
++ * 0x04400000, 1 MiB (MSM_VIDC_BASE_PHYS there) and VCODEC_IRQ of
++ * irqs-8960.h (GIC SPI 49).  The driver creates its own nodes
++ * (/dev/msm_vidc_dec, /dev/msm_vidc_dec_sec and /dev/msm_vidc_reg in
++ * common/init/vidc_init.c, /dev/msm_vidc_enc in common/enc/venc.c), so one
++ * platform device serves the decoder and the encoder alike; the irq is the
++ * one the two share on this SoC.
++ *
++ * The firmware is one file, vidc_1080p.fw, requested with
++ * request_firmware() at the first session
++ * (1080p/resource_tracker/vcd_res_tracker.c, VIDC_FW).  It is not built
++ * into the kernel: the firmware loader takes it from /vendor/firmware, and
++ * ueventd.classic.rc also serves /mnt/vendor/q20-firmware to the kernel
++ * (firmware_directories).  The 720p core of this driver (a different set of
++ * seven firmware files) is not built: MSM_VIDC_720P depends on
++ * ARCH_MSM7X30, which this board is not.
++ *
++ * Clocks.  The fork has no clock table (msm_clock_init() is never called),
++ * so this file provides the clock objects the driver's clk_get() finds,
++ * registered with clkdev under the names and the device ("msm_vidc.0") of
++ * clock-8960.c:
++ *
++ *   core_clk          vcodec_clk          RCG, dual-bank M/N, PLL8 or PLL2
++ *   iface_clk         vcodec_p_clk        AHB branch
++ *   vcodec_iommu0_clk vcodec_axi_a_clk    MAXI4 branch
++ *   vcodec_iommu1_clk vcodec_axi_b_clk    MAXI4 branch
++ *   mdp_iommu_clk     mdp_axi_clk         MAXI branch
++ *   rot_iommu_clk     rot_axi_clk         MAXI2 branch
++ *   smmu_iface_clk    smmu_p_clk          AHB branch
++ *
++ * Every register, bit and halt bit is the one of clock-8960.c, and the
++ * clock-local.c helpers (set_rate_mnd_banked, clk_ops_rcg, clk_ops_branch)
++ * do the work they do there.  The core clock runs at one of the rates of
++ * clock-8960.c's clk_tbl_vcodec: 48 MHz (PLL8) is what the driver sets when
++ * it powers up, the PLL2 rows (133/200/228/267 MHz) are what a stream asks
++ * for.  PLL8 runs on this board (board-q20-campower.c reports its vote, the
++ * GSBI and I2C clocks come from it); PLL2 is the camera's on the test
++ * kernel (board-q20-camclk.c) and the halt check after an enable reports at
++ * once when a source does not run.
++ *
++ * Bus scaling.  res_trk_power_up() refuses a session when it cannot
++ * register a bus client, and a client needs a fabric: the fabric devices
++ * and their registration data of devices-8960.c and msm_bus_board_8960.c are
++ * therefore set up in init_machine, in the order board-8960.c does it
++ * (msm8960_init_buses() plus the fabric devices of its common_devices).
++ * A bandwidth request later on goes to the RPM, as it does on every other
++ * MSM8960 board; nothing else on this board asks the RPM for anything, and
++ * no request is made before a session asks for it.
++ *
++ * Content protection is off (cp_enabled = 0): a secure session is refused by
++ * the driver and TrustZone belongs to BB10.  The firmware buffer comes from
++ * ION, as the decode ioctls of this driver require an ION heap
++ * (vcd_get_ion_status(), common/dec/vdec.c).  ARCH_MSM8960 selects
++ * CONFIG_MSM_MULTIMEDIA_USE_ION, so the 8960 template's ION values are used;
++ * fw_addr, the fixed firmware address of the template, is 0 because nothing
++ * reads it without content protection.
++ */
++
++#define Q20_VIDC_BASE_PHYS	0x04400000
++#define Q20_VIDC_BASE_SIZE	0x00100000
++
++/*
++ * MMSS clock control (clock-8960.c), offsets from MSM_MMSS_CLK_CTL_BASE,
++ * which msm_map_msm8960_io() maps.  Same numbers as the "MM_*" of
++ * board-q20-camclk.c.
++ */
++#define Q20_VIDC_MM(o)		(MSM_MMSS_CLK_CTL_BASE + (o))
++
++#define Q20_VIDC_AHB_EN		0x0008
++#define Q20_VIDC_AHB_EN2	0x0038
++#define Q20_VIDC_MAXI_EN	0x0018
++#define Q20_VIDC_MAXI_EN2	0x0020
++#define Q20_VIDC_MAXI_EN4	0x0114
++#define Q20_VIDC_SW_RESET_AHB	0x020C
++#define Q20_VIDC_SW_RESET_AXI	0x0208
++#define Q20_VIDC_SW_RESET_CORE	0x0210
++#define Q20_VIDC_VCODEC_CC	0x00F8
++#define Q20_VIDC_VCODEC_NS	0x0100
++#define Q20_VIDC_VCODEC_MD0	0x00FC
++#define Q20_VIDC_VCODEC_MD1	0x0128
++#define Q20_VIDC_VEC_C		0x01D0
++#define Q20_VIDC_VEC_E		0x01D8
++#define Q20_VIDC_VEC_F		0x01DC
++#define Q20_VIDC_VEC_I		0x01E8
++
++/* Source selects of the MMSS mux (clock-8960.c). */
++#define Q20_VIDC_MUX_PXO	0
++#define Q20_VIDC_MUX_PLL2	1
++#define Q20_VIDC_MUX_PLL8	2
++#define Q20_VIDC_MUX_GND	4
++
++/*
++ * The core clock (vcodec_clk): one RCG with a dual-bank M/N, the banks and
++ * the rates of clock-8960.c's clk_tbl_vcodec (F_VCODEC there).  The source
++ * of every row is the ground clock of clock-local.c: set_rate_mnd_banked()
++ * prepares and enables the row's source through the common clock code, and
++ * nothing here turns a PLL on that BB10 left off.
++ */
++#define Q20_VIDC_F(f, mux, m, n)			\
++{							\
++	.freq_hz = f,					\
++	.src_clk = &gnd_clk.c,				\
++	.md_val = MD8(8, m, 0, n),			\
++	.ns_val = NS_MND_BANKED8(11, 19, n, m, 0, 27, mux),	\
++	.ctl_val = CC_BANKED(6, 11, n),			\
++}
++
++static struct clk_freq_tbl q20_vidc_core_freq_tbl[] = {
++	Q20_VIDC_F(        0, Q20_VIDC_MUX_GND, 0,  0),
++	Q20_VIDC_F( 27000000, Q20_VIDC_MUX_PXO, 0,  0),
++	Q20_VIDC_F( 32000000, Q20_VIDC_MUX_PLL8, 1, 12),
++	Q20_VIDC_F( 48000000, Q20_VIDC_MUX_PLL8, 1,  8),
++	Q20_VIDC_F( 54860000, Q20_VIDC_MUX_PLL8, 1,  7),
++	Q20_VIDC_F( 96000000, Q20_VIDC_MUX_PLL8, 1,  4),
++	Q20_VIDC_F(133330000, Q20_VIDC_MUX_PLL2, 1,  6),
++	Q20_VIDC_F(200000000, Q20_VIDC_MUX_PLL2, 1,  4),
++	Q20_VIDC_F(228570000, Q20_VIDC_MUX_PLL2, 2,  7),
++	Q20_VIDC_F(266670000, Q20_VIDC_MUX_PLL2, 1,  3),
++	F_END
++};
++
++static struct bank_masks q20_vidc_core_banks = {
++	.bank_sel_mask = BIT(13),
++	.bank0_mask = {
++		.md_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_MD0),
++		.ns_mask = BM(18, 11) | BM(2, 0),
++		.rst_mask = BIT(31),
++		.mnd_en_mask = BIT(5),
++		.mode_mask = BM(7, 6),
++	},
++	.bank1_mask = {
++		.md_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_MD1),
++		.ns_mask = BM(26, 19) | BM(29, 27),
++		.rst_mask = BIT(30),
++		.mnd_en_mask = BIT(10),
++		.mode_mask = BM(12, 11),
++	},
++};
++
++/* vcodec_iommu1_clk (vcodec_axi_b_clk of clock-8960.c). */
++static struct branch_clk q20_vidc_vcodec_axi_b_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.en_mask = BIT(23),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.hwcg_mask = BIT(22),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_I),
++		.halt_bit = 25,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_b_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_b_clk.c),
++	},
++};
++
++/* vcodec_iommu0_clk (vcodec_axi_a_clk, depends on the b bank). */
++static struct branch_clk q20_vidc_vcodec_axi_a_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.en_mask = BIT(25),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN4),
++		.hwcg_mask = BIT(24),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_I),
++		.halt_bit = 26,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_a_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_a_clk.c),
++		.depends = &q20_vidc_vcodec_axi_b_clk.c,
++	},
++};
++
++/* vcodec_axi_clk, the core clock's dependency. */
++static struct branch_clk q20_vidc_vcodec_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.en_mask = BIT(19),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.hwcg_mask = BIT(13),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 3,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_axi_clk.c),
++		.depends = &q20_vidc_vcodec_axi_a_clk.c,
++	},
++};
++
++/* mdp_iommu_clk (mdp_axi_clk). */
++static struct branch_clk q20_vidc_mdp_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.en_mask = BIT(23),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN),
++		.hwcg_mask = BIT(16),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 8,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_mdp_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_mdp_axi_clk.c),
++	},
++};
++
++/* rot_iommu_clk (rot_axi_clk). */
++static struct branch_clk q20_vidc_rot_axi_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN2),
++		.en_mask = BIT(24),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_MAXI_EN2),
++		.hwcg_mask = BIT(25),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_E),
++		.halt_bit = 2,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_rot_axi_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_rot_axi_clk.c),
++	},
++};
++
++/* smmu_iface_clk (smmu_p_clk). */
++static struct branch_clk q20_vidc_smmu_p_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.en_mask = BIT(15),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.hwcg_mask = BIT(26),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_F),
++		.halt_bit = 22,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_smmu_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_smmu_p_clk.c),
++	},
++};
++
++/* iface_clk (vcodec_p_clk), the core clock's AHB side. */
++static struct branch_clk q20_vidc_vcodec_p_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN),
++		.en_mask = BIT(11),
++		.hwcg_reg = Q20_VIDC_MM(Q20_VIDC_AHB_EN2),
++		.hwcg_mask = BIT(26),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_F),
++		.halt_bit = 12,
++	},
++	.c = {
++		.dbg_name = "q20_vidc_vcodec_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_vidc_vcodec_p_clk.c),
++	},
++};
++
++/* core_clk (vcodec_clk): the root clock generator of the video core. */
++static struct rcg_clk q20_vidc_core_clk = {
++	.b = {
++		.ctl_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_CC),
++		.en_mask = BIT(0),
++		.halt_reg = Q20_VIDC_MM(Q20_VIDC_VEC_C),
++		.halt_bit = 29,
++	},
++	.ns_reg = Q20_VIDC_MM(Q20_VIDC_VCODEC_NS),
++	.root_en_mask = BIT(2),
++	.ns_mask = BM(18, 11) | BM(2, 0),
++	.mnd_en_mask = BIT(5),
++	.bank_info = &q20_vidc_core_banks,
++	.set_rate = set_rate_mnd_banked,
++	.freq_tbl = q20_vidc_core_freq_tbl,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20_vidc_core_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20_vidc_core_clk.c),
++		.depends = &q20_vidc_vcodec_axi_clk.c,
++	},
++};
++
++static struct clk_lookup q20_vidc_clk_lookups[] = {
++	CLK_LOOKUP("core_clk",		q20_vidc_core_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("iface_clk",		q20_vidc_vcodec_p_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("vcodec_iommu0_clk",	q20_vidc_vcodec_axi_a_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("vcodec_iommu1_clk",	q20_vidc_vcodec_axi_b_clk.c,	"msm_vidc.0"),
++	CLK_LOOKUP("mdp_iommu_clk",	q20_vidc_mdp_axi_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("rot_iommu_clk",	q20_vidc_rot_axi_clk.c,		"msm_vidc.0"),
++	CLK_LOOKUP("smmu_iface_clk",	q20_vidc_smmu_p_clk.c,		"msm_vidc.0"),
++};
++
++/*
++ * Bandwidth requests, the table of devices-8960.c's vidc_bus_client_data:
++ * nine use cases (init, the VGA, 720p, 1080p and turbo rows of the encoder
++ * and the decoder), because res_trk_update_bus_perf_level() indexes it with
++ * (bus_clk_index << 1) + client_type and must not run past its end.
++ * The masters and the slave are the 8960 ones (video decoder, video
++ * encoder, EBI channel 0).
++ */
++static struct msm_bus_vectors q20_vidc_bus_init_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 0,
++		.ib  = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 0,
++		.ib  = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab = 0,
++		.ib = 0,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab = 0,
++		.ib = 0,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_vga_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 54525952,
++		.ib  = 436207616,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 72351744,
++		.ib  = 289406976,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 1000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 1000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_vga_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 40894464,
++		.ib  = 327155712,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 48234496,
++		.ib  = 192937984,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 2000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 500000,
++		.ib  = 2000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_720p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 163577856,
++		.ib  = 1308622848,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 219152384,
++		.ib  = 876609536,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 3500000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 3500000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_720p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 121634816,
++		.ib  = 973078528,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 155189248,
++		.ib  = 620756992,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 7000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 1750000,
++		.ib  = 7000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_1080p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 372244480,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 501219328,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 5000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 5000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_1080p_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 2560000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_venc_1080p_turbo_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++static struct msm_bus_vectors q20_vidc_bus_vdec_1080p_turbo_vectors[] = {
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 222298112,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_HD_CODEC_PORT1,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 330301440,
++		.ib  = 3522000000U,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 700000000,
++	},
++	{
++		.src = MSM_BUS_MASTER_AMPSS_M0,
++		.dst = MSM_BUS_SLAVE_EBI_CH0,
++		.ab  = 2500000,
++		.ib  = 10000000,
++	},
++};
++
++static struct msm_bus_paths q20_vidc_bus_client_config[] = {
++	{
++		ARRAY_SIZE(q20_vidc_bus_init_vectors),
++		q20_vidc_bus_init_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_vga_vectors),
++		q20_vidc_bus_venc_vga_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_vga_vectors),
++		q20_vidc_bus_vdec_vga_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_720p_vectors),
++		q20_vidc_bus_venc_720p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_720p_vectors),
++		q20_vidc_bus_vdec_720p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_1080p_vectors),
++		q20_vidc_bus_venc_1080p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_1080p_vectors),
++		q20_vidc_bus_vdec_1080p_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_venc_1080p_turbo_vectors),
++		q20_vidc_bus_venc_1080p_turbo_vectors,
++	},
++	{
++		ARRAY_SIZE(q20_vidc_bus_vdec_1080p_turbo_vectors),
++		q20_vidc_bus_vdec_1080p_turbo_vectors,
++	},
++};
++
++static struct msm_bus_scale_pdata q20_vidc_bus_client_data = {
++	q20_vidc_bus_client_config,
++	ARRAY_SIZE(q20_vidc_bus_client_config),
++	.name = "vidc",
++};
++
++
++static struct resource q20_msm_device_vidc_resources[] = {
++	{
++		.start	= Q20_VIDC_BASE_PHYS,
++		.end	= Q20_VIDC_BASE_PHYS + Q20_VIDC_BASE_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.start	= VCODEC_IRQ,
++		.end	= VCODEC_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct msm_vidc_platform_data q20_vidc_platform_data = {
++	.memtype = ION_CP_MM_HEAP_ID,
++	.enable_ion = 1,
++	.disable_dmx = 0,
++	.disable_fullhd = 0,
++	.cp_enabled = 0,
++	.enable_sec_metadata = 0,
++	.cont_mode_dpb_count = 18,
++	.disable_turbo = 0,
++	.fw_addr = 0,
++	.vidc_bus_client_pdata = &q20_vidc_bus_client_data,
++};
++
++static struct platform_device q20_msm_device_vidc = {
++	.name = "msm_vidc",
++	.id = 0,
++	.num_resources = ARRAY_SIZE(q20_msm_device_vidc_resources),
++	.resource = q20_msm_device_vidc_resources,
++	.dev = {
++		.platform_data	= &q20_vidc_platform_data,
++	},
++};
++
++/*
++ * The bus fabric the driver's power-up needs, from devices-8960.c and
++ * msm_bus_board_8960.c; board-8960.c's msm8960_init_buses() sets the same
++ * registration data and its common_devices adds the same five devices.
++ */
++extern struct platform_device msm_bus_apps_fabric;
++extern struct platform_device msm_bus_sys_fabric;
++extern struct platform_device msm_bus_mm_fabric;
++extern struct platform_device msm_bus_sys_fpb;
++extern struct platform_device msm_bus_cpss_fpb;
++extern struct msm_bus_fabric_registration msm_bus_8960_apps_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_sys_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_mm_fabric_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_sys_fpb_pdata;
++extern struct msm_bus_fabric_registration msm_bus_8960_cpss_fpb_pdata;
++#endif /* CONFIG_MSM_VIDC */
++/* ------------------------------------------------------------------ */
++/* Devices                                                             */
++/* ------------------------------------------------------------------ */
++static struct platform_device *q20_board_devices[] __initdata = {
++#ifdef CONFIG_MSM_VIDC
++	&q20_msm_device_vidc,
++#endif
+ /* Devices                                                             */
+ /* ------------------------------------------------------------------ */
+ static struct platform_device *q20_board_devices[] __initdata = {
+@@ -567,6 +1229,59 @@ static void __init q20_init_machine(void)
+ 
+ 	pm_power_off = q20_power_off;
+ 
++#ifdef CONFIG_MSM_VIDC
++	/*
++	 * Take the video blocks out of reset, as msm8960_clock_post_init()
++	 * does for the whole MMSS on a stock board.  Read-modify-write:
++	 * every other bit of these registers belongs to another block, and
++	 * board-q20-gpu.c, board-q20-camclk.c and board-q20-display.c write
++	 * their own bits under local_clock_reg_lock.
++	 */
++	{
++		unsigned long flags;
++		u32 v;
++
++		spin_lock_irqsave(&local_clock_reg_lock, flags);
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_AXI));
++		writel_relaxed(v & ~(BIT(4) | BIT(5) | BIT(7)),
++			       Q20_VIDC_MM(Q20_VIDC_SW_RESET_AXI));
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_AHB));
++		writel_relaxed(v & ~BIT(1), Q20_VIDC_MM(Q20_VIDC_SW_RESET_AHB));
++		v = readl_relaxed(Q20_VIDC_MM(Q20_VIDC_SW_RESET_CORE));
++		writel_relaxed(v & ~BIT(6), Q20_VIDC_MM(Q20_VIDC_SW_RESET_CORE));
++		spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++	}
++
++	/*
++	 * The bus fabric of the section above.  The devices' probe is the
++	 * postcore platform driver of msm_bus/msm_bus_fabric.c, which has
++	 * run by now; the registration data is the stock 8960 one.
++	 */
++	msm_bus_rpm_set_mt_mask();
++	msm_bus_8960_apps_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_sys_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_mm_fabric_pdata.rpm_enabled = 1;
++	msm_bus_8960_sys_fpb_pdata.rpm_enabled = 1;
++	msm_bus_8960_cpss_fpb_pdata.rpm_enabled = 1;
++	msm_bus_apps_fabric.dev.platform_data = &msm_bus_8960_apps_fabric_pdata;
++	msm_bus_sys_fabric.dev.platform_data = &msm_bus_8960_sys_fabric_pdata;
++	msm_bus_mm_fabric.dev.platform_data = &msm_bus_8960_mm_fabric_pdata;
++	msm_bus_sys_fpb.dev.platform_data = &msm_bus_8960_sys_fpb_pdata;
++	msm_bus_cpss_fpb.dev.platform_data = &msm_bus_8960_cpss_fpb_pdata;
++	platform_device_register(&msm_bus_sys_fabric);
++	platform_device_register(&msm_bus_apps_fabric);
++	platform_device_register(&msm_bus_mm_fabric);
++	platform_device_register(&msm_bus_sys_fpb);
++	platform_device_register(&msm_bus_cpss_fpb);
++
++	/*
++	 * The clocks, before the platform devices below: the driver probes
++	 * when it registers (device_initcall, after init_machine) and takes
++	 * its clocks at the first session.
++	 */
++	clkdev_add_table(q20_vidc_clk_lookups,
++			 ARRAY_SIZE(q20_vidc_clk_lookups));
++#endif /* CONFIG_MSM_VIDC */
+ 	platform_add_devices(q20_board_devices,
+ 			     ARRAY_SIZE(q20_board_devices));
+ 
+diff --git a/arch/arm/mach-msm/include/mach/q20_breadcrumb.h b/arch/arm/mach-msm/include/mach/q20_breadcrumb.h
+index d748fd06..0f262cd1 100644
+--- a/arch/arm/mach-msm/include/mach/q20_breadcrumb.h
++++ b/arch/arm/mach-msm/include/mach/q20_breadcrumb.h
+@@ -51,6 +51,7 @@
+  *   0x03 bss cleared, decompress starts      0x12 MMU on (__mmap_switched)
+  *   0x04 decompress done                     0x20 setup_arch: machine found
+  *   0x05 cache off, jumping to kernel        0x21 setup_arch: early params
++ *   0x30 map_io   0x32 init_early   0x31 init_irq   (in this order)
+  *   0x28 map_io entered   0x29 the GPU seen to
+  *   0x30 map_io: and the USB controller
+  *   0x32 init_early: and the modem's queue   0x31 init_irq   (in this order)
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index 698c9d7c..f43c524b 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -10,6 +10,7 @@
+ struct pt_regs;
+ 
+ /*
++
+  * q20_map_io(): a GPU that BB10 handed over at work finishes, or is halted,
+  * before Linux uses the memory it works in.
+  */
+@@ -41,6 +42,7 @@ int q20_fb_abort_async(unsigned long addr, unsigned int fsr, struct pt_regs *reg
+ #define Q20_FB_SCAN_MAX	4
+ int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size);
+ 
++
+ /*
+  * PLL2 (MM_PLL1, 800 MHz) has no vote register and two users on this board:
+  * the GPU's core clock with q20_gpu_mhz=200 and above (board-q20-gpu.c
+diff --git a/arch/arm/mach-msm/include/mach/q20_modem.h b/arch/arm/mach-msm/include/mach/q20_modem.h
+index 9c199d13..f8746e49 100644
+--- a/arch/arm/mach-msm/include/mach/q20_modem.h
++++ b/arch/arm/mach-msm/include/mach/q20_modem.h
+@@ -5,6 +5,9 @@
+  * data path (board-q20-modem.c, board-q20-bamdmux.c, CONFIG_Q20_MODEM,
+  * test configuration only).
+  *
++ * Without the option this header holds three macros (empty, or 1) and
++ * declares nothing, so board-q20.c and drivers/char/mem.c, which the
++ * release kernel builds, stay byte for byte the same.
+  * Without the option only q20_a2_init_early() is left of it: the buffers BB10
+  * posted for the modem are kept out of use in every kernel
+  * (board-q20-a2-reserve.c).
+@@ -12,6 +15,7 @@
+ #ifndef __ARCH_ARM_MACH_MSM_Q20_MODEM_H
+ #define __ARCH_ARM_MACH_MSM_Q20_MODEM_H
+ 
++
+ /* board-q20.c, q20_init_early(): QNX's posted downlink buffers looked for in memory and reserved. */
+ void q20_a2_init_early(void);
+ 
+@@ -29,11 +33,15 @@ void q20_bd_init(void);				/* late_initcall, q20_modem=data */
+ void q20_bd_quiesce(void);			/* panic and restart: no write */
+ void q20_bd_proc_show(struct seq_file *m);	/* /proc/q20_modem */
+ 
++/* board-q20.c, q20_map_io() after the SMEM mapping: QNX's posted downlink buffers reserved, read only. */
++void q20_a2_map_io(void);
++#define Q20_A2_MAP_IO()	q20_a2_map_io()
+ /* drivers/char/mem.c: /dev/mem keeps out of shared memory, the IPC page and the A2 BAM. */
+ int q20_devmem_ok(unsigned long pfn, unsigned long size);
+ #define Q20_DEVMEM_PAGE_OK(pfn)		q20_devmem_ok(pfn, PAGE_SIZE)
+ #define Q20_DEVMEM_RANGE_OK(pfn, size)	q20_devmem_ok(pfn, size)
+ #else
++#define Q20_A2_MAP_IO()	do { } while (0)
+ #define Q20_DEVMEM_PAGE_OK(pfn)		1
+ #define Q20_DEVMEM_RANGE_OK(pfn, size)	1
+ #endif
+diff --git a/arch/arm/mach-msm/include/mach/q20_rails.h b/arch/arm/mach-msm/include/mach/q20_rails.h
+index ea7f2678..ff1311cb 100644
+--- a/arch/arm/mach-msm/include/mach/q20_rails.h
++++ b/arch/arm/mach-msm/include/mach/q20_rails.h
+@@ -3,6 +3,7 @@
+ /*
+  * BlackBerry Classic (Q20): what the rails are set to, read without writing
+  * anything.  Used by board-q20-clkmeas.c ("echo cpu" and
++ * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz=192 gate).
+  * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz= gate).
+  *
+  * 1. The RPM's message RAM at 0x00108000 (msm8960_rpm_data in devices-8960.c,
+@@ -86,6 +87,7 @@
+ #define Q20_VDD_DIG_RUN_MIN	900000
+ #define Q20_VDD_DIG_RUN_MAX	1300000
+ #define Q20_VDD_DIG_NOMINAL	1050000	/* clock-8960.c: gfx3d above 128 MHz */
++
+ #define Q20_VDD_DIG_HIGH	1150000	/* clock-8960.c: gfx3d above 300 MHz */
+ #define Q20_VDD_DIG_SANE	1300000
+ 
+@@ -167,6 +169,16 @@ static inline void q20_rails_pmic_read(struct q20_rails_pmic *p)
+ }
+ 
+ /*
++ * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=192
++ * gate goes by: 1 = at least 1.05 V, -1 = some source says less (or says
++ * something a running SoC cannot have), 0 = nothing says.
++ *   RPM status word: counts when not 0.
++ *   RPM request word: counts when not 0; it says "at least 1.05 V" only when
++ *     the acknowledge word holds the same value (the RPM took it).
++ *   PMIC S3 (q20_rail_pmic=on): the readings a running SoC can have; it
++ *     says "at least 1.05 V" only when every such reading is 1.05-1.3 V and
++ *     S5 reads what SAW2 holds (the register map is the one assumed).  A
++ *     reading below 1.05 V always counts against.
+  * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=
+  * gate goes by: 1 = at least the voltage asked about (1.05 V for
+  * q20_vdd_dig_judge(), @need for q20_vdd_dig_judge_min(): 1.15 V for the
+@@ -191,6 +203,12 @@ struct q20_vdd_dig {
+ 	char why[200];
+ };
+ 
++static inline bool q20_vdd_dig_ok(u32 uv)
++{
++	return uv >= Q20_VDD_DIG_NOMINAL && uv <= Q20_VDD_DIG_SANE;
++}
++
++static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ static inline bool q20_vdd_dig_ok(u32 uv, u32 need)
+ {
+ 	return uv >= need && uv <= Q20_VDD_DIG_SANE;
+@@ -209,6 +227,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 	v->why[0] = 0;
+ #define Q20_WHY(...) (len += scnprintf(v->why + len, sizeof(v->why) - len, __VA_ARGS__))
+ 	if (st) {
++		if (q20_vdd_dig_ok(st)) {
+ 		if (q20_vdd_dig_ok(st, need)) {
+ 			yes++;
+ 			Q20_WHY("status %u ok; ", st);
+@@ -220,6 +239,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 		Q20_WHY("status 0 (not reported); ");
+ 	}
+ 	if (rq) {
++		if (!q20_vdd_dig_ok(rq)) {
+ 		if (!q20_vdd_dig_ok(rq, need)) {
+ 			no++;
+ 			Q20_WHY("request %u OUT; ", rq);
+@@ -251,6 +271,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 			Q20_WHY("pmic S3 0x%02x no running reading (map %s)%s; ", v->pm.s3,
+ 				v->pm_map_ok ? "ok" : "unconfirmed",
+ 				v->pm_map_ok ? " OUT" : ": not counted");
++		} else if (v->pm_lo < Q20_VDD_DIG_NOMINAL || v->pm_hi > Q20_VDD_DIG_SANE) {
+ 		} else if (v->pm_lo < (int)need || v->pm_hi > Q20_VDD_DIG_SANE) {
+ 			no++;
+ 			Q20_WHY("pmic S3 0x%02x %d..%d OUT; ", v->pm.s3, v->pm_lo, v->pm_hi);
+@@ -270,6 +291,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 	v->verdict = no ? -1 : yes ? 1 : 0;
+ }
+ 
++
+ static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ {
+ 	q20_vdd_dig_judge_min(v, Q20_VDD_DIG_NOMINAL);
+diff --git a/arch/arm/mach-msm/include/mach/q20_suspend.h b/arch/arm/mach-msm/include/mach/q20_suspend.h
+index 7770620d..50c80732 100644
+--- a/arch/arm/mach-msm/include/mach/q20_suspend.h
++++ b/arch/arm/mach-msm/include/mach/q20_suspend.h
+@@ -41,4 +41,27 @@ static inline unsigned int q20_tz_sleep_budget_ms(void) { return UINT_MAX; }
+ static inline void q20_tz_slept(unsigned int ms) { }
+ #endif
+ 
++/*
++ * board-q20-rpm.c: the active-set voltage of the SMPS wired to VDDCX
++ * (PM8921 S3).  board-q20-cpufreq.c raises it before the cores run
++ * faster and lowers it once they are back at 384 MHz; the experiment
++ * /proc/q20_rpm writes the same path by hand.  -ENODEV without the
++ * driver (CONFIG_Q20_RPM unset or msm_rpm_init() failed).
++ */
++#ifdef CONFIG_Q20_RPM
++int q20_rpm_cx(unsigned int uv);
++#else
++static inline int q20_rpm_cx(unsigned int uv) { return -ENODEV; }
++#endif
++
++/*
++ * board-q20-batt.c: the live USB VBUS presence from the 10 s PMIC rt
++ * poll.  msm_otg's B_SESS_VLD is stuck at its boot value on this board
++ * (no PMIC interrupt chain), so its suspend gate asks this instead.
++ */
++#ifdef CONFIG_MACH_BB_CLASSIC
++bool q20_batt_usb_valid(void);
++#else
++static inline bool q20_batt_usb_valid(void) { return false; }
++#endif
+ #endif
+diff --git a/arch/arm/mach-msm/platsmp-q20.c b/arch/arm/mach-msm/platsmp-q20.c
+index 6bf1821a..59d78f81 100644
+--- a/arch/arm/mach-msm/platsmp-q20.c
++++ b/arch/arm/mach-msm/platsmp-q20.c
+@@ -38,16 +38,9 @@
+  * instruction on, so CPU0 can say how far it came; the page survives a reset
+  * and can be read from BB10 as well.  /proc/q20_smp shows all of it.
+  *
+- * What changed for suspend (fork): CPU1 can now be taken offline.  The
+- * die path (platform_cpu_die) rebuilds the stub state -- caches and MMU
+- * off, A and I masked -- and polls pen_release with wfe; CPU0's
+- * boot_secondary() writes pen_release and sends dsb_sev(), which wakes
+- * the wfe, and the core jumps back into q20_secondary_entry at the
+- * physical entry address, the state the entry code expects.  There is
+- * still no way back into the BB10 park stub itself and no SPM power
+- * collapse: the dying core idles in its own loop at whatever clock
+- * q20_cpufreq has parked the cores on.  suspend needs this, because
+- * disable_nonboot_cpus() calls cpu_down(1) before the sleep loop.
++ * What is not supported: taking CPU1 offline again.  There is no way back
++ * into the stub and no power collapse (hotplug.c would call the SPM driver).
++ * CPU_DOWN_PREPARE for CPU1 is refused.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -443,25 +436,6 @@ static noinline bool __init q20_smp_park_ok(unsigned long pa)
+ 	       !pfn_valid(__phys_to_pfn(pa));
+ }
+ 
+-/* ------------------------------------------------------------------ */
+-/* Taking CPU1 offline and back                                         */
+-/* ------------------------------------------------------------------ */
+-/*
+- * The stub wait in the park page is a one-shot: once CPU1 has a stack it
+- * cannot go back into it (the SPM the stock hotplug would call is not
+- * running, and nothing here can re-arm BB10's park word).  But the state
+- * the stub waits in -- caches and MMU off, A and I masked, one word to
+- * watch -- is exactly what a die loop can rebuild: flush, drop the MMU,
+- * and poll pen_release with wfe until CPU0's boot_secondary() writes it
+- * again (it also sends dsb_sev(), which wakes the wfe).  The jump back
+- * goes to q20_secondary_entry the same way the stub jumped, with the
+- * MMU off and at the physical entry address, so the stage checks in the
+- * entry code see the state they expect.
+- *
+- * suspend needs this: disable_nonboot_cpus() calls cpu_down(1) before
+- * the sleep loop starts, and enable_nonboot_cpus() brings CPU1 back
+- * through boot_secondary() on the way out.
+- */
+ void __init smp_init_cpus(void)
+ {
+ 	set_cpu_possible(0, true);
+@@ -567,9 +541,8 @@ static int __cpuinit q20_smp_cpu_event(struct notifier_block *nb,
+ 		}
+ 		break;
+ 	case CPU_DOWN_PREPARE:
+-		/* the die loop rebuilds the stub state, so this works now */
+-		pr_info("q20: smp: CPU1 going down (die loop; boot_secondary can bring it back)\n");
+-		return NOTIFY_OK;
++		pr_warn("q20: smp: CPU1 cannot be taken offline on this board\n");
++		return notifier_from_errno(-EPERM);
+ 	}
+ 	return NOTIFY_OK;
+ }
+diff --git a/arch/arm/mach-msm/rpm.c b/arch/arm/mach-msm/rpm.c
+index ba37a409..2f5667c3 100644
+--- a/arch/arm/mach-msm/rpm.c
++++ b/arch/arm/mach-msm/rpm.c
+@@ -500,9 +500,6 @@ static int msm_rpm_set_common(
+ 	uint32_t sel_masks[SEL_MASK_SIZE] = {};
+ 	int rc;
+ 
+-	if (!msm_rpm_data.reg_base_addrs[0])
+-		return -ENODEV;
+-
+ 	if (ctx >= MSM_RPM_CTX_SET_COUNT) {
+ 		rc = -EINVAL;
+ 		goto set_common_exit;
+@@ -542,9 +539,6 @@ static int msm_rpm_clear_common(
+ 	int rc;
+ 	int i;
+ 
+-	if (!msm_rpm_data.reg_base_addrs[0])
+-		return -ENODEV;
+-
+ 	if (ctx >= MSM_RPM_CTX_SET_COUNT) {
+ 		rc = -EINVAL;
+ 		goto clear_common_exit;
+@@ -680,9 +674,6 @@ int msm_rpm_get_status(struct msm_rpm_iv_pair *status, int count)
+ 	int rc;
+ 	int i;
+ 
+-	if (!msm_rpm_data.reg_base_addrs[0])
+-		return -ENODEV;
+-
+ 	seq_begin = msm_rpm_read(MSM_RPM_PAGE_STATUS,
+ 				target_status(MSM_RPM_STATUS_ID_SEQUENCE));
+ 
+@@ -833,9 +824,6 @@ int msm_rpm_register_notification(struct msm_rpm_notification *n,
+ 	int rc;
+ 	int i;
+ 
+-	if (!msm_rpm_data.reg_base_addrs[0])
+-		return -ENODEV;
+-
+ 	INIT_LIST_HEAD(&n->list);
+ 	rc = msm_rpm_fill_sel_masks(n->sel_masks, req, count);
+ 	if (rc)
+@@ -885,9 +873,6 @@ int msm_rpm_unregister_notification(struct msm_rpm_notification *n)
+ 	int rc = 0;
+ 	int i;
+ 
+-	if (!msm_rpm_data.reg_base_addrs[0])
+-		return -ENODEV;
+-
+ 	mutex_lock(&msm_rpm_mutex);
+ 	ctx = MSM_RPM_CTX_SET_0;
+ 	cfg = msm_rpm_notif_cfgs[ctx];
+diff --git a/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_dp_utils.h b/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_dp_utils.h
+index 2851c6f3..0e8abd7c 100644
+--- a/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_dp_utils.h
++++ b/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_dp_utils.h
+@@ -30,13 +30,10 @@
+   Description...
+                Copyright 2008 (c) Qualcomm, Incorporated.
+                All Rights Reserved.
+-<<<<<<< HEAD:CORE/HDD/inc/wlan_hdd_dp_utils.h
+                Qualcomm Confidential and Proprietary.
+   
+-=======
+                Qualcomm Technologies Confidential and Proprietary.
+ 
+->>>>>>> 009551c... wlan: hdd: remove obsolete "WLAN_SOFTAP_FEATURE" featurization:prima/CORE/HDD/inc/wlan_hdd_dp_utils.h
+   ==============================================================================**/
+ /* $HEADER$ */
+ 
+diff --git a/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_hostapd.h b/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_hostapd.h
+index 60bd293c..f0fb1ab3 100644
+--- a/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_hostapd.h
++++ b/drivers/staging/prima/CORE/HDD/inc/wlan_hdd_hostapd.h
+@@ -49,13 +49,10 @@
+   \brief Linux HDD HOSTAPD include file
+          Copyright 2008-2013 (c) Qualcomm, Incorporated.
+          All Rights Reserved.
+-<<<<<<< HEAD:CORE/HDD/inc/wlan_hdd_hostapd.h
+          Qualcomm Confidential and Proprietary.
+   
+-=======
+          Qualcomm Technologies Confidential and Proprietary.
+ 
+->>>>>>> 009551c... wlan: hdd: remove obsolete "WLAN_SOFTAP_FEATURE" featurization:prima/CORE/HDD/inc/wlan_hdd_hostapd.h
+   ==========================================================================*/
+ 
+ /*---------------------------------------------------------------------------
+diff --git a/drivers/staging/prima/CORE/VOSS/inc/vos_getBin.h b/drivers/staging/prima/CORE/VOSS/inc/vos_getBin.h
+index 95fcc5c3..3305ff3f 100644
+--- a/drivers/staging/prima/CORE/VOSS/inc/vos_getBin.h
++++ b/drivers/staging/prima/CORE/VOSS/inc/vos_getBin.h
+@@ -32,19 +32,16 @@
+ 
+    These APIs allow components to retrieve binary contents (firmware, 
+    configuration data, etc.) from a storage medium on the platform.
+-<<<<<<< HEAD:CORE/VOSS/inc/vos_getBin.h
+   
+    Copyright 2008 (c) Qualcomm, Incorporated.  All Rights Reserved.
+    
+    Qualcomm Confidential and Proprietary.
+   
+-=======
+ 
+    Copyright 2008 (c) Qualcomm Technologies, Inc.  All Rights Reserved.
+ 
+    Qualcomm Technologies Confidential and Proprietary.
+ 
+->>>>>>> 1cc7c78... wlan: voss: remove obsolete "WLAN_SOFTAP_FEATURE" featurization:prima/CORE/VOSS/inc/vos_getBin.h
+   ========================================================================*/
+ 
+ /* $Header$ */
+diff --git a/drivers/staging/prima/CORE/VOSS/inc/vos_mq.h b/drivers/staging/prima/CORE/VOSS/inc/vos_mq.h
+index ceb71ef9..ffa5e28a 100644
+--- a/drivers/staging/prima/CORE/VOSS/inc/vos_mq.h
++++ b/drivers/staging/prima/CORE/VOSS/inc/vos_mq.h
+@@ -29,19 +29,16 @@
+   \brief virtual Operating System Services (vOSS) message queue APIs
+ 
+    Message Queue Definitions and API
+-<<<<<<< HEAD:CORE/VOSS/inc/vos_mq.h
+   
+    Copyright 2008 (c) Qualcomm, Incorporated.  All Rights Reserved.
+    
+    Qualcomm Confidential and Proprietary.
+   
+-=======
+ 
+    Copyright 2008 (c) Qualcomm Technologies, Inc.  All Rights Reserved.
+ 
+    Qualcomm Technologies Confidential and Proprietary.
+ 
+->>>>>>> f7413b6... wlan: voss: remove obsolete "INTEGRATED_SOC" featurization:prima/CORE/VOSS/inc/vos_mq.h
+   ========================================================================*/
+ 
+ /* $Header$ */
+diff --git a/drivers/staging/prima/CORE/VOSS/inc/vos_types.h b/drivers/staging/prima/CORE/VOSS/inc/vos_types.h
+index b8a2aa79..02158269 100644
+--- a/drivers/staging/prima/CORE/VOSS/inc/vos_types.h
++++ b/drivers/staging/prima/CORE/VOSS/inc/vos_types.h
+@@ -32,7 +32,6 @@
+   \file  vos_Types.h
+ 
+   \brief virtual Operating System Servies (vOS)
+-<<<<<<< HEAD:CORE/VOSS/inc/vos_types.h
+                
+    Basic type definitions 
+   
+@@ -40,14 +39,12 @@
+    
+    Qualcomm Confidential and Proprietary.
+   
+-=======
+ 
+    Basic type definitions
+ 
+    Copyright 2008 (c) Qualcomm, Incorporated.
+    All Rights Reserved.
+    Qualcomm Confidential and Proprietary.
+->>>>>>> b682f18... wlan: qnx awareness to corestack:prima/CORE/VOSS/inc/vos_types.h
+   ========================================================================*/
+ 
+ /* $Header$ */
+diff --git a/drivers/staging/prima/CORE/VOSS/src/vos_timer.c b/drivers/staging/prima/CORE/VOSS/src/vos_timer.c
+index f52e9d5f..f3d1dcfc 100644
+--- a/drivers/staging/prima/CORE/VOSS/src/vos_timer.c
++++ b/drivers/staging/prima/CORE/VOSS/src/vos_timer.c
+@@ -26,19 +26,16 @@
+   \brief virtual Operating System Servies (vOS)
+ 
+    Definitions for vOSS Timer services
+-<<<<<<< HEAD:CORE/VOSS/src/vos_timer.c
+   
+    Copyright 2008 (c) Qualcomm, Incorporated.  All Rights Reserved.
+    
+    Qualcomm Confidential and Proprietary.
+   
+-=======
+ 
+    Copyright 2008 (c) Qualcomm Technologies, Inc.  All Rights Reserved.
+ 
+    Qualcomm Technologies Confidential and Proprietary.
+ 
+->>>>>>> f7413b6... wlan: voss: remove obsolete "INTEGRATED_SOC" featurization:prima/CORE/VOSS/src/vos_timer.c
+   ========================================================================*/
+ 
+ /* $Header$ */
+diff --git a/drivers/usb/otg/msm_otg.c b/drivers/usb/otg/msm_otg.c
+index 1646623a..6c498140 100644
+--- a/drivers/usb/otg/msm_otg.c
++++ b/drivers/usb/otg/msm_otg.c
+@@ -52,6 +52,7 @@
+ #include <mach/msm_xo.h>
+ #include <mach/msm_bus.h>
+ #include <mach/rpm-regulator.h>
++#include <mach/q20_suspend.h>
+ 
+ #ifdef CONFIG_USB_HOST_EXTRA_NOTIFICATION
+ #include <linux/usb/host_ext_event.h>
+@@ -104,6 +105,11 @@ static inline int mhl_device_discovery(const char *name, int *result)
+ #endif
+ 
+ static DECLARE_COMPLETION(pmic_vbus_init);
++#ifdef CONFIG_MACH_BB_CLASSIC
++void msm_otg_set_vbus_state(int online);
++#else
++static void msm_otg_set_vbus_state(int online);
++#endif
+ static struct msm_otg *the_msm_otg;
+ static bool debug_aca_enabled;
+ static bool debug_bus_voting_enabled;
+@@ -818,11 +824,24 @@ static int msm_otg_suspend(struct msm_otg *motg)
+ 	 * 2. host mode activation in progress due to Micro-A cable insertion
+ 	 */
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++	/*
++	 * No PMIC interrupt chain on this board: B_SESS_VLD was set at
++	 * boot and is never cleared, so the stock check would refuse
++	 * every suspend for ever.  The charger driver polls the PMIC rt
++	 * status every 10 s; that is the live VBUS state (patch 0211).
++	 */
++	if (q20_batt_usb_valid() && !dcp && !prop_charger) {
++		enable_irq(motg->irq);
++		return -EBUSY;
++	}
++#else
+ 	if ((test_bit(B_SESS_VLD, &motg->inputs) && !device_bus_suspend &&
+ 		!dcp && !prop_charger) || test_bit(A_BUS_REQ, &motg->inputs)) {
+ 		enable_irq(motg->irq);
+ 		return -EBUSY;
+ 	}
++#endif
+ 
+ 	/*
+ 	 * Chipidea 45-nm PHY suspend sequence:
+@@ -1076,6 +1095,14 @@ skip_phy_resume:
+ 	if (motg->async_irq)
+ 		disable_irq(motg->async_irq);
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++	/*
++	 * No PMIC VBUS interrupt on this board: the PHY comparators were off
++	 * in LPM, so re-sync the live PMIC VBUS state on resume to bring the
++	 * gadget back immediately instead of waiting for the 10 s poll (0214).
++	 */
++	msm_otg_set_vbus_state(q20_batt_usb_valid() ? 1 : 0);
++#endif
+ 	dev_info(phy->dev, "USB exited from low power mode\n");
+ 
+ 	return 0;
+@@ -3232,11 +3259,20 @@ static irqreturn_t msm_otg_irq(int irq, void *data)
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++/* Q20: driven by board-q20-batt.c's 10 s PMIC rt poll (patch 0214). */
++void msm_otg_set_vbus_state(int online)
++#else
+ static void msm_otg_set_vbus_state(int online)
++#endif
+ {
+ 	static bool init;
+ 	struct msm_otg *motg = the_msm_otg;
+-	struct usb_otg *otg = motg->phy.otg;
++	struct usb_otg *otg;
++
++	if (!motg)
++		return;
++	otg = motg->phy.otg;
+ 
+ 	/* In A Host Mode, ignore received BSV interrupts */
+ 	if (otg->phy->state >= OTG_STATE_A_IDLE)
+@@ -3268,6 +3304,9 @@ static void msm_otg_set_vbus_state(int online)
+ 	else
+ 		queue_work(system_nrt_wq, &motg->sm_work);
+ }
++#ifdef CONFIG_MACH_BB_CLASSIC
++EXPORT_SYMBOL_GPL(msm_otg_set_vbus_state);
++#endif
+ 
+ static void msm_pmic_id_status_w(struct work_struct *w)
+ {
+diff --git a/drivers/video/Makefile b/drivers/video/Makefile
+index 2b266d7e..a88de04c 100644
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -143,6 +143,13 @@ obj-$(CONFIG_XEN_FBDEV_FRONTEND)  += xen-fbfront.o
+ obj-$(CONFIG_FB_CARMINE)          += carminefb.o
+ obj-$(CONFIG_FB_MB862XX)	  += mb862xx/
+ obj-$(CONFIG_FB_MSM)              += msm/
++# The VIDC video driver is independent of the fb driver: with the fb gate off the
++# msm/ tree (msm_fb.c and the panels) is not built, but the codec driver is wanted
++# on its own.  drivers/video/msm/Makefile builds it as part of msm/ when FB_MSM is on.
++ifneq ($(CONFIG_FB_MSM),y)
++obj-$(CONFIG_MSM_VIDC_1080P)    += msm/vidc/
++obj-$(CONFIG_MSM_VIDC_720P)     += msm/vidc/
++endif
+ obj-$(CONFIG_FB_NUC900)           += nuc900fb.o
+ obj-$(CONFIG_FB_JZ4740)		  += jz4740_fb.o
+ obj-$(CONFIG_FB_PUV3_UNIGFX)      += fb-puv3.o
+diff --git a/drivers/video/msm/mdp4.h b/drivers/video/msm/mdp4.h
+index 2ff25226..f1be814e 100644
+--- a/drivers/video/msm/mdp4.h
++++ b/drivers/video/msm/mdp4.h
+@@ -869,9 +869,7 @@ static inline void mdp4_overlay_dsi_video_start(void)
+ 	/* empty */
+ }
+ 
+-static int mdp4_dsi_video_splash_done(void)
+-{
+-}
++int mdp4_dsi_video_splash_done(void);
+ #endif /* CONFIG_FB_MSM_MIPI_DSI */
+ 
+ void mdp4_dsi_cmd_kickoff_ui(struct msm_fb_data_type *mfd,
+@@ -984,7 +982,7 @@ int mdp4_wfd_pipe_commit(struct msm_fb_data_type *mfd, int cndx, int wait);
+ #ifdef CONFIG_FB_MSM_OVERLAY
+ int mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd);
+ #else
+-static inline void mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd);
++static inline int mdp4_unmap_sec_resource(struct msm_fb_data_type *mfd)
+ {
+ 	/* empty */
+ 	return 0;
+diff --git a/sound/soc/msm/q20-classic.c b/sound/soc/msm/q20-classic.c
+index 1601d3a4..de5660a6 100644
+--- a/sound/soc/msm/q20-classic.c
++++ b/sound/soc/msm/q20-classic.c
+@@ -287,7 +287,6 @@ static void q20_snd_route_multimedia1(bool enable)
+ 	up_read(&sc->controls_rwsem);
+ 	pr_info("routing: MultiMedia1 %s: %d\n", enable ? "on" : "off", rc);
+ }
+-
+ /* The back end's prepare: before DAPM starts the stream; the path may already be up. */
+ static int q20_snd_rx_prepare(struct snd_pcm_substream *substream)
+ {
