@@ -33,13 +33,17 @@
 > system confirmation dialog (`go_confirm=system`). Twice, with the earlier loader (2026-12-19
 > and 2026-12-20), a start backed out before it switched anything and BB10 went on
 > ([When something fails](#when-something-fails)).
+> On this fork's phone, with `--storage emmc`: the `standard` flavour since 2026-12-11, and on
+> 2026-12-24 `go` as corrected after the run of 2026-12-19, as an update and back to an older
+> release.
 > **Not yet run on a device:** `--with-autostart` on a
-> phone without a hook, `--wipe-android-data`, `--wipe-data`, the `standard` flavour, stopping
-> before the app on a locked phone, the window and `go` as corrected after that run, and the
+> phone without a hook, `--wipe-android-data`, `--wipe-data`, stopping
+> before the app on a locked phone, the window as corrected after that run, and the
 > path on which the installer starts BB10's installer daemon itself.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
-> There is also no published release yet: the files the installer takes have to come from your
-> own build ([building.md](building.md)).
+> Upstream has not published a release: the files the installer takes have to come from your
+> own build ([building.md](building.md)). This fork has
+> [releases](https://github.com/giannoccarol/bb2droid/releases), for the internal storage.
 
 This guide is for a developer who is at home in a terminal and has never seen this project. It
 takes you from a rooted BlackBerry Classic to a running Android, and back.
@@ -52,10 +56,9 @@ takes you from a rooted BlackBerry Classic to a running Android, and back.
   every BB10 boot is an option, off by default.
 - Android 12L (LineageOS 19.1) on a microSD card. Restarting Android brings BB10 back.
 
-Android on this phone is not complete. There is no camera and no GPS. Sound, and in images built
-for it telephony, exist only in `dev` images with the test kernel: no VoLTE, no emergency calls.
-The battery is charged without supervision by Android. Read the [status table](status.md) before
-you start.
+Android on this phone is not complete. There is no GPS. Telephony (VoLTE) runs in `dev` images
+(this fork); the camera arrived with the 0.3.x kernel work of 2026-12. The battery is charged
+without supervision by Android. Read the [status table](status.md) before you start.
 
 ## Risks
 
@@ -88,9 +91,10 @@ What it places on the phone is listed in [removal.md](removal.md).
 
 ### The phone
 
-- A **BlackBerry Classic, model SQC100-1**, running **BB10 10.3.3.3216**. No other model and no
-  other OS version is supported: part of the software is tied to this exact firmware build and
-  refuses to run on anything else.
+- A **BlackBerry Classic** running **BB10 10.3.3.3216**. No other OS version is supported: part of
+  the software is tied to this exact firmware build and refuses to run on anything else. The model
+  this is developed on is the SQC100-1; an SQC100-4 has been reported to work, and the README's
+  "Supported devices" says what is known of the others.
 - How to check by hand: on the phone, Settings → About shows the model and the OS version. Not
   verified for this page.
 - The installer checks it too, and refuses any other phone before it changes anything: it
@@ -198,7 +202,10 @@ the tool's own help and add them here once checked.
 
 ## Quick start: one command
 
-*Run against the fake phone on a computer only. `go` has not run on a phone yet. Each thing it
+*Run on a device once, started from the [window](#from-a-window), as a first installation
+(2026-12-19). As corrected after that run it ran on this fork's phone on 2026-12-24, with
+`--storage emmc`, as an update. That phone was locked and has `locked_ok=1`, so the wait for an
+unlocked phone was left out there. On the card it has run against the fake phone only. Each thing it
 does is one of the [steps](#steps) below, and those say for themselves whether they have run on
 a device. Fork: `go` is upstream's (meowingwhitey, upstream commits 18bbe14, d79a666, b0094bb,
 880664d and da87feb); here it also takes the fork's options, `--storage emmc` among them.*
@@ -525,9 +532,10 @@ are from the installer's host tests, where a folder stands in for the phone.
 ### Step 1: Get a release folder
 
 *This step does not touch the phone. A `dev` folder made this way is what was installed on a
-device; a `standard` folder has not been made or installed.*
+device; this fork's releases for the internal storage are `standard` folders and run on its phone.*
 
-There is no published release. A release folder is a plain folder with `release.json` and the
+Upstream has no published release; this fork's are zips on its
+[releases page](https://github.com/giannoccarol/bb2droid/releases). A release folder is a plain folder with `release.json` and the
 files it names; the format is described at the top of
 [`installer/lib/release.py`](../installer/lib/release.py), and
 [`tools/release/assemble.py`](../tools/release/README.md) makes one from build outputs. The
@@ -743,6 +751,9 @@ hang.
   data, the installer prints a note with the question: user data from a build with a different
   set of system apps may keep Android from starting. That was seen on a device: over user data
   left by a build that had Google apps, Android's system server restarted in a loop.
+- **Updating from Android itself** (fork, internal storage, from 0.3.7 on). *Run on a device.* Settings, System, Advanced,
+  System update. No computer is needed; [update-from-android.md](update-from-android.md) says what it needs and what it
+  cannot do.
 - **Erasing only the Android user data: `--wipe-android-data`.** For the case above, and for
   images signed with another certificate than the ones on the card (the installer refuses to
   update over those, because Android cannot use the existing user data then). On a card that
@@ -778,6 +789,14 @@ hang.
   the same command with `--break-lock` went on.* If the
   installer says its lock is still held and no other run is active, add `--break-lock`. To give
   up instead, `installer/bb2droid uninstall` removes what was placed.
+- **BB10 stops answering.** *Seen once, on 2026-12-24, at "Reading the system image ...", before any
+  part of an image was written; the cause is not known.* The installer then waits without a word. That line
+  normally stays for about a minute: after five, end the installer with Ctrl+C and hold the phone's
+  power key for about 15 seconds, until it restarts. Switch Development Mode on by hand, unlock the
+  phone, and run the same command with `--break-lock`. *On that phone the same step then took 46
+  seconds and the run went through.* On a test phone with `devmode_on=1` the boot chooser of a
+  release after 0.3.7 switches Development Mode on by itself then; the one of 0.3.7 does not,
+  because the installer suspends it while it works.
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
   continues without that check.
 - **A locked phone.** *Not yet run on a device; what it guards against was seen on one:* the
@@ -818,7 +837,7 @@ The installer's `wifi-bt` step takes them from your own phone:
 A file that is missing on the phone or is not the known one is left out, and the installer says
 so. Android then runs without Wi-Fi when a Wi-Fi file is left out, and Bluetooth runs on the
 chip's own firmware without the patch (how well that works is not known). If the installer says
-your phone's calibration file is not one it knows, your phone may be another hardware variant:
+your phone's calibration file is not one it knows (it knows those of the five Classic variants):
 please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, see below.
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
@@ -904,7 +923,9 @@ the installer:
 
 Restart Android from its power menu. The phone resets and boots BB10.
 
-Not verified: powering off from Android, and what the phone does afterwards.
+Powering off from Android also ends in BB10: the kernel can only reset the phone. Installed on the
+internal storage, releases from 0.3.7 on have BB10 turn the phone off then, about four minutes later;
+with a cable plugged in, when the cable is unplugged. On the microSD card the phone stays on.
 
 If Android hangs: hold the power key for about 15 seconds. The phone resets and boots BB10.
 

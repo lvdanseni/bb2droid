@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
 /*
  * Host shim for <cutils/properties.h>: property reads come from the environment
  * (BB2_PROP_<key>), so a test can drive ro.hardware.camera and friends. The

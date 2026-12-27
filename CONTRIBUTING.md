@@ -78,7 +78,7 @@ These need more:
 |---|---|---|
 | `BB2DROID_EMU_PYTHON=<python> bb10/payload/hosttest/run.sh` | the payload under a CPU emulator | a built payload (`bb10/payload/build.sh`), Python with the `unicorn` package |
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
-| `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, what the log may hold | Python 3, a C compiler, `ksh`; several minutes |
+| `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, an update prepared by Android, what the log may hold | Python 3, a C and a C++ compiler, zlib with its header, `ksh`; several minutes |
 | `installer/hosttest/run-gui.sh` | the installer's window (`installer/bb2droid gui`) against the same fake phone: what its choices stand for, the installer run as the window runs it, and the window itself where one can be opened | Python 3, a C compiler, `ksh`; for the window itself, `tkinter` with Tk 8.6 or later and a display (skipped otherwise) |
 | `bb10/loader/hosttest/bundle-test.sh` | the boot bundle script with made-up kernel builds and the real boot configurations: its defaults, and the refusal of a command line whose switches the kernel has no code for | a built payload (`bb10/payload/build.sh`) |
 | `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
@@ -96,6 +96,7 @@ These need more:
 | `python3 kernel/msm8960/check-image.py [--android [--test]] [out name]` | static safety check of a built kernel | a kernel build |
 | `python3 kernel/msm8960/check-android-config.py [--test] [out name]` | a built kernel configuration against what Android and the Classic's hardware need, and that the test aids are off (`--test` lists them instead) | a kernel build |
 | `python3 kernel/msm8960/smp-entry-test.py [out dir]` | the second core's entry code | a build of either Android configuration (default `out/q20_android_defconfig`), Python with `unicorn` |
+| `python3 kernel/msm8960/asid-switch-test.py [out dir]` | the switch from one process to the next: page tables, address space numbers and what the TLB keeps | the same |
 
 The builds of the loader and the payload run static checks of their own and fail when one does
 not pass. Do not weaken or remove a check to make a build pass; if a check is wrong, change it

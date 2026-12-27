@@ -343,6 +343,36 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 | `Q20_CAMERA_HAL` | `camera` for `dev`, `none` for `standard` | `camera`: the camera HAL module `camera.q20` (`devices/classic/android/device/camera/`) under the AOSP camera provider 2.4: the rear and front cameras through the test kernel's V4L2 capture nodes (`q20_cam=v4l2`), raw Bayer turned into preview, YUV and JPEG on the CPU, a small 3A, and the test kernel's torch (`q20_torch=on`) as the rear camera's flash unit and the flashlight tile's torch. Without capture nodes it offers the torch-only camera, without the torch node no camera at all. It also installs the camera features and camcorder profiles for both cameras. `none`: no camera HAL. The `standard` flavour fixes it to `none` (the release kernel has neither the torch nor the capture driver) |
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
+| `Q20_KEEP_LAYOUT=<folder>` (Android 11, fork) | off | The files of `system.img` and `vendor.img` lie where they lay in the release before. For every release after the first one: see below |
+
+### Keep the files where they are
+
+Fork, Android 11. The build puts the files of an image one after the other, so one file more or less moves thousands
+of others. The installer on the computer does not mind; an update from within Android does, because it brings every
+part of the images that is different ([update-from-android.md](update-from-android.md)). So a release is built with
+the places the files had in the release before it:
+
+```sh
+python3 -I tools/release/blockmap.py bb2droid-classic-<version before>-standard-test-keys.zip \
+    <LineageOS tree>/vendor/bb2droid-layout
+```
+
+and then `m installclean` (the build does not notice that the content of the lists changed) and `build.sh` with
+`Q20_KEEP_LAYOUT=vendor/bb2droid-layout` inside the quoted command, for the pass of the microSD card and for the one
+with `Q20_STORAGE=emmc`. The folder is relative to the root of the source tree. The build record names the switch and
+the SHA-256 of both lists, because the images depend on them as well.
+
+Two builds of the same sources against 0.3.6, with one app less in `/system` and three files more in `/vendor`
+(2026-12-24). What an update brings are the pages of 4 KiB that differ, with the gaps of up to 8 pages between them:
+
+| | system.img, 1200 MiB | vendor-emmc.img, 128 MiB |
+|---|---|---|
+| laid out anew | 865.8 MiB in 883 parts | 34.4 MiB in 36 parts |
+| with the lists of 0.3.6 | 7.4 MiB in 170 parts | 0.6 MiB in 19 parts |
+
+Both ways the images hold the same files with the same contents, owners, rights and labels (compared inode by inode).
+The lists are what the Android build calls `PRODUCT_SYSTEM_BASE_FS_PATH`; `e2fsdroid` gives a file that is in them the
+blocks it had, and puts what is new into the gaps.
 
 ### Ramdisk
 
@@ -428,6 +458,8 @@ python3 kernel/msm8960/check-image.py --android --test q20_android_test_defconfi
 python3 kernel/msm8960/check-android-config.py q20_android_defconfig
 python3 kernel/msm8960/check-android-config.py --test q20_android_test_defconfig
 <python> kernel/msm8960/smp-entry-test.py                # default out/q20_android_defconfig
+<python> kernel/msm8960/asid-switch-test.py              # default out/q20_android_defconfig
+<python> kernel/msm8960/gesture-initcall-test.py         # default out/q20_android_test_defconfig
 
 # Android: flavour definition, flavour.py, ramdisk tool, firmware import, Bluetooth address
 # script, install-device-tree.sh, hardware test app manifest (no container, no sources)
@@ -440,7 +472,8 @@ sh devices/classic/android/device/camera/hosttest/run.sh # torch-only camera HAL
 python3 bb10/loader/pack-bundle.py selftest
 bb10/loader/hosttest/bundle-test.sh                     # needs the payload build
 tools/release/hosttest/run.sh                           # needs the payload build
-installer/hosttest/run.sh                               # needs ksh and a C compiler; takes minutes
+python3 -I tools/release/hosttest/test_blockmap.py      # needs mke2fs and debugfs (e2fsprogs)
+installer/hosttest/run.sh                               # needs ksh, a C++ compiler and zlib; takes minutes
 python3 -I installer/sdcard/sdcard.py selftest
 bash tools/register-dump/host-test.sh
 sh tools/audio-probe/hosttest/run.sh                    # needs ksh

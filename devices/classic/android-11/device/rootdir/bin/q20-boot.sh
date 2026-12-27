@@ -35,9 +35,10 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
-#   marker check|ok-later|ok|next-bbos  (fork, internal storage) the boot chooser's markers: tell
-#               BB10's boot chooser that this start went fine, or that the next start of BB10 stays on
-#               BB10 ("Restart to BB10" in the power menu). See the action below.
+#   marker check|ok-later|ok|next-bbos|power-off|update  (fork, internal storage) the boot chooser's markers:
+#               tell BB10's boot chooser that this start went fine, that the next start of BB10 stays on
+#               BB10 ("Restart to BB10" in the power menu), that it turns the phone off, or that it puts an
+#               update of Android in place. See the action below.
 
 case "$1" in
 stayon)
@@ -381,8 +382,11 @@ firmware-import)
 	# bcmdhd's firmware_path and nvram_path are pointed into $dst whatever the result, so that the driver never
 	# reads an unchecked file (the test kernel's defaults name /vendor/etc/wifi); "wifi-mac" later points
 	# nvram_path at its per-phone copy of the checked file.
-	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
-	# and one kernel log line.
+	# Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs, and one kernel log line.
+	#
+	# init waits for this step, and gives it a time (timeout_period of q20-firmware in init.classic.rc): when that is
+	# over it ends the step with everything it has started. "firmware-import again" follows in any case. It has nothing
+	# to do when the first run got to its end (vendor.q20.firmware.step = done), otherwise it does all of it once more.
 	#
 	# The Adreno user-space driver (fork). An image built with Q20_GPU_DRIVER_IN_IMAGE=false (every standard image)
 	# carries none of its files: their source states no licence that allows passing them on. The installer fetches
@@ -395,10 +399,15 @@ firmware-import)
 	#   ok          all files came from the area and match
 	#   absent      the area has none of them (installed with --without-gpu-driver, or no installer ran)
 	#   incomplete  some are missing or differ; none is kept
-	# The graphics path: androidboot.q20.gfx=adreno needs the driver. Without it (absent or incomplete) the copy
-	# of the switch that init acts on, vendor.q20.gfx, is set to sw here, vendor.q20.gfx.fallback to 1, and the
-	# kernel log says so: the phone then renders with SwiftShader, as an image without the driver always did.
-	# init.classic.rc takes its graphics actions from vendor.q20.gfx after this step (late-fs and later).
+	# The graphics path: androidboot.q20.gfx=adreno needs the driver, and /dev/kgsl-3d0 from the kernel. Its GPU
+	# chain (board-q20-gpu.c) starts 8 s into the boot and has ended when this step runs; it registers no device for
+	# a GPU that BB10 left in a state it does not get out of, and surfaceflinger would then die at every start.
+	# Without the one (absent or incomplete) or the other the copy of the switch that init acts on, vendor.q20.gfx,
+	# is sw after this step, vendor.q20.gfx.fallback is 1, and the kernel log says so: the phone then renders with
+	# SwiftShader, as an image without the driver always did. init.classic.rc takes its graphics actions from
+	# vendor.q20.gfx after this step (late-fs and later). The next start asks for adreno again. The two properties
+	# say sw from the first moment on and adreno only when all is there, so that a step that init has to end leaves
+	# a phone that draws slowly and not one without a picture.
 	disk=/dev/block/mmcblk0
 	skip=1
 	where="on the card"
@@ -411,6 +420,20 @@ firmware-import)
 	dst=/mnt/vendor/q20-firmware
 	par=/sys/module/bcmdhd/parameters
 	say() { echo "q20-firmware: $*" > /dev/kmsg; }
+	if [ "$2" = again ]; then
+		[ "$(getprop vendor.q20.firmware.step)" = done ] && exit 0
+		say "the first run did not get to its end: once more"
+		# What it had read may be wrong in memory and right on the disk.
+		echo 1 > /proc/sys/vm/drop_caches
+	fi
+	gfx=$(getprop vendor.q20.gfx)
+	[ "$(getprop vendor.q20.gfx.fallback)" = 1 ] && gfx=adreno
+	if [ "$gfx" = adreno ]; then
+		setprop vendor.q20.gfx sw
+		setprop vendor.q20.gfx.fallback 1
+	fi
+	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
+	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	[ -d "$dst" ] || { say "no $dst"; exit 1; }
 	[ -f "$pins" ] || { say "no $pins"; exit 1; }
 	area=$dst/.area
@@ -515,15 +538,31 @@ firmware-import)
 	fi
 	setprop vendor.q20.gpu.driver "$gpu"
 	say "gpu driver $gpu"
-	if [ "$(getprop vendor.q20.gfx)" = adreno ] && [ "$gpu" != ok ] && [ "$gpu" != image ]; then
-		setprop vendor.q20.gfx sw
-		setprop vendor.q20.gfx.fallback 1
-		say "androidboot.q20.gfx=adreno asked, GPU driver $gpu: graphics fall back to sw (SwiftShader)"
+	if [ "$gfx" = adreno ]; then
+		why="GPU driver $gpu"
+		if [ "$gpu" = ok ] || [ "$gpu" = image ]; then
+			why=
+			n=0
+			while [ ! -e /dev/kgsl-3d0 ]; do
+				# the chain has ended with an error, or 15 s have passed
+				if [ $n -ge 150 ] || grep -q '^state: idle, last step [a-z]* rc -' /proc/q20_gpu 2>/dev/null; then
+					why="no /dev/kgsl-3d0, chain $(sed -n 's/^state: //p' /proc/q20_gpu 2>/dev/null | head -n 1)"
+					break
+				fi
+				sleep 0.1
+				n=$((n + 1))
+			done
+		fi
+		if [ -n "$why" ]; then
+			say "androidboot.q20.gfx=adreno asked, $why: graphics fall back to sw (SwiftShader)"
+		else
+			setprop vendor.q20.gfx.fallback 0
+			setprop vendor.q20.gfx adreno
+		fi
 	fi
 	rm -f "$area"
 	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done
-	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
-	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
+	setprop vendor.q20.firmware.step done
 	exit 0
 	;;
 marker)
@@ -536,14 +575,31 @@ marker)
 	#   sector 1  b2dok v1 n=<nonce> t=<token of ok>              this start of Android went fine: the chooser sets
 	#             its failure count to 0, so that its automatic start (auto=1) keeps going
 	#   sector 2  b2dnext v1 bbos n=<nonce> t=<token of next-bbos>  the next start of BB10 stays on BB10
+	#             b2dnext v1 off up=<s> n=<nonce> t=<token of next-off:<s>>  the next start of BB10 turns the phone
+	#             off. <s> = seconds since Linux started: with its own time of the launch the chooser knows how long ago
+	#             that was, whatever Android's clock says, and does not act on an old request
+	#             b2dnext v1 update up=<s> plan=<p> len=<l> n=<nonce> t=<token of next-update:<s>:<p>:<l>>  the next
+	#             start of BB10 puts an update of Android in place (docs/update-from-android.md). Its plan is in this
+	#             device from sector 64 on, <l> bytes with the SHA-256 <p>
+	# One line the other way, from BB10 and without a token, because nothing depends on it:
+	#   sector 3  b2dhave v1 release=<r> flavour=<f> update=<0|1> last=<none|ok|undone>  what is installed (the images do
+	#             not say), whether BB10 can take an update from Android, and what became of the last one
 	# The chooser reads them at the next start of BB10 and uses each once (it records the nonce; it never writes the file).
 	#   check      at boot: vendor.q20.marker = ready (the device and a header with a key), none (no such device: the
-	#              card, or an installation from before the marker file) or bad (a header without a key)
-	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok
+	#              card, or an installation from before the marker file) or bad (a header without a key). A power-off
+	#              or update request still in sector 2 is cleared: Android runs again, so it is an old one. What sector 3
+	#              says goes to vendor.q20.release, vendor.q20.flavour and vendor.q20.update, for the updater app
+	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok. An
+	#              update on trial is confirmed with that, and q20-update deletes the parts it kept for the way back
 	#   ok         write the ok marker; vendor.q20.marker.ok = written or failed
 	#   next-bbos  "Restart to BB10" of the power menu: SystemUI sets sys.q20.bb10next to a request number and restarts
 	#              only after sys.q20.bb10next.result says "<number> ok". Writes the ok marker first when this start has
 	#              none yet and sys.boot_completed=1 (Android is up, so it started fine), then the next-boot marker
+	#   power-off  init's shutdown trigger, which a restart fires too: only when sys.powerctl asks for a shutdown (the
+	#              power menu, an empty battery, a high temperature). The kernel cannot switch the phone off: its power
+	#              off is a reset into BB10 (q20_power_off in board-q20.c), and the chooser has BB10 turn the phone off.
+	#              The started-fine marker first, as for next-bbos
+	#   update <p> <l>  for q20-update, which has written the plan: the update marker, the started-fine marker first
 	# Each write is read back (fsync first). The key stays inside this shell: echo is a builtin, so it is in no
 	# process's arguments, and it is never logged.
 	say() { echo "q20-marker: $*" > /dev/kmsg; }
@@ -582,11 +638,40 @@ marker)
 		say "started fine: not written"
 		return 1
 	}
+	# whole seconds since Linux started
+	uptime_s() {
+		read -r up _ < /proc/uptime
+		up=${up%%.*}
+		case $up in "" | *[!0-9]*) up=0 ;; esac
+	}
+	# the started-fine marker of a start that is up and has none yet
+	ok_if_up() {
+		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
+			write_ok
+		fi
+	}
 	case "$2" in
 	check)
 		if [ -z "$dev" ]; then state=none; elif key; then state=ready; else state=bad; fi
 		setprop vendor.q20.marker $state
 		say "${dev:-no marker device}: $state"
+		[ $state = ready ] || exit 0
+		old=
+		case $(dd if="$dev" bs=512 skip=2 count=1 2>/dev/null | tr -d '\000' | sed -n 1p) in
+		"b2dnext v1 off "*) old=power-off ;;
+		"b2dnext v1 update "*) old=update ;;
+		esac
+		if [ -n "$old" ]; then
+			dd if=/dev/zero of="$dev" bs=512 seek=2 count=1 conv=notrunc,fsync 2>/dev/null
+			say "an old $old request cleared"
+		fi
+		set -- $(dd if="$dev" bs=512 skip=3 count=1 2>/dev/null | tr -d '\000' | sed -n \
+			'1s/^b2dhave v1 release=\([A-Za-z0-9._-]\{1,47\}\) flavour=\([a-z]\{1,16\}\) update=\([01]\) last=[a-z]*$/\1 \2 \3/p')
+		if [ $# = 3 ]; then
+			setprop vendor.q20.release "$1"
+			setprop vendor.q20.flavour "$2"
+			setprop vendor.q20.update "$3"
+		fi
 		;;
 	ok-later)
 		c0=$(getprop sys.system_server.start_count)
@@ -596,6 +681,7 @@ marker)
 			exit 0
 		fi
 		write_ok || exit 1
+		/vendor/bin/q20-update confirm
 		;;
 	ok)
 		write_ok || exit 1
@@ -608,9 +694,7 @@ marker)
 			say "next boot BB10: no marker device or header"
 			exit 1
 		fi
-		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
-			write_ok
-		fi
+		ok_if_up
 		if put 2 next-bbos "b2dnext v1 bbos"; then
 			setprop sys.q20.bb10next.result "$id ok"
 		else
@@ -618,8 +702,36 @@ marker)
 			exit 1
 		fi
 		;;
+	power-off)
+		pc=$(getprop sys.powerctl)
+		case ${pc%%,*} in
+		shutdown | thermal-shutdown) ;;
+		*) exit 0 ;;
+		esac
+		if ! key; then
+			say "power off: no marker device or header, the phone restarts into BB10"
+			exit 1
+		fi
+		ok_if_up
+		uptime_s
+		put 2 "next-off:$up" "b2dnext v1 off up=$up" || exit 1
+		;;
+	update)
+		case ${#3}:$3:$4 in
+		64:*[!0-9a-f]*:* | *:*:*[!0-9]* | *:*:) exit 64 ;;
+		64:*) ;;
+		*) exit 64 ;;
+		esac
+		if ! key; then
+			say "update: no marker device or header"
+			exit 1
+		fi
+		ok_if_up
+		uptime_s
+		put 2 "next-update:$up:$3:$4" "b2dnext v1 update up=$up plan=$3 len=$4" || exit 1
+		;;
 	*)
-		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos" >&2
+		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos|power-off|update" >&2
 		exit 64
 		;;
 	esac

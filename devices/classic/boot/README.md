@@ -50,7 +50,7 @@ and every other key of the file, is the same, so the hardware a `dev` image driv
 | `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
 | `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
 | `q20_modem_allow=wms,voice` | added | Text messages and calls reach the modem (`kernel/msm8960/README.md`) |
-| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). `default.json` has it too; `development.json` has no room for it under the 1024-byte limit of the command line |
+| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). All four files have it |
 
 `q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
 other two files.
@@ -196,7 +196,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | `androidboot.q20.usb=acm` (only in `development.json`) | The USB port becomes a serial port (CDC ACM) instead of adb/MTP, and init runs a shell on it as root, restarted whenever it exits. Once adbd can run, adb joins the serial port ("adb beside the serial shell" below). `dev` images only; a `standard` image ignores the switch | **Root shell without any authentication** for whoever connects a USB cable, also before `/data` is mounted and while the screen is locked. **adb without authentication, as root**, from the moment adbd runs |
 | `androidboot.selinux=permissive` | SELinux logs denials and blocks nothing (honoured on userdebug builds) | Mandatory access control is off |
 | `androidboot.verifiedbootstate=orange` | Reports the device as unlocked. Nothing verifies the images on this phone. Init then also accepts the debug properties of a debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py`) | No verified boot; enables the debug ramdisk's weakenings |
-| `androidboot.q20.data=sd` (not in `development-emmc.json`) | `/data` is partition 4 of the microSD card (formatted on first use when its first 4 KiB are zero). `ram` would use a tmpfs | User data is **not encrypted**, on a removable card |
+| `androidboot.q20.data=sd` | `/data` is partition 4 of the microSD card (formatted on first use when its first 4 KiB are zero). `ram` would use a tmpfs. The same without the word, which `development-emmc.json` leaves out to stay under the limit of the command line | User data is **not encrypted**, on a removable card |
 | `q20_sd=rw` | Registers the microSD slot and allows writes. Accepted: `off`, `on` (read-only), `debug`, `rw`, `rw-debug` | The whole card is writable from Linux, including the first partition that BB10 uses |
 | `q20_wdt_max=0` | The kernel pets the AP watchdog without a time limit. With a number N the pets stop after N seconds and the watchdog returns the phone to BB10 | A hung Android whose kernel timers still run is never reset; only a kernel that stops entirely is |
 | `q20_kbd=full` | Keyboard, power key and side keys. Accepted: `off`, `ro`, `on`, `full` | With the test kernel only (`CONFIG_Q20_INPUT_LOG`): the first key events after boot are printed to the kernel log (which lands in the preserved RAM console); may include a passcode |
@@ -240,7 +240,6 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | Switch | What it does |
 |---|---|
 | `q20_fb=takeover` | Takes over the panel as BB10 left it (no panel reset), draws the boot picture and creates the framebuffer device. Accepted: `off`, `takeover`, `reinit`, `snap`, `manual` |
-| `fbcon=map:9` | Standard kernel switch: maps the text console to a framebuffer that does not exist, so that it never draws over the screen |
 | `q20_gpu=kgsl` | Brings up the Adreno 225 and registers the kgsl and ION devices. Accepted: `off`, `probe`, `kgsl`, `manual` |
 | `q20_gpu_mhz=192` | GPU core clock of 192 MHz instead of 128 MHz, only when the core voltage reads high enough. Accepted: `128`, `192`, and `200`, `228`, `266`, `320`, `400`, which start a second clock source (PLL2) and keep it running; those five have not run on a phone yet. See "GPU core clock" in [kernel/msm8960/README.md](../../../kernel/msm8960/README.md); with the test kernel and the `dev` image a rate can also be set after boot and kept across boots with the property `persist.vendor.q20.gpu_mhz` ("GPU clock rate kept across boots" there) |
 | `kgsl.mmutype=gpummu` | The GPU uses its own MMU instead of the IOMMU |
@@ -250,7 +249,7 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `q20_bl=on` | Display backlight control |
 | `androidboot.q20.gfx=adreno` | Renderer: `sw` (software, the default), `sw-ion`, or `adreno` (GPU; needs the driver described in `devices/classic/android/graphics`). Use `sw` with an image built without that driver |
 | `androidboot.q20.fps=60` | Refresh rate the graphics HAL reports (10 to 60) |
-| `androidboot.q20.headless=1` | boot without the display services (absent or `0`: with them; the development line leaves it out) |
+| `androidboot.q20.headless=1` (not in these files) | Boots without the display services. Without the word they start; the four files carried `=0`, which says the same, until 2026-12-24, when the room was needed for the camera's words |
 | `androidboot.q20.bootanim=1` | Shows the boot animation |
 
 ### Audio (both Android configurations)
@@ -279,16 +278,29 @@ which opens it at 48 kHz only; `standard` images carry it too since then (issue 
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 
-### Camera (test kernel only)
+### Camera
 
 | Switch | What it does |
 |---|---|
-| `q20_camera=state` | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration); not in `default.json` or `development.json` |
-| `q20_cam=on` (not in these files) | The camera power and sensor ID probe (`/proc/q20_cam`). Needs `CONFIG_Q20_CAMERA_POWER` (test configuration) |
-| `q20_cam=v4l2` or `v4l2,pll2` (not in these files) | The probe, and upstream's capture driver: two V4L2 capture nodes (`q20-rear`, `q20-front`) for the camera HAL of `dev` images, and `/proc/q20_cam_cap`; `pll2` runs the camera clocks at BB10's rates. Needs `CONFIG_Q20_CAMERA_CAPTURE` (test configuration, kernel patches 0156-0158 and 0166 from upstream). Upstream's development line pairs it with `cma=64M` for the frame buffers. Run on upstream's phone, not on this fork's |
-| `q20_cam=stack` (not in these files) | The fork's msm_camera stack of patches 0127-0139, a path the fork left on 2026-12-10 for upstream's capture driver. One `q20_cam=` value at a time |
+| `q20_cam=v4l2,pll2` | Both cameras: upstream's capture driver, one V4L2 capture node each (`q20-rear`, `q20-front`) for the camera HAL, and `/proc/q20_cam_cap` (root). Nothing is powered until an app opens a camera. `pll2` runs the camera clocks at BB10's rates while a camera streams, which the rear one needs for its preview; `v4l2` alone stays on PLL8. In all four files since 2026-12-24. Needs `CONFIG_Q20_CAMERA_CAPTURE`, which both Android kernels have since kernel patch 0205 |
+| `cma=64M` | The size of the memory area the frame buffers come from. The kernel's own 16 MiB hold the preview, not the three buffers of 8 MB of a full-size picture. While no camera runs the kernel lends the area to movable pages |
+| `q20_camera=state` (not in these files) | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration) |
+| `q20_cam=on` (not in these files) | The camera power and sensor ID probe alone (`/proc/q20_cam`), without the capture driver |
+| `q20_cam=stack` (not in these files) | The fork's msm_camera stack of patches 0127-0139 (test configuration), a path the fork left on 2026-12-10 for upstream's capture driver. One `q20_cam=` value at a time |
 
-[`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
+[`docs/hardware/camera.md`](../../../docs/hardware/camera.md) says how the cameras work, what was tried on a phone and
+what is missing.
+
+`development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
+image's test kernel brings up the speaker at boot. Since 2026-12-10 (kernel patch 0148) the release
+kernel has these options too, and `default.json` and `default-emmc.json` carry the same words; that
+kernel has not been booted on a phone. On the phone, with the test kernel and those words, the speaker plays at 16 and 48 kHz
+without a pop (44.1 kHz still underruns). `dev` images carry the CAF audio HAL for this card
+(`Q20_AUDIO_HAL=caf`; in the fork's Android 11 tree `devices/classic/android-11/device/audio/`,
+upstream's 12L files are not merged into the fork yet), which opens it at 48 kHz only; `standard`
+images carry it too since then (issue #63). `development-emmc.json` carries the same words.
+[`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
+"Finding the audio codec", says what the kernel reads and writes.
 
 ### Standby while blanked (test kernel only, from upstream, not run on this fork's phone)
 
@@ -319,10 +331,12 @@ channel.
 | `q20_diag=on` (or `off`, the default) | Needs a `q20_modem=` other than `off` and `CONFIG_Q20_MODEM`. Fork patch 0196: adopts the two DIAG channels BB10 left OPENED (DIAG_CNTL cid 7, DIAG cid 8) as the raw packet streams `/dev/q20diagcntl` (the DIAG flow control channel) and `/dev/q20diag` (the EFS2 remote file system of the modem, the only write path to its NV items): one `write()` is one SMD packet and one `read()` is one, no QMUX parsing and no allow-list applies, and a raw channel queues packets of up to 4352 bytes. The first open adopts a channel only when both halves are OPENED; with `off` the channels are not adopted and nothing is ever written there |
 | `androidboot.q20.modem=on` (in the two development files) | Android side: at post-fs the ten `/dev/smdcntl*` nodes become the radio user's (`chown radio`, mode 0660; `init.q20.telephony.rc` of the image's telephony files). Without the word the nodes, if the kernel made any, stay root only |
 
-A boot bundle for the test kernel with these words is made from a copy of `development.json` (or
-`development-emmc.json`) named in `BB2DROID_BUNDLE_CONFIG`. Upstream's `development.json` of
-2026-12-11 carries, for its test kernel, `q20_audio_voice=on q20_idle=wfi q20_cam=v4l2,pll2
-cma=64M q20_cpufreq=on q20_screenoff=on q20_standby=mmfab q20_modem=data` (no `q20_modem_allow=`).
+Upstream's `development.json` of 2026-12-11 carries, for its test kernel, `q20_audio_voice=on
+q20_idle=wfi q20_cam=v4l2,pll2 cma=64M q20_cpufreq=on q20_screenoff=on q20_standby=mmfab
+q20_modem=data` (no `q20_modem_allow=`). The fork's four files are written for the release kernel.
+They carry the words of this list that it reads (`q20_cam=v4l2,pll2 cma=64M`, and as far as the line has room
+`q20_idle=wfi`, `q20_screenoff=on` and `q20_cpufreq=idle`); the others stay out, and a boot bundle for the test kernel
+with them is made from a copy of `development.json` named in `BB2DROID_BUNDLE_CONFIG`.
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md) says what each part reads and writes.
 
 ### CPU idle (both Android configurations, not run through a command line yet)
@@ -466,6 +480,9 @@ lists the conditions and the writes.
 | `q20_kbl=auto` | Keyboard backlight: on with a key press, a touch on the screen or screen-on, off a few seconds later. Accepted: `off`, `auto`, `hal`. `q20_kbl_touch=off` leaves the touches out |
 | `q20_vib=on` | Vibrator |
 | `q20_led=on` | Notification LED, driven by Android's lights HAL (`lights.msm8960`) for notifications (fork: in these files since 0.3.1, run on the phone on 2026-12-18; upstream's are without it). `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186). Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
+| `q20_rtc=on` | Android's clock at boot from BB10's real-time clock, read only (kernel patch 0201). Accepted: `off`, `on` |
+| `q20_screenoff=on` | While the screen is off (backlight at 0) the keyboard, display, holster, USB, temperature and battery polls run less often; the power key is still read every 40 ms. Nothing in hardware changes. In all files but `development-emmc.json`, which has no room under the 1024 bytes of the command line |
+| `q20_cpufreq=idle` | Both cores at 384 MHz while the screen is off, back at the clock BB10 left when it comes on (kernel patches 0202, 0204). Needs `q20_screenoff=on`. In the same files. `on` leaves the clock alone and only offers `/proc/q20_cpufreq` |
 | `q20_sensors=on` | Accelerometer, gyroscope, magnetometer, light and proximity sensors, holster switch. Accepted: `off`, `probe`, `on` |
 | `q20_batt=on,rt` | Battery gauge and charger status (read-only), with a shutdown request when the cell stays below its low-voltage limit; `rt` adds the charger's live status |
 | `q20_thermal=on` | Shutdown and emergency restart on over-temperature of the SoC or the battery |
@@ -487,6 +504,7 @@ lists the conditions and the writes.
 | `androidboot.q20.suw=run` | Lets the set-up wizard run. Without the switch a `dev` image skips it (`skip` marks the device as provisioned) and a `standard` image runs it |
 | `q20_rtc=off` (in no file; the default is on, test kernel only) | Keeps the PMIC RTC driver of fork patch 0197 from registering. With it (the default, on a kernel with `CONFIG_RTC_DRV_Q20`) `RTC_HCTOSYS` takes the wall clock from the RTC at boot, and the driver copies the system clock back into the RTC 30 seconds after boot and every 11 minutes, but only when the system is at least two minutes AHEAD of it (a user or an NTP correction; a boot that started from the firmware build time is behind a correctly maintained RTC and must never overwrite it). Run on a phone on 2026-12-15: `rtc0` read the hardware clock BB10 maintains |
 
-The descriptions were written from the code that parses each switch. `ignore_loglevel`,
-`fbcon=` and the default of `kgsl.mmutype` are standard kernel behaviour and were not
-re-read.
+The descriptions were written from the code that parses each switch. `ignore_loglevel`
+and the default of `kgsl.mmutype` are standard kernel behaviour and were not re-read.
+`fbcon=map:9`, which older configurations have, does nothing since kernel patch 0210: the kernel
+has no text console any more.

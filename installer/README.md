@@ -9,12 +9,21 @@ release zip and removes it again. How to use it: [docs/install.md](../docs/insta
 
 > **It has run on one phone, once, and only in part.** Run there: `status`,
 > `install --dry-run`, `install` as an update of a card that already had the layout (`dev`
-> flavour), and a second `install` that changed nothing. Not run on a device: a first
-> installation that erases a whole card, `uninstall`, `--with-autostart` on a phone without a
-> hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
-> flavour, the `wifi-bt` step (the phone's Wi-Fi, Bluetooth and GPU files into the card's firmware
-> area) and the stop before the app on a locked phone. Those have been exercised only against a
-> fake phone on a computer (`hosttest/`). Also only against the fake phone: `go`, a release zip,
+> flavour), and a second `install` that changed nothing. On 2026-12-19, with a `dev` release
+> assembled with `hardened.json`: a first installation through the window (`gui`, which runs
+> `go`), with the card written from the release and the phone's own firmware files (the
+> `wifi-bt` step), the Boot Chooser app installed and Android started; then, twice, `install`
+> with a newer release over that installation, which wrote only the 61 MiB that had changed
+> and kept the Android user data. While the card was written the USB link dropped when BB10's
+> screen locked, and the same command with `--break-lock` went on. On this fork's phone, with
+> `--storage emmc`: the `standard` flavour since 2026-12-11, and on 2026-12-24 `go` as corrected
+> after that run, from a release zip, as an update and back to an older release. Not run on a
+> device: `uninstall`, `--with-autostart` on a phone without a
+> hook, `--wipe-android-data`, `--wipe-data`, the stop before the app on a locked phone, the
+> window as corrected after
+> that run, and the path on which the installer starts BB10's installer daemon itself. Those
+> have been exercised only against a
+> fake phone on a computer (`hosttest/`). Also only against the fake phone:
 > `guided` and the macOS launcher (`tools/release/hosttest/package-test.sh`).
 
 ```sh
@@ -174,7 +183,8 @@ never smaller: see "Growing the user data") and
 `firmware.img` (the 3 MiB firmware area). A fifth, `marker.img` (1 MiB), carries the boot chooser's
 markers ([bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal
 storage"): Android writes there that it started fine, or that the next start of BB10 stays on BB10.
-The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundle for later),
+The marker file also tells Android which release is installed (`emmc.sh marker have`), because its images do not say.
+The steps, after `tools` (which then brings `emmc-map` and `emmc-update` and leaves the boot bundle for later),
 `firmware` and `sticky`:
 
 - **emmc**: `phone/emmc.sh` creates the files with `emmc-map prepare` (full size, in-place mode,
@@ -197,6 +207,26 @@ The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundl
   (`lib/emmc.py fill_slot`: only the slot and two checksums change), placed together with the map
   by `device-install.sh bundle`; the chooser's setting `storage=emmc`, which makes it re-check the
   map before every start of Android.
+
+### An update from within Android
+
+Android can install a newer release without a computer ([docs/update-from-android.md](../docs/update-from-android.md)).
+The writing is done in BB10 by `phone/update.sh`, which runs on the phone alone and calls the same phone-side scripts as
+the installer (`step.sh`, `device-install.sh`, `firmware.sh`, `emmc.sh`), in the order of `lib/install.py`. Android brings
+them from the new release's zip:
+
+- `phone/update-files` names the files of a release that BB10 needs for it. `tools/release/package.py` puts them, with
+  their SHA-256, into the zip's `android-update.txt`. A step added to the installer that needs another file needs a line
+  here;
+- `phone/radio-pins` holds the SHA-256 of BB10's Wi-Fi files, which the installer gives `firmware.sh` as arguments. A test
+  compares it with the profile;
+- `step.sh prepare` and `finish` take `update` as their last argument: the same work, with the boot chooser's own flow running, and
+  with what an update cannot do on the phone left out.
+
+After an update the installer finds the new release in the phone's records, as if it had placed it. `install` over an
+update that is not finished puts its own release in place and removes the folder `update/`. The host tests are the
+class `AndroidUpdate`; two of them go the whole way, from the release zip through `q20-update` and the boot chooser to the
+new release, and back.
 
 ### Growing the user data
 

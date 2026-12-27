@@ -1,8 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
 /*
  * Implementations of the shimmed property API: every lookup reads the
  * environment variable BB2_PROP_<key>; missing means "not set" and the caller's
  * default applies, exactly like an unset property on the device.
- * SPDX-License-Identifier: Apache-2.0
  */
 #define _GNU_SOURCE
 #include <cutils/properties.h>

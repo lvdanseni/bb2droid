@@ -27,8 +27,9 @@ FIRMWARE = {
 #   wifi-fw    /lib/firmware/bcm/firmware_bcm4334.bin
 #   wifi-cal   /lib/firmware/bcm/bcm_cfg_bcm4334_<variant>.ini: the Wi-Fi calibration (NVRAM) text.
 #              The stock image carries one per hardware variant and BB10 links the one the phone
-#              needs into /var/wlan/; a variant is listed here once it is known to work
-#              (classicrow_7: the first phone; classicna_7: a second phone, 2026-12-11)
+#              needs into /var/wlan/. Listed are the five variants of the Classic in BB10 10.3.3.3216.
+#              They differ in one line only, a comment with a revision number: the values the chip
+#              gets are the same on every Classic
 #   bt-patch   /lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd
 #   gpu-pm4p5  /usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw: the Adreno 225 PM4 microcode
 #              for MSM8960 chips of patch level 5, which the kernel's GPU driver (kgsl) asks for
@@ -47,11 +48,21 @@ FIRMWARE = {
 RADIO = {
     'wifi-fw': (('-', 402240, '88b544951be2bbea9c50177ef8cb86480235301d1015e1e63ac14ddd4360b48a'),),
     'wifi-cal': (('classicrow_7', 1831, '87f76029ea4899fdf42819d473dad524ba968a509c17cff8f040a30c1c942225'),
-                 ('classicna_7', 1831, 'a427484a5bca7ec09e8ce5907b2c0094e48b9e82506afe09697276b3bf5a25df')),
+                 ('classicna_7', 1831, 'a427484a5bca7ec09e8ce5907b2c0094e48b9e82506afe09697276b3bf5a25df'),
+                 ('classicatt_7', 1831, 'dff0ce5c7588bdba39ee49003b4b060e4ac9dc1da57a632f08603a8dd574f1bb'),
+                 ('classicvzw_7', 1831, 'da7c071197c573ff698974e3b3bd8a4333c6992001288cf13dbeecf3ea953133'),
+                 ('classicvzwnc_7', 1831, '04456394b09e2a887ddb8261d203038e254a4ba96afebaa79c3c2295ad4a7067')),
     'bt-patch': (('-', 55295, '99856a92be72df50df6bf67a675073ed1a7eb950de1f2b5ef33fd6635db5d460'),),
     'gpu-pm4p5': (('-', 9220, '096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf'),),
 }
 RADIO_SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
+# The last slot of the firmware area is not a BB10 file: the boot chooser's marker key, which Android
+# needs to answer the chooser's attempt marker (bb10/boot-chooser/README.md, "Card markers"). The
+# key is made on the phone and is a secret of it, so the installer knows no value for it and sends
+# no pin: the phone-side script fills the slot from state/marker.key and answers with a state
+# only. Android copies it from the area into its own data at boot (q20-boot.sh
+# marker-key-import), also after its data was reset.
+KEY_SLOT = 'marker-key'
 
 
 def radio_pins():

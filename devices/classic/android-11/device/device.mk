@@ -117,10 +117,12 @@ endif
 # so every stock lock type stays selectable. The overlay value config_disableLockscreenByDefault
 # used before cannot be overridden that way (LockPatternUtils.isLockScreenDisabled ORs it with the
 # stored value), which is why Swipe could not be chosen. A vendor property file cannot set it:
-# vendor_init may not write default_prop, so it goes to /system/build.prop.
+# vendor_init may not write default_prop, so it goes to /system/etc/prop.default, whose variable in
+# Android 11 is PRODUCT_SYSTEM_DEFAULT_PROPERTIES. (PRODUCT_SYSTEM_PROPERTIES is Android 12's: the
+# build of 11 takes it without a word and drops it.)
 # The standard flavour keeps the stock behaviour (swipe lock after a fresh installation).
 ifeq ($(BB2DROID_FLAVOUR),dev)
-PRODUCT_SYSTEM_PROPERTIES += \
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.lockscreen.disable.default=true
 endif
 
@@ -173,6 +175,19 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.rc \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/ueventd.rc
+
+# Fork: Q20_KEEP_LAYOUT names a folder, relative to the root of the source tree, with system.base_fs and vendor.base_fs:
+# where the files lay in the images of the release before. tools/release/blockmap.py makes both from that release. A file
+# that is in the lists gets the blocks it had, so that the update from within Android brings what changed and not what
+# only moved (docs/update-from-android.md, "Files that stay where they are"). The files in the images are the same with
+# and without it. The build does not notice when the content of the lists changes: run "m installclean" before.
+ifneq ($(Q20_KEEP_LAYOUT),)
+ifneq ($(words $(wildcard $(Q20_KEEP_LAYOUT)/system.base_fs $(Q20_KEEP_LAYOUT)/vendor.base_fs)),2)
+$(error Q20: Q20_KEEP_LAYOUT=$(Q20_KEEP_LAYOUT) must be a folder with system.base_fs and vendor.base_fs (tools/release/blockmap.py makes them))
+endif
+PRODUCT_SYSTEM_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/system.base_fs
+PRODUCT_VENDOR_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/vendor.base_fs
+endif
 
 # The dev flavour's root helpers: every service of the device tree that only the dev flavour starts
 # is defined in this file, and only a dev image gets it. init.classic.rc imports it by name; in a
@@ -238,6 +253,13 @@ PRODUCT_PACKAGES += \
     Q20Keys
 # Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
 # running as android.uid.system so that it can write persist.q20.key.*.
+
+# Fork: an update of Android from within Android, on the internal storage (update/, docs/update-from-android.md).
+# Q20Updater finds or takes a release zip, q20-update (root) prepares it, and BB10 puts it in place at the next restart.
+# The app overrides LineageOS's Updater, which looks for builds that do not exist for this phone.
+PRODUCT_PACKAGES += \
+    q20-update \
+    Q20Updater
 
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
 # LED, battery, audio and radios, in every image of both flavours as /system/system_ext/priv-app/Q20HwTest.
@@ -430,8 +452,8 @@ endif
 # Time limit for HCI start-up (power, patch download, address write). Past the default 2900 ms the
 # Bluetooth process aborts (system/bt hci/src/hci_layer.cc). 8 seconds also covers trials at a low
 # baud rate (at 115200 the download alone takes about 5 seconds).
-# The bluetooth_prop context cannot be written by vendor_init, so the value goes to /system/build.prop.
-PRODUCT_SYSTEM_PROPERTIES += \
+# The bluetooth_prop context cannot be written by vendor_init, so the value goes to /system/etc/prop.default.
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     bluetooth.enable_timeout_ms=8000
 # A2DP: the AOSP default path. The audio HAL service also registers Bluetooth audio HAL 2.1
 # (hardware/interfaces/audio/common/all-versions/default/service/service.cpp) and the stack looks
@@ -548,40 +570,18 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libeffects/data/audio_effects.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_effects.xml
 
 # ---------------------------------------------------------------------------
-# Camera: the torch, or the donor HAL1 stack
+# Camera: the cameras with the torch, the torch alone, or the donor HAL1 stack
 # ---------------------------------------------------------------------------
-# Q20_CAMERA_HAL:
-# torch : camera.q20 (camera/), a camera HAL module that offers one back camera with a flash unit
-#         and no image capture, so that the flashlight tile of Quick Settings switches the kernel's
-#         torch (/sys/class/leds/torch, q20_torch=on of a test kernel). Loaded by the AOSP camera
-#         provider 2.4 (legacy wrapper, instance legacy/0). What it brings in:
-#           HAL      camera.q20 (ro.hardware.camera=q20, camera/camera.prop, added by BoardConfig.mk)
-#           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl, user cameraserver
-#           Node     camera/init.q20.camera.rc (owner of the brightness node), camera/sepolicy/ (its own
-#                    type, write access for the camera HAL alone; added by BoardConfig.mk)
-#           VINTF    manifest_camera.xml (ICameraProvider 2.4 legacy/0), added by BoardConfig.mk
-#           Feature  camera/q20-camera-flash.xml: android.hardware.camera.flash alone, which the tile
-#                    needs; no android.hardware.camera, since nothing takes pictures
-#         Without the node (another kernel, q20_torch=off) the HAL offers no camera and the tile stays
-#         unavailable. Camera apps see a camera that does not open. Default of both flavours since the
-#         release kernel has the torch (kernel patch 0150) and the four boot configurations carry
-#         q20_torch=on; the standard flavour fixes it (flavours.json). Host test: camera/hosttest/.
-# none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
-#         For a dev build for a kernel without the torch: export Q20_CAMERA_HAL=none.
-# donor : dev flavour only, never a default. Qualcomm's HAL1 with the mm-camera daemon, 3A, JPEG and tuning
-#         libraries of the Motorola Moto X 2013 (Android 5.1), fetched at build time and never in this repository
-#         or in a published image: camera/donor/ (README.md there; donor.mk has the chain, fetch-donor.sh the files
-#         and why each is needed, BoardConfigDonor.mk the board side). Needs a test kernel with the camera stack
-#         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
-#         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
-# BoardConfig.mk computes the same default (product and board configuration must agree).
-# camera: dev flavour only, never a default. Upstream's camera HAL3 (meowingwhitey/bb2droid, the 12L
-#         tree's camera/, taken on 2026-12-11; not run on this fork's phone), as camera.q20v4l2 in
-#         camera/v4l2/: rear (S5K3H7 or OV8835, lens) and front (A2030) cameras through the test
-#         kernel's V4L2 capture nodes (kernel patches 0156-0158, 0166, q20_cam=v4l2), raw Bayer
-#         turned into preview, YUV and JPEG on the CPU, a small 3A; the torch as the rear camera's
-#         flash unit and the flashlight tile's torch. Without capture nodes (the release kernel) it
-#         offers the torch-only camera of before. What it brings in:
+# Q20_CAMERA_HAL (BoardConfig.mk computes the same default: product and board configuration must agree):
+# camera: upstream's camera HAL3 (meowingwhitey/bb2droid, the 12L tree's camera/, taken on 2026-12-11),
+#         as camera.q20v4l2 in camera/v4l2/: rear (S5K3H7 or OV8835, lens) and front (A2030) cameras
+#         through the kernel's V4L2 capture nodes (kernel patches 0156-0158, 0166, 0205, q20_cam=v4l2),
+#         raw Bayer turned into preview, YUV and JPEG on the CPU, a small 3A; the torch as the rear
+#         camera's flash unit and the flashlight tile's torch. Without capture nodes (no q20_cam=v4l2 on
+#         the command line, or an older kernel) it offers the torch-only camera of "torch" below.
+#         Default of both flavours since the release kernel has the capture driver (kernel patch 0205)
+#         and the boot configurations carry q20_cam=v4l2,pll2; the standard flavour fixes it
+#         (flavours.json). What it brings in:
 #           HAL      camera.q20v4l2 (ro.hardware.camera=q20v4l2, camera/v4l2/camera.prop, added by
 #                    BoardConfig.mk; gralloc.q20ion gives such an image upstream's YUV buffers)
 #           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl
@@ -591,9 +591,31 @@ PRODUCT_COPY_FILES += \
 #           Features camera/v4l2/q20-camera.xml: camera, camera.any, camera.autofocus, camera.flash,
 #                    camera.front
 #           Media    camera/v4l2/media_profiles_V1_0.xml: camcorder profiles up to 720x480
-#         For a dev build for the test kernel with q20_cam=v4l2: export Q20_CAMERA_HAL=camera.
 #         Host test: camera/v4l2/hosttest/.
-Q20_CAMERA_HAL ?= torch
+# torch : for a dev build for a kernel without the capture driver: export Q20_CAMERA_HAL=torch.
+#         camera.q20 (camera/), a camera HAL module that offers one back camera with a flash unit
+#         and no image capture, so that the flashlight tile of Quick Settings switches the kernel's
+#         torch (/sys/class/leds/torch, q20_torch=on). Loaded by the AOSP camera
+#         provider 2.4 (legacy wrapper, instance legacy/0). What it brings in:
+#           HAL      camera.q20 (ro.hardware.camera=q20, camera/camera.prop, added by BoardConfig.mk)
+#           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl, user cameraserver
+#           Node     camera/init.q20.camera.rc (owner of the brightness node), camera/sepolicy/ (its own
+#                    type, write access for the camera HAL alone; added by BoardConfig.mk)
+#           VINTF    manifest_camera.xml (ICameraProvider 2.4 legacy/0), added by BoardConfig.mk
+#           Feature  camera/q20-camera-flash.xml: android.hardware.camera.flash alone, which the tile
+#                    needs; no android.hardware.camera, since nothing takes pictures
+#         Without the node (another kernel, q20_torch=off) the HAL offers no camera and the tile stays
+#         unavailable. Camera apps see a camera that does not open. Default of both flavours until the
+#         release kernel got the capture driver. Host test: camera/hosttest/.
+# none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
+#         For a dev build for a kernel without the torch: export Q20_CAMERA_HAL=none.
+# donor : dev flavour only, never a default. Qualcomm's HAL1 with the mm-camera daemon, 3A, JPEG and tuning
+#         libraries of the Motorola Moto X 2013 (Android 5.1), fetched at build time and never in this repository
+#         or in a published image: camera/donor/ (README.md there; donor.mk has the chain, fetch-donor.sh the files
+#         and why each is needed, BoardConfigDonor.mk the board side). Needs a test kernel with the camera stack
+#         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
+#         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
+Q20_CAMERA_HAL ?= camera
 ifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)
 $(error Q20: Q20_CAMERA_HAL must be torch, camera, none or donor, not '$(Q20_CAMERA_HAL)')
 endif
@@ -607,9 +629,6 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
 endif
 ifeq ($(Q20_CAMERA_HAL),camera)
-ifneq ($(or $(BB2DROID_FLAVOUR),dev),dev)
-$(error Q20: Q20_CAMERA_HAL=camera is for the dev flavour only: the release kernel has no camera driver)
-endif
 PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-impl \
     android.hardware.camera.provider@2.4-service \
@@ -625,17 +644,20 @@ endif
 # Q20 Camera Test (org.bb2droid.camtest, upstream's): preview of each camera with a rotation
 #   override, stills, the reported orientation, as /vendor/app/Q20CamTest. Its source is
 #   tools/camera-test-app; install-device-tree.sh copies it to camera-test-app/ of this tree and the
-#   build compiles it there, as for Q20HwTest. Only with the HAL3 (Q20_CAMERA_HAL=camera, dev): the
-#   torch-only HAL has no camera for it to show. It asks for its one runtime permission (camera) itself.
-ifeq ($(Q20_CAMERA_HAL),camera)
+#   build compiles it there, as for Q20HwTest. A tool for work on the camera: only in dev images, and
+#   only with the HAL3 (Q20_CAMERA_HAL=camera), because the torch-only HAL has no camera for it to
+#   show. It asks for its one runtime permission (camera) itself.
+ifeq ($(Q20_CAMERA_HAL)-$(or $(BB2DROID_FLAVOUR),dev),camera-dev)
 PRODUCT_PACKAGES += \
     Q20CamTest
 endif
 # Camera app: LineageOS's Snap from the 18.1 tree (packages/apps/Snap, package org.lineageos.snap),
 #   the app that the LineageOS 18.1 HAL1 precedents ship (docs/hardware/camera-sources.md). It
 #   replaces AOSP's Camera2 (LOCAL_OVERRIDES_PACKAGES) and brings its own privileged permission list,
-#   which ro.control_privapp_permissions=enforce needs. Put in before the camera HAL gives frames, at
-#   the user's request (2026-12-09): until then it opens and reports that the camera cannot be used.
+#   which ro.control_privapp_permissions=enforce needs. In the image since 2026-12-09 at the user's
+#   request, with pictures since the capture HAL (2026-12-24). Two changes for this phone: zero shutter
+#   lag is off (overlay/packages/apps/Snap), and Space, Enter and the trackpad take the picture and zoom
+#   (packages_apps_Snap-q20-shutter-and-zoom-keys.patch in android/lineage-18.1/series.txt).
 PRODUCT_PACKAGES += \
     Snap
 

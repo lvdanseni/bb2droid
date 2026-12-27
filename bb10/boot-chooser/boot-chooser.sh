@@ -38,6 +38,8 @@
 #   deleted) -> with boot_dialog=0 (the default) the flow ends here: BB10 stays, no dialog, no lock wait, no preflight,
 #   and nothing starts Android (not auto=1, not default=android, not a next-boot marker that says android). Android is
 #   then started only by `go` or by the app's go request.
+#   Before that, with either boot_dialog: when Android was turned off (its power-off request in marker.img, storage=emmc),
+#   BB10 turns the phone off after a dialog with a countdown, once no cable is plugged in (power_off).
 #   With boot_dialog=1: lock state (navigator/state isDeviceLocked: wait while locked, or with locked_ok=1 go on behind
 #   the lock screen; never proceed automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card
 #   signature or, with storage=emmc, the map of the image files, battery) -> chooser as a BB10 system dialog -> done if
@@ -432,6 +434,8 @@ att_undo() { [ "$ATT_ON" = 1 ] || return 0; put_fails "$ATT_FB"; rm -f "$S/attem
 
 # ---------------------------------------------------------------- running tools (with a time limit)
 # run_tool <seconds> <name> <command...>: output goes to $S/out.<name> (OUTF), exit code to RC (137 on timeout).
+#   RT_TICK, when set, is called every second meanwhile.
+RT_TICK=
 run_tool() {
 	rt_tmo=$1; OUTF=$S/out.$2; shift 2
 	rm -f "$S/.rc" "$S/.pid" "$OUTF"
@@ -447,6 +451,7 @@ run_tool() {
 	while [ ! -s "$S/.rc" ] && [ $rt_w -lt $rt_tmo ]; do
 		$SLEEP 1
 		rt_w=$((rt_w + 1))
+		[ -n "$RT_TICK" ] && $RT_TICK
 	done
 	if [ -s "$S/.rc" ]; then
 		RC=$(cat "$S/.rc")
@@ -615,6 +620,7 @@ ui_fail() {
 	*"internal storage changed"*) UF_CAUSE="The map of Android's files on the internal storage changed."; UF_DO="Run the installer again from the computer." ;;
 	*"internal storage"*) UF_CAUSE="Android's files on the internal storage failed their check."; UF_DO="Run the installer again from the computer." ;;
 	*"storage setting"*) UF_CAUSE="The storage setting is not valid."; UF_DO="Run the installer again from the computer." ;;
+	*"update of Android"*) UF_CAUSE="An update of Android is not finished."; UF_DO="Restart BB10 to go on with it." ;;
 	*ancel*) UF_CAUSE="The switch was cancelled."; UF_DO="BB10 stays on." ;;
 	*"handoff folder"* | *"sticky bit"*) UF_CAUSE="A system folder (/var/rootdata) is not protected."; UF_DO="As root, run: chmod +t /var/rootdata" ;;
 	*"SD card"*) UF_CAUSE="The Android SD card was not found."; UF_DO="Insert the Android card and try again." ;;
@@ -831,6 +837,12 @@ try_marker() {
 #               a while. Counts as success when the previous attempt reached the launch
 #     sector 2  "b2dnext v1 bbos n=<nonce> t=<sha256("<K>:next-bbos:<nonce>")>": written by Android's "Restart to BB10" right
 #               before the restart. This boot stays on BB10
+#               or "b2dnext v1 off up=<s> n=<nonce> t=<sha256("<K>:next-off:<s>:<nonce>")>": written when Android shuts
+#               down, <s> seconds after Linux started. Linux cannot switch the phone off (its power off is a reset into
+#               BB10), so this boot turns it off (power_off)
+#               or "b2dnext v1 update up=<s> plan=<sha256> len=<bytes> n=<nonce> t=<sha256("<K>:next-update:<s>:<plan>:
+#               <len>:<nonce>")>" (one line): Android left an update, whose plan is in this file from sector 64 on
+#     sector 3  "b2dhave v1 ...": written by the installer, read by Android (installer/phone/emmc.sh marker have)
 #   Android makes a new nonce for each marker. BB10 never writes the file: its map and the installer's header stay as they are,
 #   and nothing needs to reach the eMMC before a handoff. A marker counts once: its nonce goes to state/marker.seen (ok=,
 #   next=), and a marker whose nonce is recorded there is an old one. Only a process that can write the file can leave a
@@ -860,7 +872,21 @@ em_marker() {
 	return 0
 }
 em_ok_marker() { em_marker ok "b2dok v1" 1; }
-em_next_marker() { em_marker next-bbos "b2dnext v1 bbos" 2; }
+# MS_NEXT = what the line of sector 2 asks for: off (MS_UP = its up=), update (MS_PLAN, MS_LEN = the plan's SHA-256 and
+#   length), or bbos (also for a line that is none of them)
+em_next_marker() {
+	MS_NEXT=bbos; MS_UP=; MS_PLAN=; MS_LEN=
+	em_slot 2
+	case $MSLOT in
+	"b2dnext v1 off up="*)
+		MS_NEXT=off; MS_UP=$(field "$MSLOT" up=)
+		em_marker "next-off:$MS_UP" "b2dnext v1 off up=$MS_UP" 2 ;;
+	"b2dnext v1 update up="*)
+		MS_NEXT=update; MS_UP=$(field "$MSLOT" up=); MS_PLAN=$(field "$MSLOT" plan=); MS_LEN=$(field "$MSLOT" len=)
+		em_marker "next-update:$MS_UP:$MS_PLAN:$MS_LEN" "b2dnext v1 update up=$MS_UP plan=$MS_PLAN len=$MS_LEN" 2 ;;
+	*) em_marker next-bbos "b2dnext v1 bbos" 2 ;;
+	esac
+}
 # record a marker's nonce as used (ok=, next=)
 em_seen() {
 	{ awk -v k="$1" 'index($0, k "=") != 1' "$MSEEN" 2>/dev/null; print -r - "$1=$2"; } > "$MSEEN.new" && mv -f "$MSEEN.new" "$MSEEN"
@@ -1110,7 +1136,7 @@ recheck() {
 #   The card markers count only with storage=sd: otherwise there is no card, and the card is neither read nor written.
 #   storage=emmc with the marker file: its "started fine" marker (sector 1) in place of B2DOK.TXT, when it is new and valid.
 eval_prev() {
-	QUICK=0; PREV_NOTE=none
+	QUICK=0; PREV_NOTE=none; PREV_STAGE=; PREV_LAUNCH=
 	ep_ok=0
 	ep_okm=
 	ep_em=none
@@ -1123,8 +1149,8 @@ eval_prev() {
 		esac
 	fi
 	if [ -f "$S/attempt" ]; then
-		ep_st=$(kv "$S/attempt" stage)
-		ep_le=$(kv "$S/attempt" launch_epoch)
+		ep_st=$(kv "$S/attempt" stage); PREV_STAGE=$ep_st
+		ep_le=$(kv "$S/attempt" launch_epoch); PREV_LAUNCH=$ep_le
 		ep_fb=$(kv "$S/attempt" fails_before)
 		ep_n=$(kv "$S/attempt" nonce)
 		if [ -n "$ep_okm" ]; then
@@ -1186,7 +1212,8 @@ eval_prev() {
 	sync
 	FAILS=$(get_fails)
 }
-# card B2DNEXT.TXT (the "next time" left by Android). Read and deleted (once only). NEXT=bbos|android|empty
+# card B2DNEXT.TXT (the "next time" left by Android). Read and deleted (once only). NEXT=bbos|android|off|update|empty (off
+#   and update: only from the internal storage)
 read_next() {
 	NEXT=; NEXT_SRC=B2DNEXT.TXT=bbos
 	[ "$STORAGE" = sd ] && read_next_file
@@ -1197,15 +1224,41 @@ read_next() {
 	fi
 	if [ "$STORAGE" = sd ]; then say "card marker B2DNEXT.TXT: ${NEXT:-(none or rejected)}"; else say "card markers not used (storage=$STORAGE: no card)"; fi
 }
-# the "next boot" marker of the internal storage (sector 2 of marker.img): bbos, used once (its nonce is recorded)
+# the "next boot" marker of the internal storage (sector 2 of marker.img): bbos, off or update, used once (its nonce is recorded)
+# A power-off request that counted at every boot would leave a phone that cannot be used, so two things that do not depend on
+#   each other keep it to one boot: its nonce must read back as recorded, and this boot must follow a launch of Android (the
+#   attempt record, which eval_prev has moved away by now).
+# An old request does not count either: BB10 may go off before the chooser reads it (an empty battery), and the phone would
+#   then turn itself off when it is next switched on. Its age is by BB10's clock alone: now - the launch - Android's uptime.
+#   Without a usable time (or with a clock set back) it counts, and the dialog's countdown is there for the user
+POWER_OFF_FRESH_S=900
 read_next_emmc() {
 	em_next_marker
 	case $MS_ST in
-	new) NEXT=bbos; NEXT_SRC="Restart to BB10 in Android, marker on the internal storage" ;;
+	new)
+		NEXT=$MS_NEXT; NEXT_SRC="Restart to BB10 in Android, marker on the internal storage"
+		[ "$NEXT" = off ] && NEXT_SRC="power off in Android, marker on the internal storage"
+		[ "$NEXT" = update ] && NEXT_SRC="update left by Android, marker on the internal storage"
+		;;
 	old) say "internal storage marker (next boot): already used" ;;
 	bad) say "internal storage marker (next boot) rejected: $MS_WHY" ;;
 	esac
 	case $MS_ST in new | bad) [ -n "$MS_N" ] && em_seen next "$MS_N" ;; esac
+	if [ "$NEXT" = off ]; then
+		if [ "$(kv "$MSEEN" next)" != "$MS_N" ]; then
+			NEXT=; say "power-off request ignored: it could not be recorded as used"
+		elif [ "$PREV_STAGE" != launch ]; then
+			NEXT=; say "power-off request ignored: this start of BB10 does not follow a start of Android (stage=${PREV_STAGE:-none})"
+		else
+			ro_now=$(epoch); ro_age=
+			if is_epoch "$MS_UP" && is_epoch "$PREV_LAUNCH" && is_epoch "$ro_now"; then ro_age=$((ro_now - PREV_LAUNCH - MS_UP)); fi
+			if [ -n "$ro_age" ] && [ "$ro_age" -gt $POWER_OFF_FRESH_S ]; then
+				NEXT=; say "power-off request ignored: Android was turned off ${ro_age} s ago"
+			else
+				say "power-off request: Android was turned off ${ro_age:-(time unknown)} s ago"
+			fi
+		fi
+	fi
 	say "internal storage marker (next boot): ${NEXT:-none}"
 }
 read_next_file() {
@@ -1727,6 +1780,7 @@ launch() {
 android_path() {
 	rm -f "$S/.sdpid" "$S/.wdpid"
 	att_begin
+	up_open && abort_android "an update of Android is not finished ($UP_ST)"
 	say "Android path begin: fails $ATT_FB -> $((ATT_FB + 1)), armed=$ARMED"
 	if [ "$FL_ON" != 1 ]; then
 		fl_begin boot; fl_step check
@@ -1886,18 +1940,354 @@ devmode_up() {
 	return 0
 }
 
+# start.sh, after an installation that was cut short: the off file is there and nothing else of the chooser runs, but the
+# computer has to come in once more to finish it
+do_devmode() {
+	base_ok || { say "devmode: security check failed: $SEC_WHY"; exit 1; }
+	load_cfg
+	[ "$DEVMODE_ON" = 1 ] && say "devmode_on=1: an installation is not finished, Development Mode for the installer"
+	devmode_up
+}
+
 # ---------------------------------------------------------------- restart
 # A clean BB10 restart: coreServices2's shutdown service serves the server object services/power/shutdown/control (owner
 # root, 0660 plus ACLs). Its command shutdown takes reason (text, required), initiator, shutdownType (0 = reboot, 1 = power
 # off, 2 = warm restart; read from coreServices2), showDialog and fast; it runs /base/scripts/shutdown.sh like the power menu.
+shut_send() { # shutdownType id reason
+	sync
+	print -r - "msg::shutdown${NL}id::$2${NL}dat:json:{\"reason\":\"$3\",\"initiator\":\"bb2droid\",\"shutdownType\":$1}" >> "$SHUTC" 2>/dev/null
+}
 # Refused while an Android flow runs (the PMIC watchdog may be paused, the attempt record half written).
 do_restart() {
 	if alive "$S/run.pid"; then say "restart refused: an Android flow is running (pid $(pid_of "$S/run.pid")); cancel it first"; return 1; fi
 	[ -e "$SHUTC" ] || { say "restart: $SHUTC is missing"; return 1; }
-	sync
 	say "restart: asking BB10 for a clean restart (coreServices2 shutdown, shutdownType 0 = reboot)"
-	print -r - "msg::shutdown${NL}id::bb2droid_restart${NL}dat:json:{\"reason\":\"bb2droid restart\",\"initiator\":\"bb2droid\",\"shutdownType\":0}" >> "$SHUTC" 2>/dev/null || { say "restart: could not write to $SHUTC"; return 1; }
+	shut_send 0 bb2droid_restart "bb2droid restart" || { say "restart: could not write to $SHUTC"; return 1; }
 	return 0
+}
+
+# ---------------------------------------------------------------- power off asked in Android
+# Android was turned off (by its power menu, an empty battery or a high temperature) and the kernel's reset brought BB10 up:
+#   BB10 turns the phone off, whatever boot_dialog and auto say and without waiting for the unlock.
+# shutdownType 1 on a phone (2026-12-24): BB10 is down in about 20 s. Without a cable the phone then stays off; with a USB cable
+#   plugged in it starts again by itself after a few seconds. A phone that is off starts when a cable is plugged in.
+# The autostart hook's start count stays as it is (launch deletes it): should a phone turn itself off at every start after all,
+#   the hook stops starting this chain after the third
+POWER_OFF_S=10
+POWER_OFF_UNPLUGGED_S=3
+POWER_OFF_WAIT_S=120
+# A cable that gives power is plugged in: ChargerInfo of the battery object. Read on a phone: PLUGGED with a cable (battery full)
+#   and NONE without; CHARGING and BAD (a weak charger) are from bps/battery.h. Anything else counts as no cable
+charger_on() { CHG=$(pps_get "$BATT" ChargerInfo); case $CHG in PLUGGED | CHARGING | BAD) return 0 ;; esac; return 1; }
+# The dialog, for whoever has the phone in hand. 0 = turn it off (time over, the button, or no dialog possible), 1 = it stays on.
+#   PO_HOW = how. "Keep it on" is the highlighted (Enter) button.
+# With a cable plugged in the phone would start again as soon as it is off, and go on to Android with auto=1. So the countdown
+#   starts only when the cable has been out for POWER_OFF_UNPLUGGED_S, however long that takes. The dialog that says so is not
+#   updated: nothing in it changes, and the wait can last a night.
+# A dialog that goes away while the phone is unlocked was closed by the user, and the phone stays on. When the phone got locked
+#   it was not the user: the wait goes on, and the dialog is shown again after the unlock (at most 20 dialogs in all).
+#   The back key gives no answer of its own: it is noticed by the updates of the countdown, and not in the dialog about the cable
+power_off_ask() {
+	PO_HOW=timeout
+	po_left=$POWER_OFF_S; po_on=0; po_fb=0; po_plug=0; po_out=0; po_back=0; po_n=0
+	po_key=; [ "$SKIPKEY" = bid_minus ] && po_key="\nHold Volume Down to keep it on."
+	[ "$SKIPKEY" = bid_plus ] && po_key="\nHold Volume Up to keep it on."
+	po_text() {
+		if [ $po_plug = 1 ]; then
+			print -r - "Android was turned off. With the cable plugged in the phone would start again, so it turns off when you unplug it.$po_key"
+		else
+			print -r - "Android was turned off. The phone turns off in ${po_left} s.$po_key"
+		fi
+	}
+	po_show() {
+		if [ $po_plug = 1 ]; then po_btn=$(j_buttons "stay=Keep it on"); else po_btn=$(j_buttons "stay=Keep it on" "off=Turn off now"); fi
+		po_on=0; po_back=0; po_n=$((po_n + 1))
+		dlg_newid chooser_off; po_id=$DLG_ID
+		dlg_show "$po_id" AlertDialog "$(j_alert "Turning off" "$(po_text)" "$po_btn" 0 "")" && po_on=1
+	}
+	po_turn() { # the cable was plugged in or unplugged: the other dialog
+		say "power off: $1"
+		[ $po_on = 1 ] && dlg_cancel "$po_id"
+		po_left=$POWER_OFF_S; po_show
+	}
+	if charger_on; then po_plug=1; say "power off: a cable is plugged in ($CHG), waiting until it is unplugged"; fi
+	po_show
+	while [ "$po_left" -gt 0 ]; do
+		if [ $po_on = 1 ] && dlg_poll; then
+			# this button counts from the dialog before the last change of the cable too
+			if [ "$DR_CTX" = stay ]; then PO_HOW=button; return 1; fi
+			# "not found" names the dialog only in its text, and may be about the one cancelled at the last change of the cable
+			po_re=$DR_ID; case $DR_ERR in *"with id: "*) [ -n "$po_re" ] || po_re=${DR_ERR##*: } ;; esac
+			if [ -z "$po_re" ] || [ "$po_re" = "$po_id" ]; then
+				if [ "$DR_CTX" = off ]; then
+					PO_HOW=button; return 0
+				elif [ "$DR_GONE" = 1 ]; then
+					# the lock state may change just after the dialog has gone
+					$SLEEP 2; lock_now
+					case $LOCK in
+					screenLocked | passwordLocked) po_on=0; po_back=1; say "power-off dialog gone with the phone locked ($LOCK), going on without it" ;;
+					*) PO_HOW=closed; return 1 ;;
+					esac
+				elif [ -n "$DR_ERR" ] && [ "$DR_RES" = show ] && [ $po_fb = 0 ] && [ "$DLG_SHAPE" = full ]; then
+					say "power-off dialog error reply -> showing again in the plain shape: $DR_ERR"
+					DLG_SHAPE=plain; po_fb=1
+					po_show
+				fi
+			fi
+		fi
+		if key_down; then PO_HOW=key; break; fi
+		if [ -f "$S/cancel" ]; then rm -f "$S/cancel"; PO_HOW=cancel-file; break; fi
+		if disabled; then PO_HOW=off-file; break; fi
+		$SLEEP 1
+		if charger_on; then
+			po_out=0
+			[ $po_plug = 1 ] || { po_plug=1; po_turn "a cable was plugged in ($CHG), waiting until it is unplugged"; }
+		elif [ $po_plug = 1 ]; then
+			po_out=$((po_out + 1))
+			[ $po_out -lt $POWER_OFF_UNPLUGGED_S ] || { po_plug=0; po_out=0; po_turn "the cable was unplugged (${CHG:-no charger state})"; }
+		else
+			po_left=$((po_left - 1))
+			[ $po_on = 1 ] && [ "$po_left" -gt 0 ] && dlg_update "$po_id" "{\"messageText\":\"$(po_text)\"}"
+		fi
+		if [ $po_back = 1 ] && [ $po_n -lt 20 ]; then lock_now; [ "$LOCK" = notLocked ] && po_show; fi
+	done
+	[ $po_on = 1 ] && dlg_cancel "$po_id"
+	[ "$PO_HOW" = timeout ]
+}
+power_off() {
+	say "power off asked in Android: reset cause codes (latest first): $(reset_codes)"
+	if ! power_off_ask; then
+		result "bbos: Android was turned off, the phone kept on ($PO_HOW)"
+		toast "The phone stays on, with BB10."
+		finish 6
+	fi
+	# written before the command: BB10 ends this process on its way down
+	result "off: Android was turned off, BB10 turns the phone off ($PO_HOW)"
+	say "power off: asking BB10 to turn the phone off (coreServices2 shutdown, shutdownType 1 = power off)"
+	if [ -e "$SHUTC" ] && shut_send 1 bb2droid_poweroff "bb2droid power off"; then
+		po_w=0
+		while [ $po_w -lt $POWER_OFF_WAIT_S ]; do $SLEEP 1; po_w=$((po_w + 1)); done
+		say "power off: BB10 still runs $POWER_OFF_WAIT_S s after the command"
+	else
+		say "power off: could not write to $SHUTC"
+	fi
+	result "bbos: BB10 did not turn the phone off"
+	toast "BB10 did not turn the phone off. Hold the power key to do it."
+	finish 6
+}
+
+# ---------------------------------------------------------------- an update left by Android (fork)
+# docs/update-from-android.md. Android cannot replace the system it runs from, and need not: every start of the phone goes
+#   through BB10. Android checks a release, puts what changes into its own user data, leaves the plan in marker.img and the
+#   marker "update" with the plan's SHA-256, and restarts. This start of BB10 takes the plan with data/emmc-update and runs the
+#   worker that comes with the new release (installer/phone/update.sh; it lists the states), then the new boot chooser goes on
+#   with this start, to Android.
+# update/ (0700 root) holds what is needed to go on after an update was cut short: its copies of the tools stay as they are
+#   while the installed ones are replaced. No way leads to Android from a state in between (up_open).
+UPD=$A/update
+EUP=$DATA/emmc-update
+UPF="plan common.sh update.sh emmc-update sha256-file emmc-map emmc.map"
+UPDATE_MAX_S=3600
+UPDATE_BATTERY=20
+UPDATE_ASK_S=60
+UP_GO=0
+UP_AGAIN=0
+UP_LOCK=
+up_load() { UP_ST=; [ -f "$UPD/state" ] && sec_dir "$UPD" && UP_ST=$(kv "$UPD/state" state); return 0; }
+up_open() { up_load; case $UP_ST in write | place | undo-write | undo-place) return 0 ;; esac; return 1; }
+# a new request (MS_PLAN, MS_LEN of the marker): the plan, the worker and copies of the installed tools into update/. The images
+#   and the installation are not touched. UP_WHY on failure
+up_take() {
+	UP_WHY=
+	sum_ok || { UP_WHY=$SUM_WHY; return 1; }
+	for ut_f in emmc-update emmc-map; do
+		vf $ut_f "$DATA/$ut_f" || { UP_WHY="tool check failed: $VF_WHY"; return 1; }
+		"$PT" -t "$DATA/$ut_f" > /dev/null 2>&1 || { UP_WHY="tool $ut_f is not trusted (pathtrust)"; return 1; }
+	done
+	vf emmc.map "$EMAPF" || { UP_WHY="installed map check failed: $VF_WHY"; return 1; }
+	rm -rf "$UPD" "$A/stage"
+	mkdir "$UPD" "$A/stage" && chmod 700 "$UPD" "$A/stage" && sec_dir "$UPD" && sec_dir "$A/stage" || { UP_WHY="could not make the folders of the update"; return 1; }
+	run_tool 60 emmc-update "$EUP" plan "$MS_LEN" "$MS_PLAN" "$A/stage/plan"
+	[ "$RC" = 0 ] || { show_out; UP_WHY="the plan could not be read (exit $RC)"; return 1; }
+	for ut_f in common.sh update.sh; do
+		run_tool 60 emmc-update "$EUP" extract "$A/stage/plan" $ut_f "$A/stage/$ut_f"
+		[ "$RC" = 0 ] || { show_out; UP_WHY="$ut_f of the new release could not be read (exit $RC)"; return 1; }
+	done
+	mv -f "$A/stage/plan" "$A/stage/common.sh" "$A/stage/update.sh" "$UPD/" && cp "$EUP" "$SUM" "$EMAP" "$EMAPF" "$UPD/" \
+		&& for ut_f in $UPF; do print -r - "$ut_f=$(sum_of "$UPD/$ut_f")"; done > "$UPD/sums" || { UP_WHY="no space for the update"; return 1; }
+	rm -rf "$A/stage"
+	awk '$1 == "from" { print "from=" $2 } $1 == "to" { print "to=" $2; exit } END { print "state=ready" }' "$UPD/plan" > "$UPD/state.new" \
+		&& mv -f "$UPD/state.new" "$UPD/state" || { UP_WHY="no space for the update"; return 1; }
+	sync
+}
+# the files up_take left, as it left them
+up_files_ok() {
+	for uf_f in $UPF; do [ -f "$UPD/$uf_f" ] && [ "$(sum_of "$UPD/$uf_f")" = "$(kv "$UPD/sums" "$uf_f")" ] || return 1; done
+}
+up_feed() { cat "$UPD/common.sh" "$UPD/update.sh" | sh -s "$1" $$; }
+
+# The dialog while the worker runs: what it does and how far it is, from the last lines of its output. "Hide" and the back key
+#   only close it. When it went away because the phone got locked it is shown again after the unlock.
+up_text() {
+	awk -v v="$UP_TO" -v u="$UP_OP" '
+		$1 == "UPDATE" && $2 == "phase" { n = $3; m = $4; $1 = ""; $2 = ""; $3 = ""; $4 = ""; sub(/^ +/, ""); gsub(/[^A-Za-z0-9 ._-]/, ""); s = $0; d = "" }
+		$1 == "EMMCUPDATE" && $2 == "progress" && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ { d = ": " $4 " of " $5 " MB" }
+		END {
+			printf "%s", (u == "undo" ? "BB10 is putting Android " v " back." : "BB10 is updating Android to " v ".")
+			if (s != "") printf "\\nStep %s of %s: %s%s", n, m, s, d
+			printf "\\nDo not turn the phone off. Android starts afterwards."
+		}' "$OUTF" 2>/dev/null
+}
+up_show() {
+	UP_TXT=$(up_text); UP_SHOWS=$((UP_SHOWS + 1)); UP_AWAY=0; UP_ON=0
+	dlg_newid chooser_update; UP_ID=$DLG_ID
+	dlg_show "$UP_ID" AlertDialog "$(j_alert "Android update" "$UP_TXT" "$(j_buttons "hide=Hide")" 0 "")" && UP_ON=1
+}
+up_tick() {
+	UP_TICKS=$((UP_TICKS + 1))
+	if [ $UP_ON = 1 ] && dlg_poll && { [ -z "$DR_ID" ] || [ "$DR_ID" = "$UP_ID" ]; }; then
+		if [ -n "$DR_CTX" ]; then UP_ON=0
+		elif [ "$DR_GONE" = 1 ]; then UP_ON=0; UP_AWAY=1
+		fi
+	fi
+	[ $((UP_TICKS % 3)) = 0 ] || return 0
+	if [ $UP_AWAY != 0 ]; then
+		lock_now
+		case $UP_AWAY:$LOCK in
+		1:screenLocked | 1:passwordLocked) UP_AWAY=2 ;;		# it was the lock
+		1:*) UP_AWAY=0 ;;					# it was the user
+		2:notLocked) [ $UP_SHOWS -lt 20 ] && up_show ;;
+		esac
+	fi
+	# somebody follows it: the screen stays on (seen on a phone: with a wake every 28 s it was dark for 7 s of each)
+	[ $UP_ON = 1 ] && wake
+	ut_t=$(up_text)
+	[ "$ut_t" = "$UP_TXT" ] && return 0
+	UP_TXT=$ut_t
+	[ $UP_ON = 1 ] && dlg_update "$UP_ID" "{\"messageText\":\"$UP_TXT\"}"
+	return 0
+}
+# a low battery without a charger: wait for one. The phone may start with an almost empty battery when it is plugged in
+up_battery() {
+	ub_p=$(batt_pct)
+	[ -n "$ub_p" ] && [ "$ub_p" -lt $UPDATE_BATTERY ] && ! charger_on || return 0
+	say "update: battery at ${ub_p}% and no charger, waiting for one"
+	dlg_newid chooser_update; ub_i=$DLG_ID
+	dlg_show "$ub_i" AlertDialog "$(j_alert "Android update" "The battery is at ${ub_p}%. Connect the charger: BB10 then goes on with the update of Android." "$(j_buttons "hide=Hide")" 0 "")"
+	while [ "$ub_p" -lt $UPDATE_BATTERY ] && ! charger_on; do
+		$SLEEP 5
+		ub_v=$(batt_pct); [ -n "$ub_v" ] && ub_p=$ub_v
+	done
+	dlg_cancel "$ub_i"
+}
+# The worker: run (also for an update that was cut short) or undo. Does not come back when something was changed: it either hands
+#   over to the installed boot chooser, for the rest of this start, or stops on BB10. Comes back when nothing was changed (UP_WHY).
+#   A run that says it cannot be done is followed by undo, so that there is an Android to start. One that was cut short or that
+#   gave no answer in time is not: the worker may still be writing
+up_work() {
+	UP_OP=$1; up_load; UP_WHY=
+	[ -n "$UP_LOCK" ] || { lock_now; UP_LOCK=$LOCK; }
+	UP_TO=$(kv "$UPD/state" to); [ "$UP_OP" = undo ] && UP_TO=$(kv "$UPD/state" from)
+	case $UP_TO in "" | *[!A-Za-z0-9._-]*) UP_TO="(unknown)" ;; esac
+	say "==== update: $UP_OP, Android $(kv "$UPD/state" from) -> $(kv "$UPD/state" to), state $UP_ST"
+	up_battery
+	if up_files_ok; then
+		OUTF=$S/out.update; : > "$OUTF"
+		UP_TICKS=0; UP_SHOWS=0; up_show
+		RT_TICK=up_tick; run_tool $UPDATE_MAX_S update up_feed "$UP_OP"; RT_TICK=
+		[ $UP_ON = 1 ] && dlg_cancel "$UP_ID"
+		show_out
+		UP_WHY=$(awk '$1 == "UPDATE" && index($2, "result=") == 1 { v = $0 } END { print v }' "$OUTF" 2>/dev/null)
+		UP_WHY=$(s_clean "${UP_WHY:-no answer, exit $RC}")
+	else
+		UP_WHY="the files in update/ are not as they were left"
+	fi
+	up_load
+	case $UP_OP:$UP_ST in
+	run:trial | undo:undone)
+		say "update: done, the boot chooser of Android $UP_TO goes on with this start"
+		put_fails 0; rm -f "$S/attempt" "$S/attempt.prev"
+		result "update: Android $UP_TO is in place ($UP_OP)"
+		[ "$UP_OP" = undo ] && rm -rf "$UPD"
+		print -r - "$BOOT $UP_LOCK" > "$S/update.go"
+		sync
+		[ "$EBG" = 1 ] && emmc_bg_wait
+		dlg_close
+		rm -f "$S/run.pid"
+		exec sh "$SELF" boot
+		;;
+	esac
+	say "update: $UP_WHY (state ${UP_ST:-none})"
+	up_open || return 0
+	case $UP_OP:$UP_WHY in
+	"run:UPDATE result=fail"*)
+		if [ -f "$UPD/undo.plan" ] && [ -f "$UPD/old/sums" ]; then up_work undo; return 0; fi ;;
+	esac
+	result "bbos: the update of Android is not finished ($UP_WHY)"
+	dlg_info "The update of Android to $UP_TO is not finished, so Android can't start.\nRestart BB10 to go on with it. If that does not help, run the installer on the computer." "Android update"
+	finish 300 "$INFO_ID"
+}
+# Which release Android runs after an update is known only by its started-fine marker. When BB10 comes back from the first start
+#   without one it starts Android once more by itself, whatever the settings say about failed starts: nobody may be there, and
+#   the way back needs a second failure. That one can still be stopped like any start. After two starts without the marker the
+#   release that was there before can be put back, as long as its parts are still in Android's user data
+up_trial() {
+	ua_to=$(kv "$UPD/state" to); ua_from=$(kv "$UPD/state" from)
+	case $PREV_NOTE in android-ok*) say "update: Android $ua_to has started fine"; rm -rf "$UPD"; return 0 ;; esac
+	say "update: Android $ua_to is on trial (fails=$FAILS)"
+	if [ "$FAILS" = 1 ] && [ "$PREV_NOTE" != none ] && [ -z "$NEXT" ]; then
+		UP_GO=1; UP_AGAIN=1; NEXT=android
+		say "update: one start without the started-fine marker, once more"
+		toast "Android $ua_to did not start. BB10 tries it once more."
+		return 0
+	fi
+	[ "$FAILS" -ge 2 ] && [ ! -f "$UPD/no-way-back" ] || return 0
+	# nobody can answer behind the lock screen: wait for the unlock, and go on without an answer after unlock_wait_s
+	ua_w=0; lock_now
+	case $LOCK in screenLocked | passwordLocked) say "update: locked ($LOCK), waiting for the unlock, ${UNLOCK_WAIT_S} s at most" ;; esac
+	while [ $ua_w -lt "$UNLOCK_WAIT_S" ]; do
+		case $LOCK in screenLocked | passwordLocked) ;; *) break ;; esac
+		$SLEEP 3; ua_w=$((ua_w + 3)); lock_now
+	done
+	ASK_TMO=$UPDATE_ASK_S
+	dlg_ask chooser_undo "Android $ua_to does not start" "Android was started twice after the update and did not come up. BB10 can put $ua_from back. Your apps and files stay.\nIf you don't choose, it does so in ${UPDATE_ASK_S} s." "$(j_buttons "undo=Put it back" "keep=Not now")" 0
+	case $ASK_HOW:$ASK_CTX:$LOCK in button:keep:* | closed:*:notLocked) say "update: the way back was not wanted ($ASK_HOW)"; return 0 ;; esac
+	up_work undo
+	: > "$UPD/no-way-back"; sync
+	dlg_info "Android $ua_from can't be put back here: its parts are gone.\nRun the installer on the computer." "Android update"
+	dlg_hold 60 "$INFO_ID"
+}
+# in the boot flow: go on with an update that was cut short, judge one on trial, take a new one. UP_GO=1: on to Android in this
+#   start (UP_AGAIN=1: for the second time).
+#   update.go ("<BootTime> <lock state when the work began>") is what up_work leaves for the boot chooser it hands over to. When
+#   the phone was unlocked at that moment, a lock screen that came up during the work does not stop this start (as with locked_ok=1)
+update_boot() {
+	if [ -f "$S/update.go" ]; then
+		ub_b=; ub_l=
+		read -r ub_b ub_l < "$S/update.go"
+		rm -f "$S/update.go"
+		if [ "$ub_b" = "$BOOT" ]; then
+			UP_GO=1; NEXT=android
+			[ "$ub_l" = notLocked ] && LOCKED_OK=1
+			say "update: on to Android (the phone was $ub_l when the work began)"
+		fi
+	fi
+	[ "$STORAGE" = emmc ] || return 0
+	up_load
+	case $UP_ST in
+	write | place) up_work run ;;
+	undo-write | undo-place) up_work undo ;;
+	trial) [ "$NEXT" = update ] || up_trial ;;		# with a new request that Android was up
+	undone) rm -rf "$UPD" ;;
+	ready) [ "$NEXT" = update ] || up_work run ;;
+	esac
+	if [ "$NEXT" = update ]; then up_take && up_work run; elif [ "$UP_ST" != ready ]; then return 0; fi
+	# nothing was changed: Android is as it was, and goes on
+	say "update: not put in place: $UP_WHY"
+	rm -rf "$UPD" "$A/stage"
+	NEXT=android; UP_GO=1
+	dlg_info "The update of Android was not put in place. Android stays as it is.\nDetails are in boot.log." "Android update"
+	dlg_hold 15 "$INFO_ID"
 }
 
 # ---------------------------------------------------------------- off signal and run lock
@@ -1924,7 +2314,7 @@ do_boot() {
 	# the preflight's map of the internal storage is made meanwhile (emmc_bg_start); emmc-map only reads, it never writes to a device
 	[ "$STORAGE" = emmc ] && [ "$BOOT_DIALOG" = 1 ] && emmc_bg_start
 	devmode_up
-	if [ "$SETTLE_S" -gt 0 ]; then
+	if [ "$SETTLE_S" -gt 0 ] && [ ! -f "$S/update.go" ]; then
 		say "settle ${SETTLE_S} s (meanwhile 'sh .../boot-chooser.sh disable' turns it off)"
 		$SLEEP "$SETTLE_S"
 	fi
@@ -1933,9 +2323,12 @@ do_boot() {
 	eval_prev
 	say "fails=$FAILS quick=$QUICK prev=$PREV_NOTE"
 	read_next
+	[ "$NEXT" = off ] && power_off
+	update_boot
 	# boot_dialog=0 (the default): this boot is BB10 and ends here. Nothing below runs, so no setting (auto, default,
-	# countdown, skip_key, unlock_wait_s, ask_timeout, boot_app) and no card marker can start Android at boot
-	if [ "$BOOT_DIALOG" = 0 ]; then
+	# countdown, skip_key, unlock_wait_s, ask_timeout, boot_app) and no card marker can start Android at boot. Only an
+	# update asked for in Android goes on to Android whatever it says: the user was there
+	if [ "$BOOT_DIALOG" = 0 ] && [ "$UP_GO" = 0 ]; then
 		result "bbos: no chooser at boot (boot_dialog=0)"
 		say "boot_dialog=0: BB10 without the chooser (Android is started from the app or with go)"
 		finish 0
@@ -1975,7 +2368,7 @@ do_boot() {
 	[ -n "$DEFAULT_BAD" ] && WHY="the default in the settings file is not valid"
 	[ "$NEXT" = android ] && { DEFAULT=android; AUTO=1; WHY=; }
 	if [ "$FAILS" -ge "$MAX_FAILS" ]; then AUTO=0; WHY="the last ${FAILS} Android attempts were not confirmed"; fi
-	[ "$QUICK" = 1 ] && { AUTO=0; WHY="the last Android attempt came back to BB10 early"; }
+	[ "$QUICK" = 1 ] && [ $UP_AGAIN = 0 ] && { AUTO=0; WHY="the last Android attempt came back to BB10 early"; }
 	bpct=$(batt_pct)
 	[ -n "$bpct" ] || say "battery level unreadable ($BATT): the battery check is skipped"
 	if [ -n "$bpct" ] && [ "$bpct" -lt "$MIN_BATTERY" ]; then AUTO=0; WHY="battery is at ${bpct}%"; fi
@@ -2043,6 +2436,7 @@ do_go() { # $1 = app: after Start Android on the app screen (a process detached 
 		[ -n "$bpct" ] && [ "$bpct" -lt "$MIN_BATTERY" ] && go_fail "battery ${bpct}% is below ${MIN_BATTERY}%"
 		fl_log "Phone unlocked, battery ${bpct:-?}%"
 	fi
+	up_open && go_fail "an update of Android is not finished ($UP_ST)"
 	tools_ok || go_fail "$TOOLS_WHY"
 	fl_log "Switch tools verified (sha256, trusted)"
 	bundle_ok || go_fail "$BUNDLE_WHY"
@@ -2114,11 +2508,14 @@ do_status() {
 			if em_head_ok; then ds_h=ok; else ds_h="differs from state/marker.key (Android's markers will be refused: run the installer again)"; fi
 			em_ok_marker; ds_o=$MS_ST; [ "$MS_ST" = bad ] && ds_o="bad ($MS_WHY)"
 			em_next_marker; ds_n=$MS_ST; [ "$MS_ST" = bad ] && ds_n="bad ($MS_WHY)"
-			say "markers: marker.img header $ds_h; started fine: $ds_o; next boot BB10: $ds_n (new = not used yet)"
+			ds_w="next boot BB10"; [ "$MS_NEXT" = off ] && ds_w="power-off request"; [ "$MS_NEXT" = update ] && ds_w="update"
+			say "markers: marker.img header $ds_h; started fine: $ds_o; $ds_w: $ds_n (new = not used yet)"
 		fi
 	elif [ "$STORAGE" != sd ]; then say "card marker key: not used (storage=$STORAGE)"
 		[ "$STORAGE" = emmc ] && say "markers: none (the installed map has no marker.img; the installer makes it)"
 	elif mk_key; then say "card marker key: present (state/marker.key)"; else say "card marker key: missing (token markers are not accepted)"; fi
+	up_load
+	[ -n "$UP_ST" ] && say "update from Android: $UP_ST (Android $(kv "$UPD/state" from) -> $(kv "$UPD/state" to))"
 	if rundir_safe; then say "run folder (tzwdt state): OK"; else say "run folder (tzwdt state): $SEC_WHY - as it is, the Android path stops at the export"; fi
 	MK=
 	lock_now; say "lock: $LOCK (isDeviceLocked=${LOCK_RAW:-none})"
@@ -2329,6 +2726,7 @@ st_info() {
 	elif [ "$STORAGE" != sd ] && [ "$STORAGE" != emmc ]; then si_r=0; si_w="The storage setting is not valid. Run the installer again from the computer."
 	elif [ "$si_m" = missing ]; then si_r=0; si_w="Android's files on the internal storage are missing. Run the installer again from the computer."
 	elif [ "$si_m" = changed ]; then si_r=0; si_w="The map of Android's files on the internal storage changed. Run the installer again from the computer."
+	elif up_open; then si_r=0; si_w="An update of Android is not finished. Restart BB10 to go on with it."
 	elif [ $si_f != ok ]; then si_r=0; si_w="/var/rootdata is not protected. As root: chmod +t /var/rootdata"
 	elif [ -n "$si_b" ] && [ "$si_b" -lt "$MIN_BATTERY" ]; then si_r=0; si_w="Battery is at ${si_b}%. Charge it to ${MIN_BATTERY}% or more."
 	fi
@@ -2378,6 +2776,9 @@ req_choose() {
 	say "serve: boot choice from the app screen: $1"
 }
 do_serve() {
+	# Fork: a shell of BB10 that ends by SIGTERM sends the signal on to its whole process group (seen on a phone): the flow and
+	# the autostart hook's ten-minute check, started by start.sh as well. With a trap it just ends
+	trap "exit 0" TERM
 	base_ok || { say "serve: security check failed: $SEC_WHY"; exit 1; }
 	disabled && { say "serve: disable file present, not starting"; exit 0; }
 	alive "$S/serve.pid" && { say "serve: already running (pid $(pid_of "$S/serve.pid"))"; exit 0; }
@@ -2419,6 +2820,7 @@ case $cmd in
 boot) do_boot ;;
 serve) do_serve ;;
 hook-confirm) do_hook_confirm ;;
+devmode) do_devmode ;;
 go) do_go "$@" ;;
 status) do_status ;;
 probe) do_probe ;;

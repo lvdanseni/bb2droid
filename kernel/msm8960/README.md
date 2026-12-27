@@ -42,14 +42,25 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
-| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
+| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Upstream's phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
-| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); run on this fork's phone on 2026-12-15 with a development boot configuration and the test kernel (a SIM loaded, LTE registration, `rmnet0` up with an IP address) |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
+
+The Krait clock switch (`CONFIG_Q20_CPUFREQ_MUX`, `q20_cpufreq=`) and the slower polls with the screen off
+(`CONFIG_Q20_SCREENOFF`, `q20_screenoff=`) are in both Android configurations since patch 0203, and BB10's
+real-time clock (`CONFIG_Q20_RTC`, `q20_rtc=`) since patch 0201; all three are off without their words.
+So are the cameras, in both since patch 0205: their power file (`CONFIG_Q20_CAMERA_POWER`) and upstream's
+capture driver (`CONFIG_Q20_CAMERA_CAPTURE`), `q20_cam=`.
+
+Neither Android configuration has virtual terminals (`CONFIG_VT`) or a framebuffer console since patch 0210. With them
+every key of the keyboard also went to `/dev/console`, where Android's `init` keeps a shell on debuggable builds (user
+`shell`, no password): a line typed anywhere on the phone was run as a command, with the screen locked as well. Seen on a
+phone on 2026-12-25. Kernel messages go to the RAM console, which has no terminal behind it, so opening `/dev/console` now
+fails (`ENODEV`) and `init` switches that service off; the log then has `unable to open an initial console` once. The boot
+picture is `q20_fb`'s own and never was a console.
 
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
 (`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
@@ -58,7 +69,7 @@ without the chip timer, a charge at 100 % with no failure. On that run the super
 charge again about every 40 s on the full battery; patch 0152 adds a rest after an end of charge
 (`mach/q20_charge_rest.h`, host test `charge-rest-test.py`): on the phone on 2026-12-11, 1 start
 in 1919 s on a full battery, where there had been 10 in 405 s. The release
-kernel has not been booted on a phone.
+kernel with both has run on a phone since 2026-12-11.
 
 `CONFIG_Q20_IDLE` (WFI in the idle loop after a check of the SPMs, `q20_idle=`, patch 0131) is in
 both Android configurations since 2026-12-09, and the screen-off idle set is too since fork patch
@@ -76,13 +87,11 @@ phone.
 Patches 0154-0178 are upstream's work of 2026-12-09 to 2026-12-11 (its patches 0108, the standby
 half of 0109, 0111-0113 and 0115-0134), taken into this series on 2026-12-11 with upstream's
 `From:` lines: standby while blanked, camera capture, the modem and the voice of calls. They have
-run on upstream's phone, as the sections below say. Standby while blanked, camera capture and the
-voice of calls have not run on this fork's; the modem has, on 2026-12-15, with the development
-boot configurations and the test kernel: a SIM loaded, LTE registration, and `rmnet0` up with an
-IP address and answered pings. They are in the test configuration only. Patch 0179 is this fork's:
-it keeps the voice code of patch 0169 out of the release kernel, which has sound here and not
-upstream. The release kernel built from patches 0001-0179 has the symbols of the one built from
-0001-0153 (checked with System.map on 2026-12-11).
+run on upstream's phone, as the sections below say, and of this fork's phone only camera capture
+has; the others are in the test configuration only. Patch 0179 is this fork's: it keeps the voice code of patch 0169 out of the
+release kernel, which has sound here and not upstream. The release kernel built from patches
+0001-0179 has the symbols of the one built from 0001-0153 (checked with System.map on
+2026-12-11).
 
 ### Finding the audio codec (both Android configurations)
 
@@ -90,7 +99,7 @@ Sound is in both Android configurations since fork patch 0148 (2026-12-10): `CON
 (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) and `CONFIG_Q20_AUDIO_PLAY`
 (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`). Until then they were test aids. On a phone
 the speaker and the handset microphone ran with the test kernel (2026-12-08 and since); the release
-kernel has not been booted on a phone.
+kernel has run on a phone since 2026-12-11.
 
 `CONFIG_Q20_AUDIO_PROBE` (`arch/arm/mach-msm/board-q20-audio.c`) is the first step towards
 sound: it only finds the WCD9310 codec over SLIMbus and reads its identification. By itself it
@@ -356,7 +365,7 @@ suspend, reboot and power off, and on a fault or a failed check while lit. `/pro
 registers again, `echo chiptimer` lights the torch once without re-triggers so that the chip's
 timer must end it.
 
-### Camera power and sensor ID probe (test configuration)
+### Camera power and sensor ID probe (both Android configurations; run on this fork's phone since 2026-12-09)
 
 `CONFIG_Q20_CAMERA_POWER` (`arch/arm/mach-msm/board-q20-campower.c`, patches 0121-0122) is the first
 step towards the cameras: it powers one camera the way BB10 does, reads the sensor's identification
@@ -399,12 +408,14 @@ again (no write). The tables `q20_cam_up_rear`, `q20_cam_up_front`, `q20_cam_dow
 `q20_cam_down_front` at the top of the file are where order and delays change; `check-image.py`
 checks the pin, RPM and I2C tables (item 8c).
 
-### Camera capture (test configuration, from upstream, not run on this fork's phone)
+### Camera capture (both Android configurations, from upstream; run on this fork's phone since 2026-12-24)
 
 `CONFIG_Q20_CAMERA_CAPTURE` (`arch/arm/mach-msm/board-q20-camera-capture.c`, patches 0156-0158)
 takes raw 10-bit Bayer frames from the rear camera (S5K3H7 or OV8835, picked by the ID read at
 power-up) and the front A2030 through CSIPHY, CSID, ISPIF RDI0 and a VFE32 write master into
-memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/media`.
+memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/media`. In the test configuration only
+until patch 0205; what the pictures of this fork's phone are like is in
+[docs/hardware/camera.md](../../docs/hardware/camera.md).
 
 | `q20_cam=` | What happens |
 |---|---|
@@ -416,8 +427,11 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 Power comes from the probe's tables (patch 0121, `board-q20-campower.c`) through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
 registers and values of BB10's tables of the fitted sensor (init, modes, stream on/off, colour bars)
-and, at runtime, only the exposure, gain and lens registers BB10 writes at runtime, inside BB10's
-ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The SoC side: the camera clocks (found
+and, at runtime, only the exposure, gain, frame length and lens registers BB10 writes at runtime, inside BB10's
+ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The frame length is the mode's, and an exposure is clamped
+to it, unless the client sets `V4L2_CID_EXPOSURE_AUTO_PRIORITY` (patch 0206): then an exposure longer than the mode's
+frame makes the frame longer, up to 250 ms, as BB10 does in low light. Without it the rear preview, whose frames last
+16.6 ms, stayed dark in a room lit by a lamp. The SoC side: the camera clocks (found
 off as BB10 leaves them, written back as found afterwards), the VFE footswitch as
 `footswitch-8x60.c` does it, CSIPHY and CSID with BB10's register values, ISPIF and the VFE as the
 vendor VFE32 code sets up an RDI0 dump, and SCTLR.M of the VFE SMMU's context banks when found on.
@@ -444,7 +458,26 @@ phase, so normally nothing is sent.
 Buffers come from the default CMA area (`cma=`; 16 MiB unless the command line asks for more),
 cached, at most 40 MiB together. Patch 0147 (upstream's 0114, in both configurations) removes the extra unlock of
 `cma_mutex` after the allocation loop of `dma_alloc_from_contiguous()`, which let two CMA
-allocations run at once; it changes the release kernel. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+allocations run at once; it changes the release kernel. Freed blocks are kept for 10 s (at most 6)
+and given to the next allocation of the same size, so that a HAL that starts the same stream again
+and again takes its buffers from the CMA area once (patch 0197, upstream 0152): on upstream's phone a loop of ten
+such starts a second had ended with the Normal zone's free counter at 0 while its free lists held 563 MB.
+Patch 0207 corrects what loses the count. A pageblock has three bits for its type and one that lets compaction skip it,
+and `set_pageblock_skip()` also cleared the lowest type bit of the block after it. `alloc_contig_range()` marks the
+blocks it has isolated, so in a range over two blocks or more the second one was not isolated any more: the allocation
+failed at once, or the block's 4 MB stayed on the isolate list and the next allocation took them out of the counter
+again. On this fork's phone the second full-size picture got no buffers, and 24 starts had cost 128 MB of the counter
+(2026-12-24, before the patch); with it, after more than 100 starts, none of it is missing. Both corrections are Linux's
+own of 2012 and 2013, which this kernel had taken the change without: [627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6) (3.7) and
+[6815bf3f233e](https://github.com/torvalds/linux/commit/6815bf3f233e0b10c99a758497d5d236063b010b) (3.13).
+Patch 0208 keeps KSM's pages out of the area. Linux 3.4 never moves a page that KSM shares between processes, so one of
+them in the middle of the area blocks every buffer around it. After 10 hours on this fork's phone 23 to 30 of 954 shared
+pages stood there, no range of 8 MB was free of them, and the HAL took its photos from the preview, with a quarter of the
+pixels (2026-12-25). With the pages separated again the next four photos were whole.
+Patch 0209 gives the OV8835 a fourth mode, 1640x1232 at 30 frames per second: binned like 1640x926, with the rows of
+3280x2464. BB10 has no such mode. A 4:3 preview then shows what an 8 MP photo takes; from 1640x926 it would lack a quarter
+of the height. The other three modes, and the S5K3H7, are as before.
+A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
 
@@ -471,11 +504,35 @@ The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-fram
 the host and `tools/camera-probe/raw2png.py` makes a PNG.
 
 
-### Krait clock switch (both Android configurations)
+### BB10's real-time clock (both Android configurations; run on this fork's phone on 2026-12-24)
 
-`CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patch 0123) moves both cores
-between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2
-(756 MHz), with each core's clock multiplexer alone. No cpufreq driver is registered.
+The board starts no pm8xxx MFD core, so `rtc-pm8xxx.c` cannot bind. `CONFIG_Q20_RTC`
+(`arch/arm/mach-msm/board-q20-rtc.c`, patch 0201) reads the PM8922's clock over the SSBI bus: control 0x11D (bit 7: it
+runs) and the seconds in 0x123 to 0x126, each byte by itself and the whole twice. BB10 keeps it in UTC (lvdanseni's fork
+read it on a phone on 2026-12-15, and it was right).
+
+| `q20_rtc=` | What happens |
+|---|---|
+| `off` (default) | nothing is read |
+| `on` | `/dev/rtc0`; `CONFIG_RTC_HCTOSYS` sets the system clock from it at boot |
+
+There is no operation that sets the clock and no alarm: BB10 finds its clock as it left it, and Android logs that it
+could not set the hardware clock.
+
+### Touch: the controller's jitter filter (both Android configurations; run on this fork's phone on 2026-12-24)
+
+Patch 0200 writes byte 8 of the F12 control 11 register of the S2716 to 4 after the controller is set up and after each
+reset it reports. BB10's `libmtouch` writes 1 there. `/sys/devices/platform/q20-touch/f12_jitter` reads and sets it, 0 to
+255; 0 switches the filter off. Measured on the phone of vietsman's fork (one 5 s hold per value, what is left after the
+slow drift is taken out): 0 1.04 px, 1 0.66 to 0.91 px, 4 0.00 to 0.37 px, 8 0.00 px, at the same report rate. How much
+it slows a fast drag was not measured.
+
+### Krait clock switch (both Android configurations; `idle` run on this fork's phone on 2026-12-24)
+
+`CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patches 0123, 0202, 0204) moves both cores
+between the clock BB10 left (each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2, with each core's clock multiplexer
+alone. No cpufreq driver is registered. BB10 changes its clocks with the load, so the clock it leaves differs from one
+handoff to the next: 1512 MHz at 1150 mV was measured first, 1242 MHz at 1100 mV on 2026-12-24.
 
 | `q20_cpufreq=` | What happens |
 |---|---|
@@ -486,32 +543,24 @@ between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), 
 itself (`smp_call_function_single`), with the writes of `acpuclock-krait.c`'s
 `set_sec_clk_src()` and `set_pri_clk_src()` to its L2CPMR (L2 indirect `0x4501`, `0x5501`): once
 per core the secondary mux to AUX (`AUX_CLK_SEL` is already 3, PLL8) with SECCLKAGD around it,
-then the primary mux (0 PLL8, 1 HFPLL, 2 HFPLL/2); 1512 and 756 MHz pass through 384 MHz. Every
-write is read back; a field that differs puts the core back on the HFPLL and no switch is made
-until the next boot. Before every switch, read only: AUX_CLK_SEL 3 and HFPLL MODE 7, L `0x38` on
-both cores, SAW2 VCTL `0xa4` (1150 mV) or more, and PLL8 running before a move onto it. No
-voltage, HFPLL, L2, RPM, SPM or PLL vote is written: in this phone's fast PVS column 384 MHz needs
-850 mV and 756 MHz 975 mV, so the core runs above its table voltage, and BB10 itself parks a core
-on PLL8 at its present voltage on every clock change. `udelay`, `sched_clock` and the clock
-events run from the TMR block (DGT, GPT), not from the CPU clock, so the watchdog pets and the
+then the primary mux (0 PLL8, 1 HFPLL, 2 HFPLL/2). 1512 and 756 are the names of the HFPLL and of HFPLL/2, whatever
+they run at, and between them the core passes through 384 MHz. Every write is read back; when a field differs, every
+core goes back to its HFPLL and no switch is made until the next boot. Before every switch, read only: AUX_CLK_SEL 3,
+HFPLL MODE 7, L and SAW2 VCTL of both cores as they were at boot, the voltage 950 mV (`0x94`) or more, and PLL8 running
+before a move onto it. No voltage, HFPLL, L2, RPM, SPM or PLL vote is written: 384 MHz needs 950 mV in the slowest PVS
+column of `acpuclock-8960.c` (850 mV in this phone's), and the way back leads to the clock and the voltage BB10 had
+together. BB10 itself parks a core on PLL8 at its present voltage on every clock change. `udelay`, `sched_clock` and the
+clock events run from the TMR block (DGT, GPT), not from the CPU clock, so the watchdog pets and the
 idle loop keep their times. `cat` shows each core's mux state and clock, the checks, the switch
-counts, the time at each clock and the last switches; a reboot puts the cores back on 1512 MHz.
+counts, the time at each clock and the last switches; a reboot puts the cores back on their HFPLLs.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
-While the screen is off (patch 0188, armed by the same `on`, with no boot word of its own): the
-signal the screen-off polls run on - the backlight reaching 0 and leaving it - drops both cores to
-384 MHz and brings them back to the clock the screen-off found (1512 MHz, or what a manual write
-chose), through `q20_cf_screen()` of `board-q20-cpufreq.c`. The switch is the one
-`/proc/q20_cpufreq` makes, checks included: AUX_CLK_SEL 3 and HFPLL MODE 7, L `0x38` on both
-cores, SAW2 VCTL `0xa4` or more and PLL8 running read first, every field read back, and a failed
-check parks the core on the HFPLL for good instead of switching. A manual write while the screen
-is off still works, and waking the screen puts the remembered clock back. The screen-off key hold
-of the polls (5 s of normal polling after a key while blanked) does not raise the clock: a letter
-key does not light the screen, and 384 MHz reads keys fine. On a phone with the test kernel on
-2026-12-12 (patch ff95932) both cores ran at 384 MHz while blanked and went back with the screen;
-the release kernel has not been booted with the word.
+`idle` on this fork's phone, 2026-12-24: 26 blanks of 1 to 150 s in 17 minutes, 144 switches, none refused or failed, the
+cores 85 % of that time at 384 MHz. From the power key to the backlight it takes 490 to 580 ms (5 tries), against 230 to
+270 ms when the cores are put back on their HFPLLs before the key: Android gets the screen ready at 384 MHz, because the
+clock comes back only with the backlight. What it saves was not measured.
 
-### Slower polls while the screen is blanked (both Android configurations)
+### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the
 board drivers' polls while the panel backlight is at 0, the screen-off signal the kernel already
@@ -527,8 +576,7 @@ take no signal from a framebuffer blank, and no panel command and no rail is tou
 The AP, PMIC and TrustZone watchdog pets are not changed, and nothing in the file touches hardware.
 The drivers call the hooks of `mach/q20_screenoff.h` on the lines that held the intervals; without
 the option the hooks are macros that give back the old expressions and the header declares
-nothing, so those drivers compile to the same code and the release kernel stays byte for byte the
-same. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
+nothing, so those drivers compile to the same code. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
 
@@ -600,8 +648,9 @@ writes or PIL:
 | `dataearly` | `data`, with the BAM taken over at arch_initcall, so the A2 stops writing into the buffers QNX had posted (now Linux memory) a few seconds after the handoff instead of at the first `up`, and the takeover is minutes apart from the first uplink frame |
 
 Patch 0163 reserves, at boot and read only, the downlink buffers QNX left posted on pipe 5 and its
-descriptor FIFO (`q20_a2_map_io()` in `q20_map_io()`, before the page allocator runs); the takeover
-is refused unless that succeeded. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
+descriptor FIFO (since patch 0216 `q20_a2_init_early()` in `q20_init_early()`, before the page
+allocator runs); the takeover is refused unless that succeeded, and for the FIFO that the BAM names.
+Since patch 0211 every kernel does that at every boot, see "What BB10 leaves running" below. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
 send, restricts the TLVs of the requests that change state, ties client IDs to the open file that
 obtained them (the kernel releases leftovers at the last close), reads every ring index once, keeps
 `/dev/mem` out of shared memory, the APCS IPC page and the A2 BAM while `q20_modem` is not `off`,
@@ -889,9 +938,10 @@ current); the empty page-table command kgsl sends before every submission on thi
 pages allocated, zeroed and flushed per allocation without a pool (an allocation trace during
 app start); the bus fraction `io_fraction` (unused without a bus driver).
 
-### GPU busy at the handoff (both Android configurations, not run on a phone yet)
+### GPU busy at the handoff (both Android configurations; the smmu step ran on this fork's phone on 2026-12-24)
 
-BB10 normally stops the GPU's clock before the handoff. Once a phone was handed over with the
+BB10 stops the GPU's clock when it has nothing to draw, but the handoff can come in the middle of a
+frame (3 of 7 recorded starts of this fork's phone). Once a phone was handed over with the
 GPU drawing: `GFX3D_CC 0x80ff08a5` (branch on) in the `found:` line, `FSR 0x4000000a` in context
 0 of the GPU's SMMU (a fault with the access stalled: QNX's driver, like `msm_iommu.c`, makes a
 faulting access wait until `RESUME` is written) and `RBBM_STATUS 0x80050110` instead of the idle
@@ -925,13 +975,111 @@ Lines to look for (`q20: gpu:` in the kernel log):
 `/proc/q20_gpu` has the same in its `smmu:` line (`fsr_found`, `fsr_now`, `faults_cleared`,
 `rbbm_status`, `reset_again`) and the writes in its write list.
 
-**Not known**: whether the terminated access and the second reset bring the GPU back to `0x110`.
-The state came up once in 17 recorded kernel logs and nothing here makes it at will. If the
-"does not get idle" line appears, its register values say what to try next (a soft reset through
-`RBBM_SOFT_RESET`, the reset of the GPU's bus port).
+Seen at work on this fork's phone on 2026-12-24, in the first start of a candidate of 0.3.6: `FSR 0x4000000a`
+in context 0, as in the two starts of 0.2.2 that had ended without a picture, `cleared and terminated 4 time(s)`,
+`RBBM_STATUS 0x80010110 -> 0x00000110 0 ms after a second core reset`, and Android drew with the GPU.
+
+**A GPU handed over at work** (patch 0212). Until it stalls, a GPU that BB10 left drawing follows commands and page
+tables in memory Linux has already taken, and the chain above looks at it only after 8 s. `q20_gpu_quiet()` runs in
+`q20_map_io()`, before any page has been given out, whatever `q20_gpu=` says. With the GPU's domain and core clock on it
+reads `RBBM_STATUS` until the GPU is idle, at most 200,000 times. One that does not get there has the micro engine of its
+command processor halted (`CP_ME_CNTL` b28) and is read as many times again, until the pipeline and the memory hub have
+nothing left. A stopped GPU is left alone. Nothing is put into reset and no clock is touched: a master that is reset with
+accesses on their way leaves them open in the fabric, and Qualcomm's `footswitch-8x60.c` halts the GPU's port there
+first, which goes through the RPM. The line is `q20: gpu: at the handoff: ...`, and `handoff:` in `/proc/q20_gpu`.
+`handoff-quiet-test.py` runs this function and the one of 0213 against a model of the registers, and the search of 0216
+against made-up memory.
+
+**No GPU at all**: when the chain ends with an error, `/dev/kgsl-3d0` does not appear, and Android 11 draws in software
+for that start (`q20-boot.sh firmware-import`, `vendor.q20.gfx.fallback=1`). `q20_gpu=probe` gives that state at will.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
+
+### What BB10 leaves running (both Android configurations, patches 0211-0213 and 0216)
+
+The handoff stops BB10's processors, not the parts of the chip that work on their own. Three of them go on using memory
+that BB10 had given them and that is Linux's from then on. The kernel deals with each before the page allocator gives the
+first page out: with the GPU and the USB controller in `q20_map_io()`, with the modem in `q20_init_early()`.
+
+| Part | What it would write | What the kernel does | Line in the log |
+|---|---|---|---|
+| Modem (A2 BAM) | with a SIM and a data connection, each packet from the network, into the next of 32 buffers of 2 KiB BB10 left posted, and its descriptor into QNX's queue | `q20_a2_init_early()` (`board-q20-a2-reserve.c`) looks for the queue in memory and reserves it and the buffers still posted in it, page by page. It only reads, and only memory. Pages in the area for contiguous buffers are taken out of that area for good once it is set up (`dma_contiguous_take_out()`) | `q20: a2: QNX's downlink queue at the handoff (pipe 5): ...` and, for the second part, `... taken out of the area for contiguous buffers ...` |
+| GPU | what BB10 was drawing | `q20_gpu_quiet()` waits until it has finished, see above | `q20: gpu: at the handoff: ...` |
+| USB controller | with a cable to a computer, what the computer goes on sending to BB10's USB network | `q20_usb_quiet()` clears the controller's run bit; `msm_otg` resets it 0.8 s later, as before. Without a cable BB10 has stopped the controller's core clock, and it is left alone | `q20: usb: at the handoff: ...` |
+
+**A register of a block that is asleep never answers.** The processor that reads it stands still until the watchdog resets
+the phone, a minute after the handoff, and BB10 starts again. Patch 0211 asked the A2 BAM where the queue is when the
+modem's SMSM word showed the A2 powered, but that word shows it at all times. On 2026-12-25 the A2 answered with a computer
+on the cable and never without one: five starts of 0.3.9 and of its last candidate ended there, and so did BB10 itself when
+it read the same register, with the bus clock (DFAB) at 27 MHz and at 64 MHz. Every start tried before that release had the
+cable. Since 0216 the kernel knows the queue by its look: a page that begins with 128 descriptors, at least 32 of them used,
+each with a buffer at a multiple of 2 KiB and either posted by QNX (2048 bytes, no flag) or written back by the BAM (a flag
+and a length). In the breadcrumb page the stages 0x28, 0x29 and 0x30 are around the checks of `q20_map_io()`, and 0x32 comes
+after the search, so a boot that ends in one of them says in which.
+
+The first was in the test kernel alone, and only with `q20_modem=` other than `off` (patch 0163): with a SIM whose data
+connection was up when Android started, every release up to 0.3.8 could have memory overwritten without a word. Nobody has
+reported it; the phone of this fork has no SIM.
+
+### From one process to the next (both Android configurations, patches 0214 and 0215)
+
+Two mistakes in `arch/arm/mm/context.c` and `proc-v7-2level.S` that this source tree had before the project began. Every
+process has a number of 8 bits, its ASID, and the TLB keeps translations by that number.
+
+- **0214.** A switch set the number of the next process while `TTBR0` still had the tables of the last one. The processor
+  looks up pages on its own account at any time, and what it read in that moment stayed as a page of the next process. The
+  tree had one half of each of two methods. Now `TTBR0` goes to the tables of `TTBR1` first, which have no user pages.
+- **0215.** After 255 processes the numbers are used again. A process that a core is still running keeps its number, but
+  only once: at the second time it could get another one while a thread on the other core went on with the old number and no
+  longer heard what its process unmapped. Now it keeps the number until that core has switched. Each core also empties its
+  branch predictor when it empties its TLB.
+
+The code follows Linux: "ARM: Use TTBR1 instead of reserved context ID" (`3c5f7e7b4a03`), "ARM: 7661/1: mm: perform explicit
+branch predictor maintenance when required" (`89c7e4b8bbb3`) and "ARM: 8465/1: mm: keep reserved ASIDs in sync with mm after
+multiple rollovers" (`40ee068ec09b`), all by Will Deacon, and "ARM: 7767/1: let the ASID allocator handle suspended
+animation" (`ae120d9edfe9`) by Marc Zyngier.
+
+`asid-switch-test.py` runs this code of a built kernel and finds both in a kernel of the series up to 0213. On the phone neither
+could be made to happen (2026-12-25). With the old order, also with the moment between the two writes made longer, processes
+with different pages at the same addresses gave each other the core 5.7 million times, and none found a page of another one.
+And a thread saw all 456 changes that its process made to a page it was reading, with 50 to 600 new processes before each
+change; in 164 of them it had its core to itself. They are corrected because they are wrong, not because a fault was traced
+to them.
+
+### Trackpad: arrow keys or a pointer (both Android configurations)
+
+Patch 0196 (upstream 0151) gives the trackpad (`q20_tpad=on`, `arch/arm/mach-msm/board-q20-input.c`) two modes, after the
+keyboard driver of the Zinwa Q25, which carries the same keyboard and trackpad part. No new command-line
+switch and no new configuration option.
+
+| Mode | What leaves the kernel |
+|---|---|
+| `keys` (default) | The motion is added up per axis. When the sum on one axis is more than the threshold (26 counts), one press and release of `KEY_UP`, `KEY_DOWN`, `KEY_LEFT` or `KEY_RIGHT` leaves on the input device `q20-trackpad-keys`, and both sums start again at 0 (also after 300 ms without motion). One key per report of the sensor at most. Nothing leaves on the pointer device |
+| `mouse` | `REL_X` and `REL_Y` on `BlackBerry Classic Trackpad`, as before the patch. While the special key `click` has its default action, the click leaves as `BTN_LEFT` of that device, and as `BTN_RIGHT` with Alt held, instead of key 352 of the keypad |
+
+26 is the Q25 driver's number. There a controller of the keyboard part sits between the sensor and the
+driver; what it does to the counts is not known, and neither is the resolution BB10 leaves the Classic's
+sensor at. So the threshold is a starting point, to be set on a phone.
+
+Seen on a phone on 2026-12-18: the device `q20-trackpad-keys` registers, and `mode` and `threshold` take
+the values written to them at boot and afterwards. How far a finger moves for one key has not been
+measured; the keys were exercised by injecting key events. Mouse mode, `flick` and `guard_ms` have not
+been tried with a finger.
+
+Files of `/sys/devices/platform/q20-trackpad/` (root only to write):
+
+| File | Values |
+|---|---|
+| `mode` | `keys` or `mouse`; takes effect with the next report. At boot: the word `keys` or `mouse` of `q20_tpad=` |
+| `threshold` | 4 to 255, default 26. At boot: the word `thr<n>` of `q20_tpad=` (`q20_tpad=on,thr40`) |
+| `flick` | `<n> [<ms>]`, default `0 70` (off). In keys mode, n (2 to 10) steps up or down, each at most ms (20 to 500) after the one before, send one `KEY_PAGEUP` or `KEY_PAGEDOWN` in place of the n-th step; the rest of that run is dropped and the next page key waits 350 ms. Steps to the side are never changed |
+| `guard_ms` | 0 (off) to 1000, default 150. A contact that starts in the bottom 15 % of the touch screen at most that long after the trackpad sent a key or a motion report is not reported, to its end: a thumb on the trackpad brushes the lower edge of the screen |
+| `info` | a third line with the mode, the threshold and the counters (steps, page keys, touches held back) |
+
+On the Android side the device tree has a key layout and a device configuration for `q20-trackpad-keys`,
+`cursor.mode = pointer` for the pointer device, and `/vendor/bin/q20-keys.sh trackpad`, which writes the four
+files from the properties `persist.q20.trackpad.*`.
 
 ## Build
 
@@ -1096,7 +1244,9 @@ None of these needs the phone.
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
+| `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, a USB controller without its clocks, and that no reset and no clock register is written. And `board-q20-a2-reserve.c` (0216) against made-up memory: the queue read on a phone, queues stopped at other places, pages that only look like one, whose the pages are, and that no register is read; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
+| `python3 asid-switch-test.py [-v] [out dir]` | the switch from one process to the next in a built kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator beside a model of the TLB and the branch predictor, in which the processor looks up every page it may after each register write: no process finds a page of another one, or one that is gone, also after its number has been used again. A kernel without patches 0214 and 0215 fails it. Ten scenarios side by side, half a minute (needs the `unicorn` Python package) |
 | `python3 gesture-initcall-test.py [out dir]` | the camera core's gesture initcall of a built test kernel (default `out/q20_android_test_defconfig`), run under the Unicorn emulator with no camera server, as a boot without `q20_cam=stack` runs it: it must return 0, touch no unmapped address and leave no pointer to the subdevice it frees. Written after the panic of 2026-12-10 (patch 0149); a kernel without that patch fails it at the instruction where the phone died |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
 | `initramfs/test/sim-init.py` | the `/init` of the test initramfs, run with the real busybox inside the build image against fake sysfs files; the command is at the top of the file |
@@ -1105,8 +1255,8 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py` and `smp-entry-test.py` read kernel files that exist only
-in the series; `series_files.py` rebuilds them from `patches/` into
+`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py`, `handoff-quiet-test.py` and
+`smp-entry-test.py` read kernel files that exist only in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
 ## Files

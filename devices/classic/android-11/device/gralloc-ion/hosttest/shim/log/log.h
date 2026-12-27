@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
 /*
  * Host shim for <log/log.h>: ALOG* go to stderr, off unless BB2_VERBOSE is set.
  * Only what gralloc.cpp uses. The real <log/log.h> does not exist in a

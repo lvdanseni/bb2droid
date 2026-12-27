@@ -294,9 +294,13 @@ static bool q20_camera_usage(int usage)
  * ro.hardware.camera=q20v4l2). There IMPLEMENTATION_DEFINED is RGBA_8888 for every buffer, as
  * upstream's gralloc gives it, and the YUV formats get the layouts below. Every other image (the
  * torch-only HAL, the donor's HAL1 of Q20_CAMERA_HAL=donor, no camera HAL) keeps the msm8960
- * layouts of q20_size() and the camera remapping of gralloc_alloc(); a YCbCr_420_888 buffer
- * asked for by the CPU (SW usage, the decoders' HW_TEXTURE hint) is served too, as YV12 with
- * the layout below, and lock_ycbcr() reports it.
+ * layouts of q20_size() and the camera remapping of gralloc_alloc().
+ *
+ * In every image, also the one with the HAL3, the YUV buffers that are drawn or shown and that the
+ * camera does not write are those of the software video decoders (q20_decoder_usage()): Codec2 asks
+ * for YV12, or for YCbCr_420_888, which becomes YV12, and maps them with lock_ycbcr(). The msm8960
+ * layout of YV12 is Android's, the one of q20_yuv.h, so lock_ycbcr() serves every image. While it
+ * refused, every video decoded to a black picture.
  *
  * The camera HAL (camera.q20) writes YUV_420_888 outputs with the CPU, and the
  * apps that read them (ImageReader, the camera service's preview callbacks)
@@ -306,9 +310,9 @@ static bool q20_camera_usage(int usage)
  *       the old camera API copies w * h * 3 / 2 bytes of preview callback.
  *   YV12  Android's definition: Y stride ALIGN(w, 16), chroma stride
  *       ALIGN(y stride / 2, 16), V plane before U.
- * Any GPU, composer, framebuffer or video-encoder usage is refused for them
- * (-EINVAL, as before): the Adreno 225 driver has not been shown to import
- * YUV buffers of this gralloc, so video and display paths stay as they were.
+ * With that HAL any GPU, composer, framebuffer or video-encoder usage is refused for them
+ * (-EINVAL, as before): of the YUV buffers of this gralloc the Adreno 225 driver
+ * has only been shown to draw the decoders' YV12.
  * lock_ycbcr() gives the plane layout; the mapper passes it on.
  */
 static_assert(Q20_FMT_YCBCR_420_888 == HAL_PIXEL_FORMAT_YCbCr_420_888, "q20_yuv.h format values");
@@ -327,6 +331,19 @@ static_assert(Q20_FMT_YV12 == HAL_PIXEL_FORMAT_YV12, "q20_yuv.h format values");
                                GRALLOC_USAGE_HW_FB | GRALLOC_USAGE_HW_VIDEO_ENCODER)
 #define Q20_YUV_CPU_USAGE (GRALLOC_USAGE_SW_READ_MASK | GRALLOC_USAGE_SW_WRITE_MASK | \
                            GRALLOC_USAGE_HW_TEXTURE)
+
+/* Without the camera a YCbCr_420_888 buffer is for a CPU that writes or reads it, and may also be
+ * drawn (HW_TEXTURE) and shown (HW_COMPOSER, which SurfaceFlinger adds to every layer and the
+ * composer here answers by drawing it too): the same uses the YV12 buffers of the decoders have. */
+#define Q20_YUV_CPU_USAGE (GRALLOC_USAGE_SW_READ_MASK | GRALLOC_USAGE_SW_WRITE_MASK | GRALLOC_USAGE_HW_TEXTURE)
+#define Q20_YUV_CPU_REFUSED_USAGE (GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_FB | GRALLOC_USAGE_HW_VIDEO_ENCODER)
+
+/* Fork: a buffer that is drawn or shown and never touched by the camera. */
+static bool q20_decoder_usage(int usage)
+{
+    return (usage & (GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER)) &&
+           !(usage & (GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_HW_CAMERA_READ));
+}
 
 static pthread_once_t sHal3Once = PTHREAD_ONCE_INIT;
 static bool sHal3 = false;
@@ -391,16 +408,14 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
         return -EINVAL;
 
     // HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED and YCbCr_420_888 for the camera become NV21 as in the msm8960 HAL
-    // (gpu.cpp, gpu_context_t::alloc_impl). IMPLEMENTATION_DEFINED otherwise stays RGBA_8888. A
-    // YCbCr_420_888 buffer that is not for the camera but for the CPU (the software decoders'
-    // Codec2 graphic path, ImageReader, any CPU YUV reader) becomes YV12, whose layout
-    // q20_yuv.h defines and lock_ycbcr() reports as flex planes; before this it was refused and
-    // such clients got no frame buffer at all (black screen). In an image with upstream's camera
-    // HAL3 (q20_hal3()), IMPLEMENTATION_DEFINED is RGBA_8888 for every buffer and the YUV formats
-    // are upstream's ("YUV buffers").
+    // (gpu.cpp, gpu_context_t::alloc_impl); IMPLEMENTATION_DEFINED otherwise stays RGBA_8888, and YCbCr_420_888
+    // for the CPU (the software video decoders) is YV12. In an image with upstream's camera HAL3 (q20_hal3()),
+    // IMPLEMENTATION_DEFINED is RGBA_8888 for every buffer and the YUV formats are upstream's, except in the
+    // decoders' buffers, which are the same in every image ("YUV buffers").
     const bool hal3 = q20_hal3();
+    const bool decoder = q20_yuv_format(format) && q20_decoder_usage(usage);
     int grallocFormat = format;
-    if (hal3) {
+    if (hal3 && !decoder) {
         if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED)
             grallocFormat = HAL_PIXEL_FORMAT_RGBA_8888;
     } else if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED || format == HAL_PIXEL_FORMAT_YCbCr_420_888) {
@@ -408,8 +423,8 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
             grallocFormat = Q20_HAL_PIXEL_FORMAT_NV21_ZSL;
         else if (usage & (GRALLOC_USAGE_HW_CAMERA_READ | GRALLOC_USAGE_HW_CAMERA_WRITE))
             grallocFormat = HAL_PIXEL_FORMAT_YCrCb_420_SP;
-        else if (format == HAL_PIXEL_FORMAT_YCbCr_420_888 &&
-                 (usage & Q20_YUV_CPU_USAGE) && !(usage & Q20_YUV_REFUSED_USAGE))
+        else if (format == HAL_PIXEL_FORMAT_YCbCr_420_888 && (usage & Q20_YUV_CPU_USAGE) &&
+                 !(usage & Q20_YUV_CPU_REFUSED_USAGE))
             grallocFormat = HAL_PIXEL_FORMAT_YV12;
         else if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED)
             grallocFormat = HAL_PIXEL_FORMAT_RGBA_8888;
@@ -417,7 +432,7 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
 
     int alignedw = 0, alignedh = 0;
     ssize_t want;
-    if (hal3 && q20_yuv_format(grallocFormat)) {
+    if (hal3 && !decoder && q20_yuv_format(grallocFormat)) {
         if (usage & Q20_YUV_REFUSED_USAGE) {
             ALOGE("alloc %dx%d format 0x%x usage 0x%x: YUV buffers only for the CPU "
                   "(no GPU, composer or encoder use)", w, h, format, usage);
@@ -623,8 +638,7 @@ static int gralloc_unlock(gralloc_module_t const* /*module*/, buffer_handle_t ha
 static int gralloc_lock_ycbcr(gralloc_module_t const* module, buffer_handle_t handle, int usage,
                               int l, int t, int w, int h, struct android_ycbcr* ycbcr)
 {
-    // Fork: the layouts of q20_yuv.h are the ones every YUV buffer of this gralloc has - the
-    // camera's hal3 buffers and the CPU YUV buffers allocated for the decoders since they exist.
+    // Fork: YV12 has the layout of q20_yuv.h in every image, and so has the camera's NV21 (q20_size()).
     if (private_handle_t::validate(handle) < 0 || !ycbcr)
         return -EINVAL;
     const private_handle_t* hnd = reinterpret_cast<private_handle_t const*>(handle);

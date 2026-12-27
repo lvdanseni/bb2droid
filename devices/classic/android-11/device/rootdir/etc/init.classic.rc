@@ -92,8 +92,9 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #                                             /dev/kgsl-3d0 and /dev/ion to exist, or surfaceflinger
 #                                             keeps dying. Fork: when the phone has no complete
 #                                             driver (an image without it, and none in the firmware
-#                                             area), the boot goes on as sw; vendor.q20.gfx is the
-#                                             path in use and vendor.q20.gfx.fallback is 1 then
+#                                             area), or the kernel has no /dev/kgsl-3d0, the boot
+#                                             goes on as sw; vendor.q20.gfx is the path in use and
+#                                             vendor.q20.gfx.fallback is 1 then
 #   androidboot.q20.gltest=1        run /vendor/bin/q20-gltest -k once during boot (early-boot,
 #                                   before SurfaceFlinger). Its result line "Q20-GLTEST RESULT: …"
 #                                   goes to logcat and /dev/kmsg (→ ram_console). dev only
@@ -203,6 +204,24 @@ on early-init && property:ro.boot.q20.navbar=1
 # q20_suspend=allow). Either one alone prevents suspend.
 on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
+
+# Kernel settings that the kernel configuration of a phone in daily use has anyway
+# (kernel/msm8960/hardened.config) and that every other kernel of this series leaves open. The same lines as in the 12L
+# tree, where they were read back on a phone; without them the two link protections were 0 on a phone with 0.3.8.
+#   dmesg_restrict 1        the kernel log only for readers with CAP_SYSLOG. logd, dumpstate and a
+#                           root shell have it; an app and "adb shell dmesg" as shell do not
+#   suid_dumpable 0         no core dump of a process that changed its user or may not be read (the
+#                           kernel's default, set again so that it does not depend on it)
+#   protected_symlinks 1    a link in a sticky folder everyone may write is followed only by its
+#   protected_hardlinks 1   owner or the folder's; a hard link only to a file one could write.
+#                           Both are in this 3.4 tree (fs/namei.c), off by default
+# sysrq needs no line: AOSP's init.rc writes 0 to /proc/sys/kernel/sysrq, and kptr_restrict 2,
+# randomize_va_space 2 and mmap_min_addr 32768 are its work too.
+on init
+    write /proc/sys/kernel/dmesg_restrict 1
+    write /proc/sys/fs/suid_dumpable 0
+    write /proc/sys/fs/protected_symlinks 1
+    write /proc/sys/fs/protected_hardlinks 1
 
 on init
     # CPU groups of the task profiles (/vendor/etc/task_profiles.json, configs/task_profiles.json).
@@ -329,8 +348,9 @@ on late-fs && property:vendor.q20.data=ram
 # Fork: these actions ran at early-init, init and post-fs on ro.boot.q20.gfx. They now run at
 # late-fs on vendor.q20.gfx, the path in use: a published image carries no Adreno driver, the
 # installer puts it into the firmware area, and only the import at post-fs ("q20-boot.sh
-# firmware-import") knows whether a complete driver is there. Without one it sets vendor.q20.gfx to
-# sw, and everything below takes the software path. Nothing reads these properties or opens EGL
+# firmware-import") knows whether a complete driver is there. Without one, or without the kernel's
+# /dev/kgsl-3d0, it sets vendor.q20.gfx to sw, and everything below takes the software path. Nothing
+# reads these properties or opens EGL
 # before zygote-start and boot; late-fs is dequeued after post-fs has finished, so its conditions
 # see what the import set.
 on late-fs && property:vendor.q20.gfx=adreno
@@ -423,11 +443,13 @@ on post-fs
     # them into the area, into a second tmpfs that allows execution (libraries are mapped from it),
     # checks each against /vendor/etc/q20-gpu-driver.txt, and sets vendor.q20.gpu.driver and, without
     # a complete driver, vendor.q20.gfx to sw. An image that carries the driver leaves it empty.
+    # The step has a limit of time and a second try, see the services after this action.
     mkdir /mnt/vendor/q20-firmware 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0
     mkdir /mnt/vendor/q20-gpu 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-gpu nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
+    exec_start q20-firmware
+    exec_start q20-firmware-again
     mount tmpfs tmpfs /mnt/vendor/q20-firmware remount nosuid nodev noexec ro
     mount tmpfs tmpfs /mnt/vendor/q20-gpu remount nosuid nodev ro
 
@@ -441,6 +463,45 @@ on post-fs
     # as Sony blue-common and HTC m7-common do. Boot has memory to spare on 2 GiB, and swapping
     # then only competes with the I/O-bound boot.
 
+# The steps of q20-boot.sh that init waits for at every start are services, because only to a service it gives a time: after
+# timeout_period seconds init ends it, with everything it has started, and goes on. On 2026-12-25 one start of the phone
+# came as far as firmware-import and stayed there: one of its programs ran and ran, init waited, and the screen showed the
+# boot picture until somebody held the power key. That step takes 5 s, at most about 20 (15 of them waiting for the GPU).
+# It is the one that cannot be left out, so it gets a second run, which ends at once after a first one that went through.
+service q20-firmware /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 40
+
+service q20-firmware-again /system/bin/sh /vendor/bin/q20-boot.sh firmware-import again
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 40
+
+# without it Wi-Fi keeps the placeholder address
+service q20-wifi-mac /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 20
+
+# without it the boot chooser is not told that this start went fine
+service q20-marker-check /system/bin/sh /vendor/bin/q20-boot.sh marker check
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 20
+
 on post-fs-data
     # Wi-Fi [klte]
     mkdir /data/vendor/wifi 0770 wifi wifi
@@ -450,7 +511,7 @@ on post-fs-data
     # phone. A copy with only that line changed is kept in /data/vendor/wifi/ and the nvram_path of
     # bcmdhd is pointed at it. This must happen before Wi-Fi is turned on (wlan0 up).
     # userdebug only (su domain). The value is not logged.
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+    exec_start q20-wifi-mac
 
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
@@ -472,13 +533,15 @@ on early-boot && property:ro.boot.q20.headless=1
     stop vendor.gralloc-2-0
 
 # Boot with a display (software rendering: gfx-sw.mk). surfaceflinger, bootanim, composer and
-# allocator start from their own rc files in class core/hal/animation. All that is left to do here
-# is to give fb0 to Android alone.
-# fbcon: the kernel has FRAMEBUFFER_CONSOLE=y. When fbcon=map:9 is missing from the command line,
-# the kernel console keeps printing on fb0 over SurfaceFlinger's picture. Detach vtcon1 ("frame
-# buffer device"); when it does not exist this ends with one error line.
-on early-boot && property:vendor.q20.headless=0
-    write /sys/class/vtconsole/vtcon1/bind 0
+# allocator start from their own rc files in class core/hal/animation. Nothing is left to do here:
+# fb0 is Android's alone, the kernel has no text console (patch 0210).
+
+# No shell on the console. init.rc starts one on debuggable builds ("service console", user shell),
+# and on a kernel with virtual terminals it is given every key of the keyboard, with the screen
+# locked as well. Ours has none since patch 0210, so the service cannot open /dev/console and init
+# switches it off; this is for a kernel that has them.
+on early-boot
+    stop console
 
 # q20fb refresh period (optional). A module parameter of the driver, so it can be changed at run
 # time (board_q20_display.refresh_ms; see the parameter list in the kernel documentation).
@@ -609,17 +672,21 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 
 # The boot chooser's markers (fork, installation on the internal storage; bb10/boot-chooser/README.md, "Markers on the
 # internal storage"). q20-emmc-init maps BB10's file marker.img as the device-mapper device "marker", writable (the
-# kernel's write fence lets its sectors through). Android leaves two markers there, which the chooser reads at the next
+# kernel's write fence lets its sectors through). Android leaves its markers there, which the chooser reads at the next
 # start of BB10 ("q20-boot.sh marker"):
 #   started fine     60 s after sys.boot_completed=1, if it still holds (q20-marker-ok): the chooser sets its failure
 #                    count to 0, so its automatic start (auto=1) keeps going
 #   next boot: BB10  "Restart to BB10" in the power menu: SystemUI sets sys.q20.bb10next to a request number,
 #                    q20-marker-next writes the marker and answers in sys.q20.bb10next.result, and SystemUI restarts
 #                    only after "<number> ok". A plain restart leaves no such marker: with auto=1 Android comes back
+#   update           q20-update, for the updater app (below)
+#   power off        at a shutdown, whoever asked for it (the shutdown trigger below; a restart fires it too, and the
+#                    script then writes nothing): the kernel cannot switch this phone off, its power off is a reset into
+#                    BB10, and the chooser has BB10 turn the phone off. At most 5 s, so that it cannot hold a shutdown up
 # vendor.q20.marker = ready (SystemUI then offers "Restart to BB10"), none (the card, or an installation from before the
 # marker file) or bad. userdebug only (seclabel su), as the other services of q20-boot.sh.
 on post-fs
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check
+    exec_start q20-marker-check
 
 service q20-marker-ok /system/bin/sh /vendor/bin/q20-boot.sh marker ok-later
     disabled
@@ -640,6 +707,41 @@ service q20-marker-next /system/bin/sh /vendor/bin/q20-boot.sh marker next-bbos
 
 on property:sys.q20.bb10next=*
     start q20-marker-next
+
+on shutdown
+    exec u:r:su:s0 root root -- /system/bin/timeout -k 1 5 /system/bin/sh /vendor/bin/q20-boot.sh marker power-off
+
+# Updating Android from Android (fork, installation on the internal storage; docs/update-from-android.md). The updater app
+# (Q20Updater, runs as system) puts a release zip and a request into /data/q20-update/app and sets sys.q20.update to the
+# request's number. q20-update then compares the zip with the running system and puts what changes into
+# /data/q20-update, which only root can write; when the app asks for it, it hands that over to BB10, which every start
+# of the phone goes through. The app reads what it does in /data/q20-update/status.
+#   q20-update       one request. The property alone does nothing: without the app's file the program ends at once
+#   q20-update-boot  once at every start: what became of an update that BB10 was asked for
+# "q20-boot.sh marker ok-later" calls it a third time, when this start has gone fine.
+on post-fs-data
+    mkdir /data/q20-update 0711 root root
+    mkdir /data/q20-update/app 0700 system system
+    start q20-update-boot
+
+service q20-update-boot /vendor/bin/q20-update boot
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+service q20-update /vendor/bin/q20-update serve
+    disabled
+    oneshot
+    user root
+    group root
+    priority 5
+    ioprio be 6
+    seclabel u:r:su:s0
+
+on property:sys.q20.update=*
+    start q20-update
 
 # ---------------------------------------------------------------------------------------------------
 # Special keys: action assignment for the six keys (call, BlackBerry, end, back, trackpad click,
@@ -850,6 +952,5 @@ on boot
 #   device.mk) and all its nodes are read-only (0444). Android reads thermal zones only through a
 #   Thermal HAL: thermal/ (Q20_WITH_THERMAL_HAL, device.mk, off by default) starts from its own rc.
 #   On a kernel with the switches off the nodes are simply absent and this file behaves the same.
-# - Power off and reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason)
-#   leads to a normal BB10 boot is a kernel matter. If a hook on the init side becomes necessary it
-#   goes here.
+# - Reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason) leads to a
+#   normal BB10 boot is a kernel matter. Power off: "on shutdown" above (internal storage only).

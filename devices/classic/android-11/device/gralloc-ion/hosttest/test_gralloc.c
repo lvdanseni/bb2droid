@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
 /*
  * Host regression test of the real gralloc.q20ion decision logic: this
  * translation unit includes the module source itself, so every static helper
@@ -9,14 +11,15 @@
  * device (the black screen):
  *   - on the non-hal3 image (what this platform runs, ro.hardware.camera=q20),
  *     a YCbCr_420_888 request carrying a CPU usage becomes a YV12 buffer;
- *   - the GPU/composer/framebuffer/encoder uses of a YUV buffer stay refused;
+ *   - so does one that SurfaceFlinger will show (HW_COMPOSER, which it adds to
+ *     every layer: a video in a SurfaceView);
+ *   - the render, framebuffer and encoder uses of a YUV buffer stay refused;
  *   - gralloc_lock_ycbcr serves the CPU YV12 layout on the non-hal3 image and
  *     reports flex planes that match q20_yuv.h;
  *   - hal3 and camera paths keep their own formats.
  *
  * Run by run.sh. Exit status is the failure count.
  *
- * SPDX-License-Identifier: Apache-2.0
  */
 #include "../gralloc.cpp"
 
@@ -124,12 +127,32 @@ int main(void)
     h = NULL;
 
     /* 4. The refused matrix: the Adreno 225 cannot import these, so every
-     *    refused use still fails as before the patch (the failure that made
-     *    the video black: "format not supported by gralloc.q20ion"). */
+     *    refused use still fails ("format not supported by gralloc.q20ion"). */
     CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888, GRALLOC_USAGE_HW_RENDER,
                      NULL, NULL) == -EINVAL, "GPU render use must stay refused");
     CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888, GRALLOC_USAGE_HW_COMPOSER,
-                     NULL, NULL) == -EINVAL, "composer use must stay refused");
+                     NULL, NULL) == -EINVAL, "composer use without a CPU or texture use must stay refused");
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
+                     GRALLOC_USAGE_SW_WRITE_OFTEN | GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER,
+                     &h, &stride) == 0, "a decoder's buffer on a SurfaceView must allocate");
+    CHECK(h && ((private_handle_t*)h)->format == HAL_PIXEL_FORMAT_YV12, "and must be YV12");
+    gralloc_free(NULL, h);
+    h = NULL;
+    /* What the software decoders of Android 11 ask for by themselves (C2SoftAvcDec), and lock. */
+    CHECK(alloc_case(854, 480, HAL_PIXEL_FORMAT_YV12,
+                     GRALLOC_USAGE_SW_WRITE_OFTEN | GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER,
+                     &h, &stride) == 0, "YV12 must allocate");
+    CHECK(gralloc_lock_ycbcr(NULL, h, GRALLOC_USAGE_SW_WRITE_OFTEN, 0, 0, 854, 480, &ycbcr) == 0,
+          "lock_ycbcr must serve it");
+    CHECK(ycbcr.ystride == 864 && ycbcr.cstride == 432, "strides 864 and 432, got %zu and %zu",
+          ycbcr.ystride, ycbcr.cstride);
+    {
+        const private_handle_t* ph = (const private_handle_t*)h;
+        const uint8_t* end = (const uint8_t*)(uintptr_t)ph->base + ph->size;
+        CHECK((const uint8_t*)ycbcr.cb + 432 * 240 <= end, "the last plane ends inside the buffer");
+    }
+    gralloc_free(NULL, h);
+    h = NULL;
     CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
                      GRALLOC_USAGE_HW_VIDEO_ENCODER, NULL, NULL) == -EINVAL,
           "encoder use must stay refused");
@@ -239,9 +262,45 @@ int main(void)
     gralloc_free(NULL, h);
     h = NULL;
 
-    /* On hal3 a camera-layout YUV buffer from the CPU: no camera usage, so the
-     * REFUSED check applies (CPU uses are not refused) and the format stays. */
+    /* On hal3 the rules for the camera's buffers are upstream's: for the CPU only, in their own format. */
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
+                     GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_HW_TEXTURE, NULL,
+                     NULL) == -EINVAL, "hal3 refuses a texture use of a camera buffer");
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCrCb_420_SP,
+                     GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_HW_COMPOSER, NULL,
+                     NULL) == -EINVAL, "hal3 refuses a composer use of a camera buffer");
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
+                     GRALLOC_USAGE_SW_READ_RARELY | GRALLOC_USAGE_HW_RENDER, NULL,
+                     NULL) == -EINVAL, "hal3 refuses a render use");
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
+                     GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_SW_READ_OFTEN, &h, &stride) == 0,
+          "hal3 camera output for the CPU must allocate");
+    CHECK(h && ((private_handle_t*)h)->format == HAL_PIXEL_FORMAT_YCbCr_420_888 && stride == 640,
+          "hal3 camera output keeps the upstream YUV format, got 0x%x",
+          h ? ((private_handle_t*)h)->format : -1);
+    gralloc_free(NULL, h);
+    h = NULL;
+    /* The software video decoders get the same buffers as in the other images, or every video is black. */
+    CHECK(alloc_case(854, 480, HAL_PIXEL_FORMAT_YV12,
+                     GRALLOC_USAGE_SW_WRITE_OFTEN | GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER,
+                     &h, &stride) == 0, "hal3: a decoder's YV12 must allocate");
+    CHECK(h && ((private_handle_t*)h)->format == HAL_PIXEL_FORMAT_YV12 && stride == 864,
+          "hal3: a decoder's YV12 keeps format and stride, got stride %d", stride);
+    CHECK(gralloc_lock_ycbcr(NULL, h, GRALLOC_USAGE_SW_WRITE_OFTEN, 0, 0, 854, 480, &ycbcr) == 0 &&
+          ycbcr.ystride == 864 && ycbcr.cstride == 432 && ycbcr.chroma_step == 1,
+          "hal3: lock_ycbcr must serve a decoder's YV12");
+    gralloc_free(NULL, h);
+    h = NULL;
     CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888, GRALLOC_USAGE_CPU_YUV, &h,
+                     &stride) == 0, "hal3: a decoder's 0x23 must allocate");
+    CHECK(h && ((private_handle_t*)h)->format == HAL_PIXEL_FORMAT_YV12,
+          "hal3: a decoder's 0x23 becomes YV12, got 0x%x", h ? ((private_handle_t*)h)->format : -1);
+    gralloc_free(NULL, h);
+    h = NULL;
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888,
+                     GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_HW_TEXTURE, NULL,
+                     NULL) == -EINVAL, "hal3: encoder use with texture must stay refused");
+    CHECK(alloc_case(640, 480, HAL_PIXEL_FORMAT_YCbCr_420_888, GRALLOC_USAGE_SW_READ_RARELY, &h,
                      &stride) == 0,
           "hal3 CPU YUV must allocate");
     CHECK(h && ((private_handle_t*)h)->format == HAL_PIXEL_FORMAT_YCbCr_420_888,

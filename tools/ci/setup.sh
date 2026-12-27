@@ -4,7 +4,8 @@
 #
 # Prepares a machine for tools/ci/run.sh: the Python packages of requirements.txt in a
 # virtual environment, and on a Debian or Ubuntu system the distribution packages the jobs
-# need and that are missing (ksh, shellcheck, patch, curl, unzip, bzip2, a C compiler).
+# need and that are missing (ksh, shellcheck, patch, curl, unzip, bzip2, a C and a C++
+# compiler, zlib's header, e2fsprogs).
 #
 #   tools/ci/setup.sh
 #
@@ -19,9 +20,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 venv=${BB2DROID_CI_VENV:-$here/out/venv}
 
 missing=""
-for tool in python3 git cc ksh shellcheck patch curl unzip bzip2 shasum; do
+for tool in python3 git cc g++ ksh shellcheck patch curl unzip bzip2 shasum; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
+[ -e /usr/include/zlib.h ] || missing="$missing zlib.h"
+# not in everybody's PATH
+PATH=$PATH:/usr/sbin:/sbin command -v mke2fs >/dev/null 2>&1 || missing="$missing e2fsprogs"
 if [ -n "$missing" ] && command -v apt-get >/dev/null 2>&1; then
     packages=""
     for tool in $missing; do
@@ -29,6 +33,7 @@ if [ -n "$missing" ] && command -v apt-get >/dev/null 2>&1; then
             cc) packages="$packages gcc libc6-dev" ;;
             python3) packages="$packages python3 python3-venv" ;;
             shasum) packages="$packages perl" ;;
+            zlib.h) packages="$packages zlib1g-dev" ;;
             *) packages="$packages $tool" ;;
         esac
     done

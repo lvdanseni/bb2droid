@@ -53,10 +53,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -180,7 +182,7 @@ class Definition(unittest.TestCase):
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
-        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false',
+        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false',
                                                       'Q20_GPU_DRIVER_IN_IMAGE': 'false', 'Q20_WITH_TELEPHONY': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
@@ -229,7 +231,7 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
+        fixed = {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
                  'Q20_WITH_TELEPHONY': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
@@ -239,9 +241,9 @@ class Definition(unittest.TestCase):
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'}), {})
-        # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL, the
-        # donor's and upstream's HAL3 (camera, which needs the test kernel's capture driver) are refused.
-        for hal in ('none', 'donor', 'camera'):
+        # The standard flavour has upstream's camera HAL3, with the torch in it (the release kernel has the torch, kernel
+        # patch 0150, and the capture driver, 0205): no HAL, the torch-only one and the donor's are refused.
+        for hal in ('none', 'donor', 'torch'):
             with self.assertRaises(flavour.Refused, msg=hal):
                 flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
@@ -254,7 +256,7 @@ class Definition(unittest.TestCase):
 
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=torch\nQ20_FIRMWARE_IN_IMAGE=false\n'
+        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=camera\nQ20_FIRMWARE_IN_IMAGE=false\n'
                                                'Q20_GPU_DRIVER_IN_IMAGE=false\nQ20_WITH_TELEPHONY=false\n'))
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_TELEPHONY': 'true'})
         self.assertEqual(status, 3, output)
@@ -463,6 +465,21 @@ class Record(unittest.TestCase):
         self.assertEqual(sorted(data['images']), ['vendor.img'])
         data = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], {})
         self.assertEqual(sorted(data['images']), ['ramdisk.img', 'system.img', 'vendor.img'])
+
+    def test_record_names_the_layout_it_was_built_with(self):
+        """Fork: with Q20_KEEP_LAYOUT the images depend on two files that are not in the repository."""
+        root = scratch('record-layout')
+        out = self.product(root)
+        key_folder(os.path.join(root, 'keys'), flavour.load()['signing']['key_names'])
+        hashes = {}
+        for name in ('system.base_fs', 'vendor.base_fs'):
+            write(os.path.join(root, 'vendor', 'layout', name), 'Base EXT4 version 1.0\n/%s 7-9\n' % name)
+            hashes[name] = hashlib.sha256(('Base EXT4 version 1.0\n/%s 7-9\n' % name).encode()).hexdigest()
+        made = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], {'Q20_KEEP_LAYOUT': 'vendor/layout'})
+        self.assertEqual((made['switches'], made['layout_sha256']), ({'Q20_KEEP_LAYOUT': 'vendor/layout'}, hashes))
+        for environ in ({}, {'Q20_KEEP_LAYOUT': ''}):
+            made = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], environ)
+            self.assertIsNone(made['layout_sha256'])
 
     def test_record_refuses_test_keys_for_standard(self):
         root = scratch('record-test-keys')
@@ -1217,8 +1234,12 @@ class Implementation(unittest.TestCase):
                                    r'\$\(error [^\n]*\)\nendif\nendif\n', tree)
             self.assertRegex(text, r'\nifneq \(\$\(BB2DROID_SIGNING_KEYS\),\)\nifeq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
                                    r'\$\(error [^\n]*\)\nendif\nPRODUCT_DEFAULT_DEV_CERTIFICATE := ', tree)
-            self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nPRODUCT_SYSTEM_PROPERTIES \+= \\\n'
-                                   r'    ro\.lockscreen\.disable\.default=true\nendif\n', tree)
+            # Android 11 knows the variable by another name, and takes the name of 12 without a word and drops the value.
+            name = 'PRODUCT_SYSTEM_DEFAULT_PROPERTIES' if tree == DEVICE_11 else 'PRODUCT_SYSTEM_PROPERTIES'
+            self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\n%s \+= \\\n'
+                                   r'    ro\.lockscreen\.disable\.default=true\nendif\n' % name, tree)
+            wrong = {'PRODUCT_SYSTEM_PROPERTIES', 'PRODUCT_SYSTEM_DEFAULT_PROPERTIES'} - {name}
+            self.assertNotRegex(text, r'(?m)^\s*%s\b' % wrong.pop(), tree)
 
     def test_optional_libraries_of_the_compiled_apps(self):
         # An app compiled in the image against an optional library that the image lacks loses its compiled
@@ -1523,9 +1544,10 @@ class FirmwareImport(unittest.TestCase):
         """Where the firmware area is read from: MiB 1 to 3 of the card."""
         return {'/dev/block/mmcblk0': root + '/card.img'}, bytes(1 << 20)
 
-    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw'):
+    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw', kgsl=True, chain=None):
         """gpu_pins: the text of /vendor/etc/q20-gpu-driver.txt (None: the image has no such list). gfx: what
-        getprop vendor.q20.gfx answers, the graphics path the command line asked for."""
+        getprop vendor.q20.gfx answers, the graphics path the command line asked for. kgsl: the kernel has registered
+        /dev/kgsl-3d0. chain: the "state:" line of /proc/q20_gpu."""
         root = scratch('fw-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
         devices, before = self.devices(root)
         if card is not None:
@@ -1541,9 +1563,15 @@ class FirmwareImport(unittest.TestCase):
         for name, value in (('firmware_path', '/vendor/etc/wifi/bcmdhd_sta.bin'), ('nvram_path', '/vendor/etc/wifi/nvram_net.txt')):
             write(os.path.join(root, 'sys', name), value + '\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
-        tool(os.path.join(root, 'bin'), 'getprop', '[ "$1" = vendor.q20.gfx ] && cat %s/gfx\n' % root)
+        # what the script has set itself comes first
+        tool(os.path.join(root, 'bin'), 'getprop', 'v=$(grep "^$1=" %s/props 2>/dev/null | tail -n 1)\n'
+             'if [ -n "$v" ]; then echo "${v#*=}"; elif [ "$1" = vendor.q20.gfx ]; then cat %s/gfx; fi\n' % (root, root))
         write(os.path.join(root, 'gfx'), gfx + '\n')
         os.makedirs(os.path.join(root, 'gputmpfs'))
+        if kgsl:
+            write(os.path.join(root, 'kgsl-3d0'), '')
+        if chain is not None:
+            write(os.path.join(root, 'q20_gpu'), 'mode: kgsl\nstate: %s\nsteps: found=ok\n' % chain)
         if gpu_pins is not None:
             write(os.path.join(root, 'vendor', 'etc', 'q20-gpu-driver.txt'), '# pins\n' + gpu_pins)
         if not shutil.which('sha256sum'):
@@ -1554,15 +1582,18 @@ class FirmwareImport(unittest.TestCase):
             '/vendor/etc/q20-firmware.txt': root + '/vendor/etc/q20-firmware.txt', TMPFS: root + '/tmpfs',
             '/vendor/etc/q20-gpu-driver.txt': root + '/vendor/etc/q20-gpu-driver.txt', GPU_TMPFS: root + '/gputmpfs',
             '/vendor/lib/egl/libEGL_adreno.so': root + '/vendor/lib/egl/libEGL_adreno.so',
+            '/dev/kgsl-3d0': root + '/kgsl-3d0', '/proc/q20_gpu': root + '/q20_gpu',
+            '/proc/sys/vm/drop_caches': root + '/drop_caches',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
             '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
 
-    def run_import(self, root, shell):
-        for name in ('props', 'kmsg'):
+    def run_import(self, root, shell, again=False):
+        """again: the second run init asks for, on what the first one has left."""
+        for name in ('kmsg',) if again else ('props', 'kmsg'):
             if os.path.exists(os.path.join(root, name)):
                 os.remove(os.path.join(root, name))
-        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'], stdout=subprocess.PIPE,
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'] + ['again'] * again, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
         props, kmsg, placed = {}, '', {}
         if os.path.exists(os.path.join(root, 'props')):
@@ -1577,11 +1608,11 @@ class FirmwareImport(unittest.TestCase):
                     placed[name] = (source.read(), os.stat(os.path.join(root, 'tmpfs', name)).st_mode & 0o777)
         return done.returncode, done.stdout.decode('utf-8', 'replace'), props, kmsg, placed
 
-    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False):
+    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False, why=None):
         """Every shell: exit 0, the property and kernel line of each slot, exactly the files of the slots that are
         ok (read-only, the given bytes), the driver paths pointing into the tmpfs. For a script that imports the
         GPU driver: its state, exactly gpu_files ({name: bytes}) in its tmpfs, and whether the graphics path fell
-        back to sw."""
+        back to sw, with the reason in the log (why: the driver's state when None)."""
         for shell in SHELLS:
             for folder in ('tmpfs', 'gputmpfs'):
                 for name in os.listdir(os.path.join(root, folder)):
@@ -1598,13 +1629,16 @@ class FirmwareImport(unittest.TestCase):
                     for name in SLOT_NAMES[slot]:
                         want_files[name] = ((files or {}).get(slot, stand_in(slot)), 0o444)
             if self.GPU:
-                want_props['vendor.q20.gpu.driver'] = gpu
+                want_props.update({'vendor.q20.gpu.driver': gpu, 'vendor.q20.firmware.step': 'done'})
                 self.assertIn('q20-firmware: gpu driver %s\n' % gpu, kmsg, where)
                 if fallback:
                     want_props.update({'vendor.q20.gfx': 'sw', 'vendor.q20.gfx.fallback': '1'})
-                    self.assertIn('GPU driver %s: graphics fall back to sw' % gpu, kmsg, where)
+                    self.assertIn('asked, %s: graphics fall back to sw' % (why or 'GPU driver ' + gpu), kmsg, where)
                 else:
                     self.assertNotIn('fall back', kmsg, where)
+                    with open(os.path.join(root, 'gfx')) as source:
+                        if source.read() == 'adreno\n':
+                            want_props.update({'vendor.q20.gfx': 'adreno', 'vendor.q20.gfx.fallback': '0'})
                 found = {}
                 for name in os.listdir(os.path.join(root, 'gputmpfs')):
                     with open(os.path.join(root, 'gputmpfs', name), 'rb') as source:
@@ -1725,22 +1759,29 @@ class FirmwareImport(unittest.TestCase):
                 self.assertIn(why % root, kmsg, shell)
 
     def test_the_lists_of_the_device_tree(self):
-        """wifi/q20-firmware.txt: one known file per slot, the same hashes as the lists of the files a development
+        """wifi/q20-firmware.txt: one known file per slot, for the Wi-Fi calibration one per hardware variant of the
+        Classic, the same in both device trees; among them the files of the lists of what a development
         image may carry (wifi/proprietary-files-wifi.txt; for the GPU microcode graphics/proprietary-files-graphics.txt,
         and kernel/msm8960/gpu-fw.sha256 does not list it: it is never built into the kernel)."""
         with open(os.path.join(DEVICE, 'wifi', 'q20-firmware.txt'), encoding='utf-8') as source:
             pins = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        with open(os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device', 'wifi', 'q20-firmware.txt'),
+                  encoding='utf-8') as source:
+            self.assertEqual([line.split() for line in source if line.strip() and not line.startswith('#')], pins)
         image = {}
         for path in (os.path.join(DEVICE, 'wifi', 'proprietary-files-wifi.txt'),
                      os.path.join(os.path.dirname(DEVICE), 'graphics', 'proprietary-files-graphics.txt')):
             with open(path, encoding='utf-8') as source:
                 image.update(line.strip().split('|') for line in source if '|' in line and not line.startswith('#'))
         self.assertEqual(sorted(set(slot for slot, _, _ in pins)), sorted(SLOTS))
+        known = [slot for slot, _, _ in pins]
+        self.assertEqual({slot: known.count(slot) for slot in SLOTS},
+                         {slot: 5 if slot == 'wifi-cal' else 1 for slot in SLOTS})
         for slot, digest, size in pins:
             self.assertRegex(digest, r'\A[0-9a-f]{64}\Z')
             self.assertRegex(size, r'\A[1-9][0-9]{0,6}\Z')
             listed = 'etc/firmware/a225p5_pm4.fw' if slot == 'gpu-pm4p5' else 'vendor/' + IMAGE_COPY[slot]
-            self.assertEqual(image[listed], digest, slot)
+            self.assertIn(image[listed], [value for name, value, _ in pins if name == slot], slot)
         with open(os.path.join(ROOT, 'kernel', 'msm8960', 'gpu-fw.sha256'), encoding='utf-8') as source:
             built_in = source.read()
         self.assertIn('  a225_pm4.fw\n', built_in)
@@ -2931,6 +2972,105 @@ class FirmwareImportEmmc(FirmwareImport):
         for gfx in ('sw', 'sw-ion'):
             self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='absent')
 
+    def test_no_gpu_in_the_kernel_falls_back_to_sw(self):
+        pins, packed, files = self.driver()
+        area = firmware_area(self.all_files(), more=packed)
+        # The kernel's chain ended with an error: no wait for a device that does not come.
+        root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain='idle, last step smmu rc -16, aborts 0')
+        begin = time.monotonic()
+        self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files, fallback=True,
+                    why='no %s/kgsl-3d0, chain idle, last step smmu rc -16, aborts 0' % root)
+        self.assertLess(time.monotonic() - begin, 10 * len(SHELLS))
+        # Nobody can say what became of it (q20_gpu=probe ends without an error and without a device): the wait is bounded.
+        for chain in ('idle, last step smmu rc 0, aborts 0', None):
+            root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain=chain)
+            script = os.path.join(root, 'q20-boot.sh')
+            with open(script, encoding='utf-8') as source:
+                text = source.read()
+            self.assertEqual(text.count('[ $n -ge 150 ]'), 1)
+            write(script, text.replace('[ $n -ge 150 ]', '[ $n -ge 2 ]'))
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files, fallback=True,
+                        why='no %s/kgsl-3d0, chain %s' % (root, chain or ''))
+        # The chain is still at work and the device comes a little later: adreno stays.
+        for shell in SHELLS:
+            root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain='running, last step id rc 0, aborts 0')
+            late = threading.Timer(0.5, write, (os.path.join(root, 'kgsl-3d0'), ''))
+            late.start()
+            status, output, props, kmsg, _placed = self.run_import(root, shell)
+            late.join()
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('adreno', '0'), shell)
+            self.assertNotIn('fall back', kmsg, shell)
+
+    def test_a_run_that_init_ends(self):
+        """One program of the step runs on and on, init ends the step, and the second run does all of it. In between
+        the phone is one that draws without the GPU."""
+        pins, packed, files = self.driver()
+        for shell in SHELLS:
+            root = self.phone(firmware_area(self.all_files(), more=packed), gpu_pins=pins, gfx='adreno')
+            stuck = os.path.join(root, 'stuck')
+            tool(os.path.join(root, 'bin'), 'gzip', 'cat > /dev/null; echo > %s; exec sleep 100\n' % stuck)
+            step = subprocess.Popen([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'], start_new_session=True,
+                                    env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+            until = time.monotonic() + 30
+            while not os.path.exists(stuck) and time.monotonic() < until:
+                time.sleep(0.02)
+            os.killpg(step.pid, signal.SIGKILL)
+            step.wait()
+            self.assertTrue(os.path.exists(stuck), shell)
+            with open(os.path.join(root, 'props')) as source:
+                props = dict(line.strip().split('=', 1) for line in source)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('sw', '1'), shell)
+            self.assertNotIn('vendor.q20.firmware.step', props, shell)
+            with open(os.path.join(root, 'sys', 'nvram_path')) as source:
+                self.assertEqual(source.read(), root + '/tmpfs/nvram_net.txt\n', shell)
+            os.remove(os.path.join(root, 'bin', 'gzip'))
+            status, output, props, kmsg, placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertIn('the first run did not get to its end: once more\n', kmsg, shell)
+            with open(os.path.join(root, 'drop_caches')) as source:
+                self.assertEqual(source.read(), '1\n', shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback'], props['vendor.q20.gpu.driver'],
+                              props['vendor.q20.firmware.step']), ('adreno', '0', 'ok', 'done'), shell)
+            self.assertEqual(sorted(placed), sorted(name for names in SLOT_NAMES.values() for name in names), shell)
+            self.assertEqual(sorted(os.listdir(os.path.join(root, 'gputmpfs'))), sorted(files), shell)
+            # and the second run after one that went through does nothing
+            os.remove(os.path.join(root, 'drop_caches'))
+            status, output, after, kmsg, _placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output, after, kmsg), (0, '', props, ''), shell)
+            self.assertFalse(os.path.exists(os.path.join(root, 'drop_caches')), shell)
+
+    def test_a_driver_missing_in_both_runs(self):
+        """The second run still knows that adreno was asked for, and falls back as the first would have."""
+        pins, _packed, _files = self.driver()
+        for shell in SHELLS:
+            root = self.phone(firmware_area(self.all_files()), gpu_pins=pins, gfx='adreno')
+            write(os.path.join(root, 'props'), 'vendor.q20.gfx=sw\nvendor.q20.gfx.fallback=1\n')
+            status, output, props, kmsg, _placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('sw', '1'), shell)
+            self.assertIn('asked, GPU driver absent: graphics fall back to sw', kmsg, shell)
+
+    def test_init_ends_a_step_that_takes_too_long(self):
+        """Every step of q20-boot.sh that init waits for at each start has a limit of time."""
+        rc = os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc')
+        blocks = rc_blocks(rc)
+        for service, action, seconds in (('q20-firmware', 'firmware-import', 40), ('q20-firmware-again', 'firmware-import again', 40),
+                                         ('q20-wifi-mac', 'wifi-mac', 20), ('q20-marker-check', 'marker check', 20)):
+            self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh %s' % (service, action)],
+                             ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0', 'timeout_period %d' % seconds])
+        waits = [(trigger, command) for trigger, commands in rc_sections(rc) for command in commands
+                 if command.startswith(('exec ', 'exec_start '))]
+        self.assertEqual([command for _trigger, command in waits if command.startswith('exec_start ')],
+                         ['exec_start q20-firmware', 'exec_start q20-firmware-again', 'exec_start q20-wifi-mac',
+                          'exec_start q20-marker-check'])
+        # without one: only what prepares /data, which may take long, and the shutdown, which has timeout(1)
+        self.assertEqual([command.split('q20-boot.sh ')[1] for _trigger, command in waits if command.startswith('exec ')],
+                         ['data-prep', 'data-grow', 'data-check', 'marker power-off'])
+        # longer than the step's own wait for the GPU
+        with open(BOOT_SH_11, encoding='utf-8') as source:
+            self.assertIn('if [ $n -ge 150 ] ||', source.read())
+
     def test_gpu_driver_incomplete_is_not_kept(self):
         pins, packed, _files = self.driver()
         changed = gzip.compress(gpu_stand_in(packed[2][0])[:-1] + b'\x01', 9, mtime=0)
@@ -3060,12 +3200,12 @@ class GpuDriverOutsideTheImage(unittest.TestCase):
                         text.index('on early-boot && property:vendor.q20.gfx.fallback=1'))
         # post-fs: both tmpfs, the import, both read-only; the driver's tmpfs allows execution
         post = blocks['on post-fs']
-        self.assertEqual(post[:7], [
+        self.assertEqual(post[:8], [
             'mkdir %s 0755 root root' % TMPFS,
             'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
             'mkdir %s 0755 root root' % GPU_TMPFS,
             'mount tmpfs tmpfs %s nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0' % GPU_TMPFS,
-            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'exec_start q20-firmware', 'exec_start q20-firmware-again',
             'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS,
             'mount tmpfs tmpfs %s remount nosuid nodev ro' % GPU_TMPFS])
         script = self.text('rootdir', 'bin', 'q20-boot.sh')
@@ -3095,6 +3235,7 @@ class Marker(unittest.TestCase):
             write(os.path.join(root, 'dev', 'block', 'dm-4'), head + bytes((1 << 20) - len(head)))
         os.makedirs(os.path.join(root, 'tmp'))
         write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in (props or {}).items()))
+        write(os.path.join(root, 'uptime'), '5021.47 9034.12\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
         tool(os.path.join(root, 'bin'), 'getprop',
              'awk -v k="$1" \'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }\' %s/getprops\n' % root)
@@ -3104,17 +3245,19 @@ class Marker(unittest.TestCase):
         # mksh has sleep built in, so the stand-in is called by its path
         local_copy(BOOT_SH_11, root, {'> /dev/kmsg': '>> ' + root + '/kmsg', '/sys/block/': root + '/sys/block/',
                                       '/dev/block/': root + '/dev/block/', '/dev/.q20-marker': root + '/tmp/.q20-marker',
-                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root},
+                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root,
+                                      '/vendor/bin/q20-update ': 'echo >> %s/slept q20-update ' % root,
+                                      '< /proc/uptime': '< ' + root + '/uptime'},
                    os.path.join(root, 'q20-boot.sh'))
         return root
 
-    def run_marker(self, root, shell, action, props=None):
+    def run_marker(self, root, shell, action, props=None, more=()):
         if props is not None:
             write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in props.items()))
         for name in ('props', 'kmsg', 'slept'):
             if os.path.exists(os.path.join(root, name)):
                 os.remove(os.path.join(root, name))
-        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action], stdout=subprocess.PIPE,
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action] + list(more), stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
         out = {}
         for name in ('props', 'kmsg', 'slept'):
@@ -3188,11 +3331,12 @@ class Marker(unittest.TestCase):
             root = self.phone()
             status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '1',
                                                                              'sys.system_server.start_count': '1'})
-            self.assertEqual((status, out['slept']), (0, '60\n'), (shell, output))
+            # and after the marker the updater hears of it: an update on trial is confirmed
+            self.assertEqual((status, out['slept']), (0, '60\nq20-update confirm\n'), (shell, output))
             self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
             root = self.phone()
             status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '0'})
-            self.assertEqual((status, out['props']), (0, {}), (shell, output))
+            self.assertEqual((status, out['props'], out['slept']), (0, {}, '60\n'), (shell, output))
             self.assertIn('not written (the boot did not hold for 60 s)', out['kmsg'])
             self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
 
@@ -3222,17 +3366,144 @@ class Marker(unittest.TestCase):
                 status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '9x'})
                 self.assertEqual((status, out['props']), (1, {'sys.q20.bb10next.result': '0 failed'}), (shell, output))
 
+    def test_power_off(self):
+        """The shutdown trigger: a power-off request with Android's uptime, only when a shutdown was asked for."""
+        for shell in SHELLS:
+            for asked in ('shutdown,userrequested', 'shutdown,battery', 'shutdown,', 'shutdown', 'thermal-shutdown,x'):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': asked,
+                                                                                  'sys.boot_completed': '1'})
+                self.assertEqual((status, out['props']), (0, {'vendor.q20.marker.ok': 'written'}), (shell, asked, output))
+                self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+                self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+                self.assertEqual(out['device'][1536:], bytes((1 << 20) - 1536))
+            # not up yet, or its started-fine marker already there: only the request
+            for props in ({}, {'sys.boot_completed': '1', 'vendor.q20.marker.ok': 'written'}):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', dict(props, **{'sys.powerctl': 'shutdown'}))
+                self.assertEqual((status, out['props']), (0, {}), (shell, props, output))
+                self.assertEqual(self.sector(out['device'], 1), bytes(512))
+                self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+            # an uptime that cannot be read is no reason to leave the phone on
+            root = self.phone()
+            write(os.path.join(root, 'uptime'), 'x\n')
+            status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown'})
+            self.assertEqual(status, 0, (shell, output))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 off up=0', 'next-off:0')
+
+    def test_a_restart_asks_for_no_power_off(self):
+        for shell in SHELLS:
+            for asked in ('reboot', 'reboot,userrequested', 'reboot,shutdown', 'shutdownx', ''):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': asked,
+                                                                                  'sys.boot_completed': '1'})
+                self.assertEqual((status, out['props']), (0, {}), (shell, asked, output))
+                self.assertEqual(out['device'][512:], bytes((1 << 20) - 512), (shell, asked))
+
+    def test_power_off_without_the_device(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': b'x\n'}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown'})
+                self.assertEqual((status, out['props']), (1, {}), (shell, output))
+                self.assertIn('power off: no marker device or header', out['kmsg'])
+
+    def test_a_start_clears_an_old_power_off_request(self):
+        for shell in SHELLS:
+            root = self.phone()
+            self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown', 'sys.boot_completed': '1'})
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': 'ready'}), (shell, output))
+            self.assertIn('an old power-off request cleared', out['kmsg'])
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertEqual(out['device'][1024:], bytes((1 << 20) - 1024))
+            # Restart to BB10 is left alone, the chooser uses it once
+            root = self.phone()
+            self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '1'})
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+
+    def have(self, root, line):
+        with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'r+b') as device:
+            device.seek(3 * 512)
+            device.write(line.encode().ljust(512, b'\0'))
+
+    def test_update(self):
+        """Fork: q20-update has written the plan; the request names its SHA-256 and length, and the chooser's token covers
+        both and the time."""
+        plan = sha256(b'a plan')
+        for shell in SHELLS:
+            root = self.phone()
+            up = {'sys.boot_completed': '1'}
+            status, output, out = self.run_marker(root, shell, 'update', up, (plan, '12345'))
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker.ok': 'written'}), (shell, output))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertMarker(out['device'], 2, 'b2dnext v1 update up=5021 plan=%s len=12345' % plan,
+                              'next-update:5021:%s:12345' % plan)
+            self.assertEqual(out['device'][3 * 512:], bytes((1 << 20) - 3 * 512))
+            # the next start of Android clears it: BB10 has seen it
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': 'ready'}), (shell, output))
+            self.assertIn('an old update request cleared', out['kmsg'])
+            self.assertEqual(self.sector(out['device'], 2), bytes(512))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            # turned off instead of restarted: the later request is the one that counts
+            self.run_marker(root, shell, 'update', up, (plan, '12345'))
+            status, output, out = self.run_marker(root, shell, 'power-off', dict(up, **{'sys.powerctl': 'shutdown'}))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+            before = out['device']
+            for more in ((), (plan,), (plan, ''), ('', '12345'), (plan[:63], '12345'), (plan[:63] + 'G', '12345'),
+                         (plan, '12x'), (plan, '-1'), (plan + '0', '12345'), (plan[:60] + '; id', '12345'), (plan, '1 2')):
+                status, output, out = self.run_marker(root, shell, 'update', up, more)
+                self.assertEqual((status, out['device'], out['props']), (64, before, {}), (shell, more, output))
+            for kwargs in ({'device': False}, {'header': (MARKER_HEAD + '\n').encode()}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'update', up, (plan, '12345'))
+                self.assertEqual((status, out['props']), (1, {}), (shell, output))
+                self.assertIn('update: no marker device or header', out['kmsg'])
+
+    def test_which_release_is_installed(self):
+        """Fork: BB10 says it in sector 3 (installer/phone/emmc.sh, marker have); anything else there says nothing."""
+        good = 'b2dhave v1 release=0.3.7-testkeysrc2 flavour=standard update=1 last=none'
+        none = {'vendor.q20.marker': 'ready'}
+        for shell in SHELLS:
+            for line, props in (
+                    (good + '\n', {'vendor.q20.release': '0.3.7-testkeysrc2', 'vendor.q20.flavour': 'standard',
+                                   'vendor.q20.update': '1'}),
+                    (good.replace('update=1', 'update=0').replace('none', 'undone') + '\n',
+                     {'vendor.q20.release': '0.3.7-testkeysrc2', 'vendor.q20.flavour': 'standard', 'vendor.q20.update': '0'}),
+                    ('', {}), ('x' + good, {}), (good + ' more', {}), (good.replace('0.3.7', '$(id)'), {}),
+                    (good.replace('0.3.7', '0.3.7 x'), {}), (good.replace('0.3.7', '3' * 60), {}),
+                    (good.replace('update=1', 'update=2'), {}), (good.replace('standard', ''), {}), ('\n' + good, {})):
+                root = self.phone()
+                self.have(root, line)
+                status, output, out = self.run_marker(root, shell, 'check', {})
+                self.assertEqual((status, out['props']), (0, dict(none, **props)), (shell, line, output))
+                self.assertEqual(self.sector(out['device'], 3), line.encode().ljust(512, b'\0'))
+
     def test_init_and_overlay(self):
-        """init starts the three steps as the script expects them, and SystemUI's item has its key in the list."""
+        """init starts the steps as the script expects them, and SystemUI's item has its key in the list."""
         blocks = rc_blocks(MARKER_RC_11)
-        self.assertIn('exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check',
-                      blocks['on post-fs'])
+        self.assertIn('exec_start q20-marker-check', blocks['on post-fs'])
         for service, action, trigger in (
                 ('q20-marker-ok', 'ok-later', 'on property:sys.boot_completed=1 && property:vendor.q20.marker=ready'),
                 ('q20-marker-next', 'next-bbos', 'on property:sys.q20.bb10next=*')):
             self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh marker %s' % (service, action)],
                              ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
             self.assertEqual(blocks[trigger], ['start ' + service])
+        # exec holds init's queue until it ends, so the shutdown waits for the request, with a limit
+        self.assertEqual(blocks['on shutdown'], ['exec u:r:su:s0 root root -- /system/bin/timeout -k 1 5 /system/bin/sh '
+                                                 '/vendor/bin/q20-boot.sh marker power-off'])
+        # the updater: its folder is root's, the app writes only in app/, and the root program runs once a request
+        with open(MARKER_RC_11, encoding='utf-8') as source:
+            rc = source.read()
+        self.assertIn('on post-fs-data\n    mkdir /data/q20-update 0711 root root\n'
+                      '    mkdir /data/q20-update/app 0700 system system\n    start q20-update-boot\n', rc)
+        self.assertEqual(blocks['service q20-update-boot /vendor/bin/q20-update boot'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
+        self.assertEqual(blocks['service q20-update /vendor/bin/q20-update serve'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'priority 5', 'ioprio be 6', 'seclabel u:r:su:s0'])
+        self.assertEqual(blocks['on property:sys.q20.update=*'], ['start q20-update'])
         overlay = os.path.join(DEVICE_11, 'overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values',
                                'config.xml')
         with open(overlay, encoding='utf-8') as source:
@@ -3245,6 +3516,41 @@ class Marker(unittest.TestCase):
         for needed in ('static final String KEY = "restart_bb10";', '"vendor.q20.marker"', '"sys.q20.bb10next"',
                        '"sys.q20.bb10next.result"'):
             self.assertIn(needed, text)
+
+    def test_kernel_settings_of_every_image(self):
+        """The kernel settings that close what the kernels of this series leave open are in both device trees. docs/security.md
+        promises them for every image; the Android 11 tree did not have them up to 0.3.8."""
+        needed = ['write /proc/sys/kernel/dmesg_restrict 1', 'write /proc/sys/fs/suid_dumpable 0',
+                  'write /proc/sys/fs/protected_symlinks 1', 'write /proc/sys/fs/protected_hardlinks 1']
+        for tree in (DEVICE, DEVICE_11):
+            sections = rc_sections(os.path.join(tree, 'rootdir', 'etc', 'init.classic.rc'))
+            lines = [command for section, commands in sections if section == 'on init' for command in commands]
+            for command in needed:
+                self.assertEqual(lines.count(command), 1, (tree, command))
+
+    def test_only_what_the_policy_lets_apps_set(self):
+        """init asks the policy about apps also while the phone is permissive (system_core-q20-app-properties.patch). So a
+        property that an app with a user ID of its own sets needs a type which that app may set."""
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            series = series_lines(source.read())
+        self.assertIn('system_core-q20-app-properties.patch', [line[4] for line in series])
+        policy = os.path.join(DEVICE_11, 'sepolicy', 'vendor')
+        with open(os.path.join(policy, 'property_contexts'), encoding='utf-8') as source:
+            contexts = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        self.assertIn(['sys.q20.bb10next', 'u:object_r:q20_marker_prop:s0', 'exact', 'string'], contexts)
+        with open(os.path.join(policy, 'property.te'), encoding='utf-8') as source:
+            rules = [line.strip() for line in source if line.strip() and not line.startswith('#')]
+        for rule in ('vendor_public_prop(q20_marker_prop)', 'set_prop(platform_app, q20_marker_prop)'):
+            self.assertIn(rule, rules)
+        # the patches of the apps: what they set, and nothing new unseen. Settings and the setup run as the system user
+        setters = {}
+        for project, name in [(line[1], line[4]) for line in series]:
+            if project.startswith(('packages/apps/', 'packages/inputmethods/', 'frameworks/base')):
+                with open(os.path.join(ANDROID, 'patches', name), encoding='utf-8') as source:
+                    found = re.findall(r'^\+.*SystemProperties\.set\(([^,]*),', source.read(), re.M)
+                if found:
+                    setters[name] = found
+        self.assertEqual(setters, {'frameworks_base-q20-restart-to-bb10.patch': ['PROP_REQUEST']})
 
 
 class DataGrow(unittest.TestCase):
@@ -4022,6 +4328,36 @@ class BluetoothAddress(unittest.TestCase):
             self.assertIn('no %s/data' % root, log, shell)
 
 
+class ApplyPatches(unittest.TestCase):
+    """android/patches/apply-patches.sh against a project of a source tree."""
+
+    def test_a_patch_that_is_there_is_seen_however_slow_git_is(self):
+        """The commit looked for is the newest, and git writes the older ones a moment later, as on a busy computer."""
+        root = scratch('patched-tree')
+        project = os.path.join(root, 'project')
+        os.makedirs(project)
+
+        def git(*words):
+            subprocess.run(('git', '-C', project, '-c', 'user.name=test', '-c', 'user.email=test@localhost') + words, check=True)
+        git('init', '-q')
+        for number, subject in enumerate(('Base', 'An older change', 'The newest change')):
+            write(os.path.join(project, 'file'), '%d\n' % number)
+            git('add', 'file')
+            git('commit', '-q', '-m', subject)
+            if not number:
+                git('tag', 'q20-base')
+        series = write(os.path.join(root, 'series.txt'), 'required | project | patch | (own) | '
+                       'frameworks_base-q20-lock-screen-clock.patch | The newest change\n')
+        tool(os.path.join(root, 'bin'), 'git', 'case " $* " in *" log "*) ;; *) exec %s "$@" ;; esac\n'
+             '%s "$@" | { IFS= read -r line; echo "$line"; sleep 0.3; cat; }\n' % ((shutil.which('git'),) * 2))
+        done = subprocess.run(['bash', os.path.join(ANDROID, 'patches', 'apply-patches.sh'), root, '--dry-run'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, BB2DROID_PATCH_SERIES=series, PATH=root + '/bin:' + os.environ['PATH']))
+        output = done.stdout.decode('utf-8', 'replace')
+        self.assertEqual(done.returncode, 0, output)
+        self.assertIn('already applied', output)
+
+
 class InstallDeviceTree(unittest.TestCase):
     """android/install-device-tree.sh --tree-only against a fake source tree: Q20_FIRMWARE_IN_IMAGE decides whether
     the Wi-Fi and Bluetooth files are staged."""
@@ -4624,7 +4960,7 @@ class Lights(unittest.TestCase):
                      'call(builder, "clearLight", light);',
                      'if (has(builder, "addLight")) call(builder, "addLight", light, state);',
                      'else call(builder, "setLight", light, state);',
-                     'call(session, "requestLights", call(builder, "build"));'):
+                     'call(lights, "requestLights", call(builder, "build"));'):
             self.assertIn(line, access)
         # The LightsSession ends when the screen is left and when the app leaves the foreground, and before the
         # notification blink (the HAL shows this light in place of the notification light).
@@ -4861,6 +5197,27 @@ class FillRate11(unittest.TestCase):
         self.assertIn('+        if (ScrimController.OPAQUE_SHADE_SCRIM) {\n'
                       '+            blurUtils.applyOpaque(blurRoot?.viewRootImpl ?: root.viewRootImpl, scrimsVisible)\n', patch)
         self.assertIn('OPAQUE_SHADE_SCRIM && mState == ScrimState.UNLOCKED && behindFraction > 0f', patch)
+
+
+class KeepLayout11(unittest.TestCase):
+    """Fork: Q20_KEEP_LAYOUT gives both images the block lists of the release before (tools/release/blockmap.py)."""
+
+    def test_switch(self):
+        with open(os.path.join(DEVICE_11, 'device.mk'), encoding='utf-8') as source:
+            rules = source.read()
+        start = rules.index('ifneq ($(Q20_KEEP_LAYOUT),)\n')
+        block = rules[start:rules.index('endif\n\n', start)]
+        # both lists or a build that stops: with one of them missing the other image would be laid out anew unnoticed
+        self.assertRegex(block, r'ifneq \(\$\(words \$\(wildcard \$\(Q20_KEEP_LAYOUT\)/system\.base_fs '
+                                r'\$\(Q20_KEEP_LAYOUT\)/vendor\.base_fs\)\),2\)\n\$\(error [^\n]*\)\nendif\n')
+        self.assertIn('\nPRODUCT_SYSTEM_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/system.base_fs\n', block)
+        self.assertIn('\nPRODUCT_VENDOR_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/vendor.base_fs\n', block)
+        # nothing without the switch, and the names are those the tool writes and the build record reads
+        self.assertEqual(len(re.findall(r'^[^#\n]*_BASE_FS_PATH', rules, re.M)), 2)
+        self.assertEqual(flavour.LAYOUT_FILES, ('system.base_fs', 'vendor.base_fs'))
+        with open(os.path.join(ROOT, 'tools', 'release', 'blockmap.py'), encoding='utf-8') as source:
+            listed = re.findall(r"\('(\w+\.base_fs)', ", source.read())
+        self.assertEqual(tuple(listed), flavour.LAYOUT_FILES)
 
 
 class DevHelpers11(unittest.TestCase):

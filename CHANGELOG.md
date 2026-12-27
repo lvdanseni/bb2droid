@@ -104,7 +104,206 @@ your own phone and is not to be redistributed.
   the evidence, the three root causes, the build-side cause and a regression checklist (V1-V9)
   to run after every new image. The BB10-side pitfalls of the deployment and the switch are
   listed there as well.
+## [0.3.10-testkeys] - 2026-12-25
 
+0.3.9 with one correction. **If 0.3.9 does not start on your phone and BB10 comes back, this is why.**
+
+### Fixed
+
+- **Fork, kernel 0216: 0.3.9 starts only with a computer on the USB cable.** Without one the phone stands still for a minute after
+  the switch, its watchdog resets it, and BB10 comes back. The kernel asked the modem's data block where BB10 had its receive
+  queue (0211), and without that cable the block is asleep and never answers. Now the kernel looks for the queue in memory, which
+  takes 0.3 s, and it leaves the USB controller alone when BB10 has stopped its clock. Every start tried before the release had
+  the cable; from now on a candidate is started without it too.
+
+## [0.3.9-testkeys] - 2026-12-25
+
+**This release starts only with a computer on the USB cable. Take 0.3.10.**
+
+The rear camera focuses by itself and takes photos with all 8 megapixels. And what a review of the whole system on 2026-12-25
+found is corrected: keys that reached a shell, properties that every app could set, and three parts of the phone that BB10 left
+at work in memory that is Android's. **All of these are in the releases up to 0.3.8**; the known problems are named under "Fixed".
+
+### Added
+
+- Fork, camera HAL and kernel 0209: photos with the rear sensor's 8 megapixels (3280x2464), square ones (2464x2464, 1080x1080)
+  and upright ones (1848x2464, 1080x1440) that need no turning of the phone. For the first the kernel has a new mode of the
+  OV8835, 1640x1232 at 30 frames per second, whose preview shows the same field as the photo. The camera app keeps the size it
+  had, so after an update from 0.3.8 choose 3280x2464 once under "Picture size" in its settings.
+- Fork, camera HAL: the rear camera focuses by itself. It watches the contrast in the focus window, searches when the scene has
+  changed, and waits until the picture is calm. In the same room by day the parts in focus have 1.4 to 15 times the detail of
+  0.3.8. A search takes about 0.4 s; before, it measured the lens' whole range, and only at a touch.
+
+### Changed
+
+- Fork, Snap: the preview has the shape of the photo on the square screen, and the list of sizes names 3:4.
+- Fork, loader (`bb10/loader`): before the jump it waits until BB10's GPU has had nothing to draw for 40 ms, at most 3 s. Of
+  seven recorded handoffs three gave the kernel a GPU in the middle of a frame.
+- Fork, kernel 0210 and the boot configurations: no virtual terminals and no framebuffer console, so the lines that kept the text
+  console off the panel are gone.
+
+### Fixed
+
+- **Fork, kernel 0210: every key of the keyboard also went to a shell**, with the screen locked too. Android's init keeps a shell
+  (user `shell`) on `/dev/console` in debuggable builds, and the kernel's virtual terminals handed it the keys: a line that ended
+  with Enter was run as a command. Upstream's kernel has the same configuration.
+- **Fork, Android 11: any installed app could set any system property.** init asks SELinux, and SELinux says yes to everything
+  while the phone is permissive. One of them can make Android run a command as the user of another process. For apps init now
+  asks the policy itself (`android/patches/system_core-q20-app-properties.patch`). See [docs/security.md](docs/security.md#selinux).
+  On the phone a program with an app's user ID and domain was refused, and one with SystemUI's could still ask for "Restart to
+  BB10", as the power menu does.
+- **Fork, kernel 0211: the modem kept its receive buffers in memory that Linux had taken**, so that with mobile data on in BB10
+  a packet could arrive in the middle of Android's data. Only the test kernel with `q20_modem=` kept clear of them. Now every
+  kernel reads where they are and leaves them alone. On the phone, without a SIM, there were 32 (64 KiB in 8 pieces), all of them in
+  Linux' memory. With 0.3.8 or earlier, switch mobile data off in BB10 before Android starts.
+- Fork, kernel 0212: a GPU that BB10 left drawing finishes, or is halted, in the first moments of Linux; kernel 0213: the USB
+  controller, which BB10 leaves running, is stopped there too. Both went on reading or writing where BB10 had its buffers.
+- Fork, Android 11: when the kernel has no GPU after all, the screen is drawn in software until the next start, instead of a phone
+  that stays on the boot picture.
+- **Fork, Android 11: a start could stay on the boot picture for ever.** init waits for the step that checks and unpacks the
+  phone's own firmware and the GPU driver, and had no limit for it. On 2026-12-25 one start of a candidate, the only one of about
+  forty recorded ones, never got past it: one of its programs ran on and on until the power key was held. The cause is not known.
+  Now init ends that step after 40 s and runs it once more, and if the second run does not get to its end either, Android starts
+  and draws in software. Two shorter steps have a limit too. Tried on the phone in a running Android, with a step that was made
+  to hang: init ended it after 40 s, and the second run went through.
+- Fork, kernel 0214 and 0215: two mistakes in the switch from one process to the next, both older than this project. The number of
+  the next process was set while the page tables of the last one were still in use, and a process could get another number while a
+  thread on the other core went on with the old one. Either can make a process find a page that is not its own. On the phone
+  neither could be made to happen, so nobody is known to have been hurt by them. The code now does what later Linux versions do.
+- Fork, kernel 0208: after some hours of use photos came out small (1640x926) until a restart. Pages that KSM had merged stood in
+  the memory the camera needs in one piece, and Linux 3.4 never moves them.
+- Fork, camera HAL: the lens rested below the place for infinity, so that far things were soft without a touch as well.
+- Fork, Android 11: three groups of properties were written under a name that only Android 12 knows, and the build dropped them
+  without a word. Bluetooth has 8 s to start again instead of 2.9; in `dev` images the telephony defaults are back.
+- Fork, audio HAL: a recording had a hole of 32 ms when a sound started on the speaker, because the path of the microphone was
+  taken down and put up again. All microphones have the same path here, so it stays. On the phone 5 of 6 recordings had the
+  hole before, and none of 3 after.
+- Fork, Android 11: `dmesg_restrict`, `suid_dumpable`, `protected_symlinks` and `protected_hardlinks` are set as in the 12L tree;
+  the two last ones were off.
+- Fork, `android/patches/apply-patches.sh`: on a busy computer it could report a patch that is there as one that does not apply.
+
+## [0.3.8-testkeys] - 2026-12-25
+
+Both cameras work: preview, photos, video and the flash, in Android's camera app. Android installs this release by itself over
+0.3.7 (System update). A candidate of it ran on one phone (SQC100-1) in the night to 2026-12-25, installed from Android over
+0.3.7, with the user data kept. Not tried: a Classic with the Samsung sensor at the back, other camera apps.
+
+### Added
+
+- Fork: the cameras in the release ([docs/hardware/camera.md](docs/hardware/camera.md)). Upstream's capture driver and its
+  camera HAL3, here since 2026-12-11 for `dev` images and the test kernel, ran on this fork's phone for the first time on
+  2026-12-24, with an OmniVision OV8835 at the back. Now they are in the release kernel (patch 0205) and in both flavours
+  (`Q20_CAMERA_HAL=camera`), and the four boot configurations turn them on (`q20_cam=v4l2,pll2`, `cma=64M`). 64 MiB of memory
+  are kept so that the camera finds them in one piece; other programs can use them in the meantime.
+- Fork, kernel 0206: the control `V4L2_CID_EXPOSURE_AUTO_PRIORITY`. With it an exposure longer than the frame of the mode makes
+  the frame longer, up to 250 ms, so that a dark room gets light and not only gain.
+- Fork: the keys of the phone in the camera app (Snap). Space, Enter and a click of the trackpad take the picture, or start and
+  stop a video, and the trackpad up and down zooms, also as the first key after a touch, which Android otherwise spends on
+  leaving touch mode. The choice of keys is upstream's, from its change to another camera app.
+
+### Changed
+
+- Fork, camera HAL: the preview is drawn in half the time (30 frames per second instead of 17 at the back), one drawing
+  serves all outputs of a size, exposure times follow the mains of the phone's time zone, a photo in the dark takes a
+  longer exposure and less gain, the sensor is written only when something changes, and JPEG quality stops at 95.
+- Fork, boot configurations: `androidboot.q20.headless=0`, which only repeats the default, is gone to make room.
+
+### Fixed
+
+- Fork, kernel 0207: free memory was lost at every start of the camera. Where a part of the reserved memory was cleared for
+  the camera, Linux 3.4 wrote a flag into the next part's type and counted that part out of the free memory. After 47 starts
+  279 MiB were missing. Two later corrections of Linux, brought to 3.4.
+- Fork, camera HAL: Snap got no photo, because the preview it keeps running while it adds the photo was refused.
+- Fork: zero shutter lag is off in Snap. The mode started the preview again and again.
+- Fork, gralloc: with the camera's buffer layouts in an image the software video decoders keep their own, so that videos
+  are not black (0.3.6 had fixed that for images without them).
+- **Development Mode after an installation that was cut short** (`bb10/boot-chooser`, test phones with `devmode_on=1`). The
+  installer turns the chooser off while it works, and it is the chooser that switches Development Mode on at a start. So
+  after a restart in the middle of an installation it had to be switched on by hand before the installer could go on (on the
+  phone on 2026-12-24, with 0.3.7). Now `start.sh` runs `boot-chooser.sh devmode` when the installation is not finished:
+  that one step and nothing else. Host test only.
+
+## [0.3.7-testkeys] - 2026-12-24
+
+Android installs the releases after this one by itself, and "Power off" turns the phone off. This release still has to be
+installed from a computer. It ran on one phone (SQC100-1) on 2026-12-24, installed from Android over its candidate and from
+a computer over 0.3.6, with the user data kept. Not tried: an update without a cable, with a full storage, or on a phone
+that goes off while BB10 writes.
+
+### Added
+
+- Fork: "Power off" in Android turns the phone off (internal storage). The kernel can only reset the phone into BB10, so
+  Android 11 leaves a power-off request in `marker.img` when it shuts down, and at that start of BB10 the boot chooser
+  shows a 10 s countdown with "Keep it on" and then has BB10 power off, about four minutes after Android went down. With
+  a cable plugged in the phone would start again, so it waits in BB10 and turns off when the cable is unplugged. A
+  request counts once, only after a start of Android, and for 15 minutes. On a phone on 2026-12-24, with a USB cable.
+- Fork: updates of Android from within Android (internal storage; [docs/update-from-android.md](docs/update-from-android.md)).
+  The app System update (Settings, System, Advanced) finds a newer release on GitHub or takes a zip, `q20-update` compares it with
+  the running system and writes what differs into one file, and at the next restart BB10 puts it in place and starts
+  Android again. A release that does not start is tried once more and then taken back. New: `bb10/emmc-update`, the worker
+  `installer/phone/update.sh`, `android-update.txt` in the release zip. The first installation of a release that can do
+  this still needs the computer. On a phone on 2026-12-24.
+- Fork: `tools/release/blockmap.py` and the build switch `Q20_KEEP_LAYOUT` give the files of a new Android 11 image the
+  places they had in the release before, so that an update brings what changed and not what only moved
+  ([docs/building.md](docs/building.md#keep-the-files-where-they-are)).
+
+### Removed
+
+- Fork, Android 11: LineageOS' own Updater. It looked for builds that do not exist for this phone.
+
+## [0.3.6-testkeys] - 2026-12-24
+
+What was good in the other forks on 2026-12-23, upstream's main to b1232da, and Mora 10 Launcher 0.7.14. It ran on one
+phone (SQC100-1) on 2026-12-24, installed over 0.3.4 with the user data kept. Not tried: another Classic model, the smaller eMMC chip, Windows.
+
+### Added
+
+- Fork: the installer and Android know the Wi-Fi calibration files of all five Classic variants in BB10 10.3.3.3216
+  (`classicrow_7`, `classicna_7`, `classicatt_7`, `classicvzw_7`, `classicvzwnc_7`). Up to 0.3.5 they took the first
+  one only, so on other models the Wi-Fi stayed off (seen by a user on an SQC100-4). The five files differ in one
+  comment line; each is still checked by its SHA-256, on the phone at the installation and by Android at every boot.
+- Fork: kernel 0201, `board-q20-rtc.c`: BB10's real-time clock as `/dev/rtc0` with `q20_rtc=on`, read only. Android
+  starts at the right time without a network instead of at the date of its build. The driver has no operation that sets
+  the clock, and `check-image.py` checks that. After the driver of lvdanseni's fork, which writes the clock too.
+- Fork: kernel 0202 and 0204, `q20_cpufreq=idle`: both cores at 384 MHz while the screen is off, and back at the clock
+  BB10 left when it comes on, without a voltage change. The checks compare with what was found at boot, because BB10 does
+  not always leave 1512 MHz (1242 MHz on 2026-12-24). After lvdanseni's fork.
+- Fork: kernel 0200: the touch controller's own jitter filter at strength 4 (BB10 sets 1), readable and settable in
+  `/sys/devices/platform/q20-touch/f12_jitter`. From vietsman's fork, where 4 measured flat for a finger at rest.
+- Fork: a host test of the graphics allocator (`devices/classic/android-11/device/gralloc-ion/hosttest/run.sh`), from
+  lvdanseni's fork, extended.
+- Fork: `bb10/boot-chooser/install.sh` installs `emmc-map` when it is built; without it a phone with `storage=emmc`
+  starts nothing.
+
+### Changed
+
+- Fork: the release kernel builds the screen-off polls and the clock switch (kernel 0203), and the boot configurations
+  `default.json`, `default-emmc.json` and `development.json` turn them on (`q20_screenoff=on q20_cpufreq=idle`), with
+  `q20_rtc=on` in `development-emmc.json` as well, which has no room for the other two words.
+- Fork: both eMMC chips seen in Classics are accepted, of 30777344 and 30535680 sectors. The installer takes BB10's data
+  partition as the phone reports it and refuses one that ends past the kernel's write fence; `q20-emmc-init` compares
+  its end with the size of the chip Linux finds, so the map of another phone is refused. The write fence is unchanged.
+- Fork: the boot chooser app keeps the display on while it is open.
+- Fork: Mora 10 Launcher is pinned at e879547 (0.7.14, code 71400), up from 0.7.12: a swipe down starts anywhere on a
+  page, the swipes are felt, the page of widgets is there as soon as it is turned on, and the peek's strip of unread
+  counts lies on the wallpaper. Its manifest and its allow-list are those of 0.7.12.
+- Fork, from upstream: the Python lint uses ruff; the check of external links fails only for a page that is gone.
+
+### Fixed
+
+- Fork, Android 11: videos decoded in software stayed black. The decoders write into YV12 buffers through
+  `lock_ycbcr()`, which `gralloc.q20ion` refused in every image without upstream's camera HAL3. It now serves them, and
+  a `YCbCr_420_888` buffer for the processor, also one to be shown by SurfaceFlinger, becomes YV12.
+- Fork, Android 11: on the lock screen the clock was drawn over the lock icon, because half of a square screen is less
+  than the icon, the clock and the date need. The room of the icon wins now, and the icon sits closer to the status bar
+  (`frameworks_base-q20-lock-screen-clock.patch` and the SystemUI overlay).
+- Fork: the installer runs with OpenSSH before 8.5 (Windows 10, Ubuntu 20.04), which stopped at the option
+  `PubkeyAcceptedAlgorithms`; `fetch-blobs.sh` with curl before 7.83.
+- Fork: the wait for a safe window in the boot chooser app no longer jumps back to its first value every 20 s.
+- Fork: `check-image.py` no longer pairs a `movw` and a `movt` across a register copy, which could report an address the
+  kernel never uses.
+- Fork, from upstream: in `ims-call` a request sent after the clock was read has not timed out; `ims-reg` takes a
+  protected port only if TCP can bind it too.
 
 ## [0.3.5-testkeys] - 2026-12-20
 
@@ -1826,7 +2025,12 @@ kernel and the `dev` flavour only, and off here.
   reports within the buffer (patches 0138, 0139, test configuration). Not yet run on a phone
   with this series.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.5-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.10-testkeys...main
+[0.3.10-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.10-testkeys
+[0.3.9-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.9-testkeys
+[0.3.8-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.8-testkeys
+[0.3.7-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.7-testkeys
+[0.3.6-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.6-testkeys
 [0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
 [0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys
 [0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys

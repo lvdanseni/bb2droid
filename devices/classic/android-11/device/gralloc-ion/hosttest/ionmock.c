@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
 /*
  * ION backend mock for the host test of gralloc.q20ion, wired in with
  * -Wl,--wrap=open -Wl,--wrap=ioctl at link time (no runtime preload needed):
@@ -15,7 +17,6 @@
  * Every mmap() of a handed-out fd is a real mapping of real (zero-filled) pages,
  * so memset()s and the plane reads of gralloc_lock_ycbcr() behave as on device.
  *
- * SPDX-License-Identifier: Apache-2.0
  */
 #define _GNU_SOURCE
 #include "../q20_ion.h"
