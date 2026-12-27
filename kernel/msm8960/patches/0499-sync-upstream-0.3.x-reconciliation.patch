@@ -810,7 +810,7 @@ index 76436cb7..d8a9f24e 100644
  		seq_printf(m, "sensor: %s, frame time %u us, lens at %d\n", q20_cap_sens[q20_cap.held]->name,
  			   q20_cap.frame_us, q20_cap.focus_now);
 diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
-index 5ebf3dca..659a08f2 100644
+index 5ebf3dca..c4fa483d 100644
 --- a/arch/arm/mach-msm/board-q20-clkmeas.c
 +++ b/arch/arm/mach-msm/board-q20-clkmeas.c
 @@ -117,6 +117,7 @@
@@ -837,6 +837,15 @@ index 5ebf3dca..659a08f2 100644
  	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here (board-q20-gpu.c starts it for q20_gpu_mhz=200 and above)" },
  	{ 1, 0x334, "MM_PLL1_STATUS",	"" },
  	{ 1, 0x320, "MM_PLL1_L_VAL",	"800 MHz from 27 MHz: L 29, M 17, N 27" },
+@@ -935,7 +938,7 @@ static void q20_rail_show(struct seq_file *m)
+ 			   pm->l24, !!(pm->l24 & 0x80), (pm->l24 & 0x40) ?
+ 			   375000 + (pm->l24 & 0x3F) * 6250 : 750000 + (pm->l24 & 0x3F) * 12500);
+ 	}
+-	q20_vdd_dig_judge(&v);
++	q20_vdd_dig_judge_min(&v, Q20_VDD_DIG_NOMINAL);
+ 	seq_printf(m, "rail vdd_dig verdict %s: %s\n",
+ 		   v.verdict > 0 ? "OK (1.05 V or more)" :
+ 		   v.verdict < 0 ? "LOW OR CONTRADICTED" : "UNKNOWN", v.why);
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
 index 00b5eaf4..8e333f20 100644
 --- a/arch/arm/mach-msm/board-q20-cpufreq.c
@@ -900,7 +909,7 @@ index 00b5eaf4..8e333f20 100644
  		snprintf(q20_cf_why, sizeof(q20_cf_why), "-");
  		pr_info("q20: cpufreq: online cores at %u MHz (L2CPMR cpu0 0x%08x cpu1 0x%08x)\n", mhz,
 diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
-index a25bd89f..fcafdeb0 100644
+index a25bd89f..0f98069c 100644
 --- a/arch/arm/mach-msm/board-q20-gpu.c
 +++ b/arch/arm/mach-msm/board-q20-gpu.c
 @@ -39,6 +39,7 @@
@@ -1163,7 +1172,7 @@ index a25bd89f..fcafdeb0 100644
  			}
  		}
  	}
-+	q20_vdd_dig_judge(v);
++	q20_vdd_dig_judge_min(v, Q20_VDD_DIG_NOMINAL);
 +	if (v->verdict <= 0) {
 +		q20_gpu_rate_state = 2;
 +		pr_err("rate: q20_gpu_mhz=192 refused: VDD_DIG %s (%s): gfx3d_clk stays at 128 MHz\n",
@@ -3006,7 +3015,7 @@ index 9c199d13..f8746e49 100644
  #define Q20_DEVMEM_RANGE_OK(pfn, size)	1
  #endif
 diff --git a/arch/arm/mach-msm/include/mach/q20_rails.h b/arch/arm/mach-msm/include/mach/q20_rails.h
-index ea7f2678..ff1311cb 100644
+index ea7f2678..87b7076f 100644
 --- a/arch/arm/mach-msm/include/mach/q20_rails.h
 +++ b/arch/arm/mach-msm/include/mach/q20_rails.h
 @@ -3,6 +3,7 @@
@@ -3042,44 +3051,126 @@ index ea7f2678..ff1311cb 100644
   * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=
   * gate goes by: 1 = at least the voltage asked about (1.05 V for
   * q20_vdd_dig_judge(), @need for q20_vdd_dig_judge_min(): 1.15 V for the
-@@ -191,6 +203,12 @@ struct q20_vdd_dig {
+@@ -191,11 +203,90 @@ struct q20_vdd_dig {
  	char why[200];
  };
  
+-static inline bool q20_vdd_dig_ok(u32 uv, u32 need)
 +static inline bool q20_vdd_dig_ok(u32 uv)
 +{
 +	return uv >= Q20_VDD_DIG_NOMINAL && uv <= Q20_VDD_DIG_SANE;
 +}
 +
-+static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
- static inline bool q20_vdd_dig_ok(u32 uv, u32 need)
++static inline bool q20_vdd_dig_ok_need(u32 uv, u32 need)
  {
  	return uv >= need && uv <= Q20_VDD_DIG_SANE;
-@@ -209,6 +227,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ }
+ 
++static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
++{
++	u32 st = Q20_RPM_UV(v->status), rq = Q20_RPM_UV(v->req), ak = Q20_RPM_UV(v->ack);
++	int yes = 0, no = 0, len = 0, i;
++	int r[2];
++
++	v->pm_n = 0;
++	v->pm_lo = 0;
++	v->pm_hi = 0;
++	v->pm_map_ok = false;
++	v->why[0] = 0;
++#define Q20_WHY(...) (len += scnprintf(v->why + len, sizeof(v->why) - len, __VA_ARGS__))
++	if (st) {
++		if (q20_vdd_dig_ok(st)) {
++			yes++;
++			Q20_WHY("status %u ok; ", st);
++		} else {
++			no++;
++			Q20_WHY("status %u OUT; ", st);
++		}
++	} else {
++		Q20_WHY("status 0 (not reported); ");
++	}
++	if (rq) {
++		if (!q20_vdd_dig_ok(rq)) {
++			no++;
++			Q20_WHY("request %u OUT; ", rq);
++		} else if (ak == rq) {
++			yes++;
++			Q20_WHY("request %u acked ok; ", rq);
++		} else {
++			Q20_WHY("request %u but ack %u: not counted; ", rq, ak);
++		}
++	} else {
++		Q20_WHY("request 0 (BB10 sent none); ");
++	}
++	if (v->pmic && !v->pm.rc) {
++		v->pm_map_ok = v->saw_vctl && (v->pm.s5 == (v->saw_vctl & 0xFF));
++		r[0] = q20_smps_adv_uv(v->pm.s3);
++		r[1] = q20_smps_leg_uv(v->pm.s3);
++		for (i = 0; i < 2; i++) {
++			if (r[i] < Q20_VDD_DIG_RUN_MIN || r[i] > Q20_VDD_DIG_RUN_MAX)
++				continue;
++			if (!v->pm_n || r[i] < v->pm_lo)
++				v->pm_lo = r[i];
++			if (r[i] > v->pm_hi)
++				v->pm_hi = r[i];
++			v->pm_n++;
++		}
++		if (!v->pm_n) {
++			if (v->pm_map_ok)
++				no++;
++			Q20_WHY("pmic S3 0x%02x no running reading (map %s)%s; ", v->pm.s3,
++				v->pm_map_ok ? "ok" : "unconfirmed",
++				v->pm_map_ok ? " OUT" : ": not counted");
++		} else if (v->pm_lo < Q20_VDD_DIG_NOMINAL || v->pm_hi > Q20_VDD_DIG_SANE) {
++			no++;
++			Q20_WHY("pmic S3 0x%02x %d..%d OUT; ", v->pm.s3, v->pm_lo, v->pm_hi);
++		} else if (v->pm_map_ok) {
++			yes++;
++			Q20_WHY("pmic S3 0x%02x %d..%d ok; ", v->pm.s3, v->pm_lo, v->pm_hi);
++		} else {
++			Q20_WHY("pmic S3 0x%02x %d..%d, map unconfirmed (S5 0x%02x, SAW2 0x%02x): not counted; ",
++				v->pm.s3, v->pm_lo, v->pm_hi, v->pm.s5, v->saw_vctl & 0xFF);
++		}
++	} else if (v->pmic) {
++		Q20_WHY("pmic not read (%d); ", v->pm.rc);
++	} else {
++		Q20_WHY("pmic not read (q20_rail_pmic=on); ");
++	}
++#undef Q20_WHY
++	v->verdict = no ? -1 : yes ? 1 : 0;
++}
++
+ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ {
+ 	u32 st = Q20_RPM_UV(v->status), rq = Q20_RPM_UV(v->req), ak = Q20_RPM_UV(v->ack);
+@@ -209,7 +300,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
  	v->why[0] = 0;
  #define Q20_WHY(...) (len += scnprintf(v->why + len, sizeof(v->why) - len, __VA_ARGS__))
  	if (st) {
-+		if (q20_vdd_dig_ok(st)) {
- 		if (q20_vdd_dig_ok(st, need)) {
+-		if (q20_vdd_dig_ok(st, need)) {
++		if (q20_vdd_dig_ok_need(st, need)) {
  			yes++;
  			Q20_WHY("status %u ok; ", st);
-@@ -220,6 +239,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 		} else {
+@@ -220,7 +311,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
  		Q20_WHY("status 0 (not reported); ");
  	}
  	if (rq) {
-+		if (!q20_vdd_dig_ok(rq)) {
- 		if (!q20_vdd_dig_ok(rq, need)) {
+-		if (!q20_vdd_dig_ok(rq, need)) {
++		if (!q20_vdd_dig_ok_need(rq, need)) {
  			no++;
  			Q20_WHY("request %u OUT; ", rq);
-@@ -251,6 +271,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 		} else if (ak == rq) {
+@@ -251,7 +342,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
  			Q20_WHY("pmic S3 0x%02x no running reading (map %s)%s; ", v->pm.s3,
  				v->pm_map_ok ? "ok" : "unconfirmed",
  				v->pm_map_ok ? " OUT" : ": not counted");
+-		} else if (v->pm_lo < (int)need || v->pm_hi > Q20_VDD_DIG_SANE) {
 +		} else if (v->pm_lo < Q20_VDD_DIG_NOMINAL || v->pm_hi > Q20_VDD_DIG_SANE) {
- 		} else if (v->pm_lo < (int)need || v->pm_hi > Q20_VDD_DIG_SANE) {
  			no++;
  			Q20_WHY("pmic S3 0x%02x %d..%d OUT; ", v->pm.s3, v->pm_lo, v->pm_hi);
-@@ -270,6 +291,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ 		} else if (v->pm_map_ok) {
+@@ -270,6 +361,7 @@ static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
  	v->verdict = no ? -1 : yes ? 1 : 0;
  }
  
