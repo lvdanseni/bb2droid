@@ -947,7 +947,7 @@ index 3e739fd1..8f2c0e81 100644
  		rc = request_threaded_irq(q20_oj_irq, NULL, q20_oj_thread,
  					  IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
 diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
-index d93b20b9..73e320a4 100644
+index d93b20b9..9976e703 100644
 --- a/arch/arm/mach-msm/board-q20-modem.c
 +++ b/arch/arm/mach-msm/board-q20-modem.c
 @@ -78,6 +78,8 @@
@@ -986,15 +986,7 @@ index d93b20b9..73e320a4 100644
  		return;
  	}
  	if (!ch->open)
-@@ -957,6 +965,7 @@ static void q20_mdm_rx_done(struct q20_mdm_ch *ch, bool drop)
- 		return;
- 	}
- 	if (ch->rx_len > ch->max_pkt) {
-+	if (ch->rx_len > Q20_MDM_MAX_PKT) {
- 		ch->rx_long++;
- 		return;
- 	}
-@@ -1149,7 +1158,6 @@ static void q20_mdm_devname(unsigned idx, char *buf, size_t n)
+@@ -1149,7 +1157,6 @@ static void q20_mdm_devname(unsigned idx, char *buf, size_t n)
  	else
  		snprintf(buf, n, idx == 10 ? "q20diagcntl" : "q20diag");
  }
@@ -1002,7 +994,7 @@ index d93b20b9..73e320a4 100644
  static int q20_mdm_adopt(struct q20_mdm_ch *ch)
  {
  	unsigned long flags;
-@@ -1184,6 +1192,9 @@ static int q20_mdm_adopt(struct q20_mdm_ch *ch)
+@@ -1184,6 +1191,9 @@ static int q20_mdm_adopt(struct q20_mdm_ch *ch)
  			ch->name, dn, dropped,
  			ch->rx_left ? "; one more is incomplete and will be dropped when complete" : "");
  	}
@@ -1012,7 +1004,7 @@ index d93b20b9..73e320a4 100644
  	return 0;
  }
  
-@@ -1399,6 +1410,7 @@ static ssize_t q20_mdm_write(struct file *f, const char __user *buf, size_t coun
+@@ -1399,6 +1409,7 @@ static ssize_t q20_mdm_write(struct file *f, const char __user *buf, size_t coun
  	rc = 0;
  	if (!ch->raw)		/* the DIAG channels carry no QMUX: no allow-list */
  		rc = q20_mdm_qmi_check(ch, b, count, &svc, &msg, &rel);
@@ -1020,7 +1012,7 @@ index d93b20b9..73e320a4 100644
  	if (rc) {
  		ch->refused++;
  		pr_info_ratelimited("%s: refused %s: service 0x%02x message 0x%04x, %zu bytes\n", ch->name,
-@@ -1702,6 +1714,8 @@ static int __init q20_mdm_init(void)
+@@ -1702,6 +1713,8 @@ static int __init q20_mdm_init(void)
  				q20_mdm_devname(i, dn, sizeof(dn));
  				device_create(q20mdm.class, NULL, MKDEV(MAJOR(q20mdm.devt), i), NULL, "%s", dn);
  			}
@@ -1029,7 +1021,7 @@ index d93b20b9..73e320a4 100644
  	}
  	if (!proc_create("q20_modem", S_IRUSR, NULL, &q20_mdm_proc_fops))
  		pr_err("no /proc/q20_modem\n");
-@@ -1710,6 +1724,8 @@ static int __init q20_mdm_init(void)
+@@ -1710,6 +1723,8 @@ static int __init q20_mdm_init(void)
  	pr_info("%d channel(s) found; /dev/smdcntl0-9 adopt theirs at the first open (nothing written before)\n", found);
  	pr_info("DIAG adoption %s (q20_diag=on): /dev/q20diag (DIAG, raw wide-stream frames) and /dev/q20diagcntl (DIAG_CNTL) adopt theirs at the first open\n",
  		q20_diag_mode ? "on" : "off");
