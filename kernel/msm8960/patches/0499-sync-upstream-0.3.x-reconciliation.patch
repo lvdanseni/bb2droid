@@ -2174,7 +2174,7 @@ index 27085b7c..0b022d90 100644
  /* ------------------------------------------------------------------ */
  #define Q20_HSUSB_VIRT		0xFA88A000	/* static mapping, for map_io */
 diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
-index 46f815ac..d9c266ed 100644
+index 46f815ac..37f5db86 100644
 --- a/arch/arm/mach-msm/board-q20.c
 +++ b/arch/arm/mach-msm/board-q20.c
 @@ -53,6 +53,9 @@
@@ -2219,10 +2219,11 @@ index 46f815ac..d9c266ed 100644
  	q20_a2_init_early();
  	q20_breadcrumb(0x32);
  }
-@@ -551,6 +565,654 @@ static void q20_power_off(void)
+@@ -550,10 +564,655 @@ static void q20_power_off(void)
+ 	q20_wdt_bite();
  }
  
- /* ------------------------------------------------------------------ */
++/* ------------------------------------------------------------------ */
 +/* Video codec (VIDC, CONFIG_MSM_VIDC)                                 */
 +/* ------------------------------------------------------------------ */
 +#ifdef CONFIG_MSM_VIDC
@@ -2864,17 +2865,17 @@ index 46f815ac..d9c266ed 100644
 +extern struct msm_bus_fabric_registration msm_bus_8960_sys_fpb_pdata;
 +extern struct msm_bus_fabric_registration msm_bus_8960_cpss_fpb_pdata;
 +#endif /* CONFIG_MSM_VIDC */
-+/* ------------------------------------------------------------------ */
-+/* Devices                                                             */
-+/* ------------------------------------------------------------------ */
-+static struct platform_device *q20_board_devices[] __initdata = {
-+#ifdef CONFIG_MSM_VIDC
-+	&q20_msm_device_vidc,
-+#endif
+ /* ------------------------------------------------------------------ */
  /* Devices                                                             */
  /* ------------------------------------------------------------------ */
  static struct platform_device *q20_board_devices[] __initdata = {
-@@ -567,6 +1229,59 @@ static void __init q20_init_machine(void)
++#ifdef CONFIG_MSM_VIDC
++	&q20_msm_device_vidc,
++#endif
+ #ifdef CONFIG_ANDROID_RAM_CONSOLE
+ 	&q20_ramcon_device,
+ #endif
+@@ -567,6 +1226,59 @@ static void __init q20_init_machine(void)
  
  	pm_power_off = q20_power_off;
  
