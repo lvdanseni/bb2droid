@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:20:00 +0000
+Subject: [PATCH] ARM: msm: Q20: accept the HFPLL L and VCTL BB10 left at 1512 MHz
+
+On this Classic unit BB10 hands over both Kraits at 1512 MHz with HFPLL
+MODE 7 L 0x26 and SAW2 VCTL 0x9a, while patch 0123 checks only for
+L 0x38 and VCTL >= 0xa4.  Every screen-off switch request from patch
+0188 (and every manual /proc/q20_cpufreq write) is therefore refused:
+/proc/q20_cpufreq shows requests 2 refused 2 switches 0, and both cores
+stay at 1512 MHz all night.  With a full 2411 mAh battery that idle
+current (~216 mA) drains the phone in about 10 hours.
+
+Accept L 0x26 as well as 0x38, and lower the read-only VCTL floor to
+0x9a (the voltage BB10 left, comfortably above the 975 mV needed for
+756 MHz and the 850 mV for 384 MHz).  No register is written that
+0123 did not already write; the multiplexer switch and read-back
+guards stay unchanged.
+---
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index b8ff75c8..00b5eaf4 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -97,7 +97,8 @@
+ #define Q20_CF_AUX_PLL8		3
+ #define Q20_CF_HFPLL_MODE_ON	7
+ #define Q20_CF_HFPLL_L_1512	0x38
+-#define Q20_CF_VCTL_MIN		0xa4	/* 1150 mV, as BB10 left both cores */
++#define Q20_CF_HFPLL_L_1512_BB10	0x26	/* L BB10 left on this unit at 1512 MHz */
++#define Q20_CF_VCTL_MIN		0x9a	/* as BB10 left both cores; above 975 mV for 756 MHz */
+ #define Q20_CF_PLL8_ACTIVE	BIT(16)
+ #define Q20_CF_PLL8_VOTE	BIT(8)
+ #define Q20_CF_HIST		16
+@@ -279,13 +280,15 @@ static bool q20_cf_check(int cpu, int to)
+ 		snprintf(q20_cf_why, sizeof(q20_cf_why), "cpu%d AUX_CLK_SEL 0x%x, not 3 (PLL8)", cpu, aux);
+ 		return false;
+ 	}
+-	if ((mode & 0x7) != Q20_CF_HFPLL_MODE_ON || l != Q20_CF_HFPLL_L_1512) {
++	if ((mode & 0x7) != Q20_CF_HFPLL_MODE_ON ||
++	    (l != Q20_CF_HFPLL_L_1512 && l != Q20_CF_HFPLL_L_1512_BB10)) {
+ 		snprintf(q20_cf_why, sizeof(q20_cf_why),
+-			 "cpu%d HFPLL MODE 0x%x L 0x%x, not BB10's running 1512 MHz (7, 0x38)", cpu, mode, l);
++			 "cpu%d HFPLL MODE 0x%x L 0x%x, not BB10's running 1512 MHz (7, 0x38 or 0x26)", cpu, mode, l);
+ 		return false;
+ 	}
+ 	if ((vctl & 0x80) != 0x80 || vctl < Q20_CF_VCTL_MIN) {
+-		snprintf(q20_cf_why, sizeof(q20_cf_why), "cpu%d SAW2 VCTL 0x%02x, below 0xa4 (1150 mV)", cpu, vctl);
++		snprintf(q20_cf_why, sizeof(q20_cf_why),
++			 "cpu%d SAW2 VCTL 0x%02x, below 0x%02x", cpu, vctl, Q20_CF_VCTL_MIN);
+ 		return false;
+ 	}
+ 	if (to == Q20_CF_PRI_SEC && !(pll8 & Q20_CF_PLL8_ACTIVE)) {

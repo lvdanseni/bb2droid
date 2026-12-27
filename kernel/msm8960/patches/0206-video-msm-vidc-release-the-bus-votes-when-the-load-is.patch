@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000206 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <build@localhost>
+Date: Wed, 23 Dec 2026 20:54:17 +0800
+Subject: [PATCH 206] video: msm: vidc: release the bus votes when the load is
+ zero (fork)
+
+msm_comm_scale_bus() bailed out with an error at zero load, so the vote
+of the last session (a video, an ad) stayed after it ended and held the
+multimedia fabric up for good.  Update both clients to vector 0 instead,
+which is what the release of every other msm_bus client does.
+---
+ drivers/media/video/msm_vidc/msm_vidc_common.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/video/msm_vidc/msm_vidc_common.c b/drivers/media/video/msm_vidc/msm_vidc_common.c
+index af414bc6..6799e2e8 100644
+--- a/drivers/media/video/msm_vidc/msm_vidc_common.c
++++ b/drivers/media/video/msm_vidc/msm_vidc_common.c
+@@ -104,9 +104,19 @@ int msm_comm_scale_bus(struct msm_vidc_core *core)
+ 	}
+ 	load = msm_comm_get_bus_load(core);
+ 	if (load <= 0) {
+-		pr_err("Failed to scale bus for %d load\n",
+-			load);
+-		goto fail_scale_bus;
++		/* No sessions: release the votes (vector 0, no bandwidth).
++		 * The stock code bailed out here, so the vote of the last
++		 * session stayed and the multimedia fabric never rested. */
++		rc = msm_bus_scale_client_update_request(
++				core->resources.bus_info.vcodec_handle, 0);
++		if (rc)
++			pr_err("Failed to release the vcodec bus vote: %d\n", rc);
++		if (core->resources.bus_info.ocmem_handle)
++			rc = msm_bus_scale_client_update_request(
++				core->resources.bus_info.ocmem_handle, 0);
++		if (rc)
++			pr_err("Failed to release the ocmem bus vote: %d\n", rc);
++		return 0;
+ 	}
+ 	rc = msm_bus_scale_client_update_request(
+ 			core->resources.bus_info.vcodec_handle,
+-- 
+2.25.1
+

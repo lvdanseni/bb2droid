@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:50:00 +0000
+Subject: [PATCH] usb: msm_otg: Q20: gate suspend on the live VBUS state
+
+This board has no PMIC interrupt chain, so nothing ever clears
+B_SESS_VLD: it was set at boot when the cable was in, and
+msm_otg_suspend() then refused every suspend for ever ("PM: Device
+msm_otg failed to suspend: error -16"), no matter that the cable was
+long gone.  Measured on the phone: with q20_suspend=test,10,auto the
+suspend core ran and aborted about every 23 s for two hours of
+screen-off idle, 0 completed suspends.
+
+The charger driver polls the PMIC rt status every 10 s and knows the
+live VBUS state.  Export it (q20_batt_usb_valid()) and let the suspend
+gate of this board ask that instead.  With the cable out the suspend
+can proceed; with the cable in the charger still refuses it, as before.
+The dcp and proprietary-charger exemptions are kept.
+
+---
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -868,6 +868,19 @@
+ #define Q20P_USBIN_VALID(p)	(!!((p)->rt[0] & BIT(7)))
+ #define Q20P_BATT_INSERTED(p)	(!!((p)->rt[0] & BIT(5)))
+ #define Q20P_VBATDET_LOW(p)	(!!((p)->rt[0] & BIT(4)))
++
++/*
++ * The live USB VBUS presence, as the 10 s poll of the PMIC rt status
++ * sees it.  msm_otg's B_SESS_VLD is set at boot and never cleared on
++ * this board (there is no PMIC interrupt chain), so its suspend check
++ * asks this instead (patch 0211).
++ */
++bool q20_batt_usb_valid(void)
++{
++	return q20p.rt_ok && Q20P_USBIN_VALID(&q20p);
++}
++EXPORT_SYMBOL_GPL(q20_batt_usb_valid);
++
+ /* block 2 */
+ #define Q20P_CHGDONE(p)		(!!((p)->rt[1] & BIT(5)))
+ #define Q20P_CHGFAIL(p)		(!!((p)->rt[1] & BIT(4)))
+--- a/drivers/usb/otg/msm_otg.c
++++ b/drivers/usb/otg/msm_otg.c
+@@ -52,6 +52,7 @@
+ #include <mach/msm_xo.h>
+ #include <mach/msm_bus.h>
+ #include <mach/rpm-regulator.h>
++#include <mach/q20_suspend.h>
+ 
+ #ifdef CONFIG_USB_HOST_EXTRA_NOTIFICATION
+ #include <linux/usb/host_ext_event.h>
+@@ -818,11 +819,24 @@
+ 	 * 2. host mode activation in progress due to Micro-A cable insertion
+ 	 */
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++	/*
++	 * No PMIC interrupt chain on this board: B_SESS_VLD was set at
++	 * boot and is never cleared, so the stock check would refuse
++	 * every suspend for ever.  The charger driver polls the PMIC rt
++	 * status every 10 s; that is the live VBUS state (patch 0211).
++	 */
++	if (q20_batt_usb_valid() && !dcp && !prop_charger) {
++		enable_irq(motg->irq);
++		return -EBUSY;
++	}
++#else
+ 	if ((test_bit(B_SESS_VLD, &motg->inputs) && !device_bus_suspend &&
+ 		!dcp && !prop_charger) || test_bit(A_BUS_REQ, &motg->inputs)) {
+ 		enable_irq(motg->irq);
+ 		return -EBUSY;
+ 	}
++#endif
+ 
+ 	/*
+ 	 * Chipidea 45-nm PHY suspend sequence:
+--- a/arch/arm/mach-msm/include/mach/q20_suspend.h
++++ b/arch/arm/mach-msm/include/mach/q20_suspend.h
+@@ -54,4 +54,15 @@
+ static inline int q20_rpm_cx(unsigned int uv) { return -ENODEV; }
+ #endif
+ 
++/*
++ * board-q20-batt.c: the live USB VBUS presence from the 10 s PMIC rt
++ * poll.  msm_otg's B_SESS_VLD is stuck at its boot value on this board
++ * (no PMIC interrupt chain), so its suspend gate asks this instead.
++ */
++#ifdef CONFIG_MACH_BB_CLASSIC
++bool q20_batt_usb_valid(void);
++#else
++static inline bool q20_batt_usb_valid(void) { return false; }
++#endif
++
+ #endif

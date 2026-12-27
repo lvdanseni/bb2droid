@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:35:00 +0000
+Subject: [PATCH] wifi: bcmdhd: Q20: short RX wakelock while the screen is off
+
+System-level bug #6 (dev34, 2026-12-26): with the screen off and no
+active wake locks, android.system.suspend@1.0 never writes the sleep
+state.  dhd_rx_frame arms wlan_rx_wake for DHD_PACKET_TIMEOUT_MS
+(500 ms) on every RX batch; with the LAN background stream (~2 pps)
+the lock is continuously re-armed, the number of active wakeup sources
+never reaches zero, SystemSuspend's wakeup_count write always fails
+and the device stays awake for ever (measured: 30 min unplugged, zero
+suspend attempts, 204 mAh/h while merely idling).
+
+Keep full function: packets are still received and delivered exactly
+as before (WL_HOST_WAKE wakes the SoC for each batch).  While the
+screen is off, dhd_set_suspend (invoked by the framework's
+SETSUSPENDMODE on screen state) arms rx_wake_short and dhd_rx_frame
+uses a 20 ms wakelock instead, so it always expires between batches
+and opens the inpr == 0 window the suspend daemon needs.
+--- a/drivers/net/wireless/bcmdhd/dhd.h
++++ b/drivers/net/wireless/bcmdhd/dhd.h
+@@ -272,6 +272,9 @@
+ 	/* Suspend disable flag and "in suspend" flag */
+ 	int suspend_disable_flag; /* "1" to disable all extra powersaving during suspend */
+ 	int in_suspend;			/* flag set to 1 when early suspend called */
++#ifdef CONFIG_MACH_BB_CLASSIC
++	int rx_wake_short;		/* screen-off: arm wlan_rx_wake for 20 ms, not 500 (0220) */
++#endif
+ 	/* DTIM skip value, default 0(or 1) means wake each DTIM
+ 	 * 3 means skip 2 DTIMs and wake up 3rd DTIM(9th beacon when AP DTIM is 3)
+ 	 */
+--- a/drivers/net/wireless/bcmdhd/dhd_linux.c
++++ b/drivers/net/wireless/bcmdhd/dhd_linux.c
+@@ -785,6 +785,9 @@
+ #endif
+ 				/* Kernel suspended */
+ 				DHD_ERROR(("%s: force extra Suspend setting \n", __FUNCTION__));
++#ifdef CONFIG_MACH_BB_CLASSIC
++				dhd->rx_wake_short = 1;
++#endif
+ 
+ #ifndef SUPPORT_PM2_ONLY
+ 				dhd_wl_ioctl_cmd(dhd, WLC_SET_PM, (char *)&power_mode,
+@@ -826,6 +829,9 @@
+ #endif
+ 				/* Kernel resumed  */
+ 				DHD_ERROR(("%s: Remove extra suspend setting \n", __FUNCTION__));
++#ifdef CONFIG_MACH_BB_CLASSIC
++				dhd->rx_wake_short = 0;
++#endif
+ 
+ #ifndef SUPPORT_PM2_ONLY
+ 				power_mode = PM_FAST;
+@@ -1953,7 +1959,16 @@
+ 			continue;
+ #endif
+ 		} else {
++#ifdef CONFIG_MACH_BB_CLASSIC
++			/*
++			 * Screen-off RX batches arm the wakelock for 20 ms instead
++			 * of 500 ms so it expires between batches and the system
++			 * suspend daemon can finally see inpr == 0 (patch 0220).
++			 */
++			tout_rx = dhdp->rx_wake_short ? 20 : DHD_PACKET_TIMEOUT_MS;
++#else
+ 			tout_rx = DHD_PACKET_TIMEOUT_MS;
++#endif
+ 		}
+ 
+ 		ASSERT(ifidx < DHD_MAX_IFS && dhd->iflist[ifidx]);

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:10:00 +0000
+Subject: [PATCH] rpm: Q20: keep the evidence when the firmware raises ERR_FATAL
+
+dev35, 21:13 2026-12-26: the first framework-initiated suspend (0220
+finally unblocked SystemSuspend) coincided with the screen-off mmfab
+request, and the RPM firmware raised ERR_FATAL; the stock handler
+panics at once, so the reset lost every trace of which message the
+firmware rejected.
+
+Record the last RPM messages (ctx, count, first pairs, timestamp) in a
+small ring, and on ERR_FATAL print the ring plus a dump of the ACK page
+before acknowledging the error and panicking as before.
+diff --git a/arch/arm/mach-msm/rpm.c b/arch/arm/mach-msm/rpm.c
+index 7c64f14b..2f5667c3 100644
+--- a/arch/arm/mach-msm/rpm.c
++++ b/arch/arm/mach-msm/rpm.c
+@@ -55,6 +55,37 @@ static uint32_t msm_rpm_sel_mask_size;
+ static struct msm_rpm_platform_data msm_rpm_data;
+ 
+ static DEFINE_MUTEX(msm_rpm_mutex);
++
++/*
++ * Message history for the ERR_FATAL handler (patch 0221): the RPM
++ * firmware rejects a message by raising the error interrupt, and the
++ * stock handler panics at once -- without a record the reset loses
++ * which request was in flight.  8 slots, no locking: read from the
++ * panic path only.
++ */
++struct msm_rpm_hist_ent {
++	unsigned long t;		/* jiffies */
++	unsigned int ctx;
++	int count;
++	u32 id0, v0, id1, v1;
++};
++static struct msm_rpm_hist_ent msm_rpm_hist[8];
++static unsigned int msm_rpm_hist_i;
++
++static void msm_rpm_hist_record(unsigned int ctx,
++	struct msm_rpm_iv_pair *req, int count)
++{
++	struct msm_rpm_hist_ent *h = &msm_rpm_hist[msm_rpm_hist_i % 8];
++
++	h->t = jiffies;
++	h->ctx = ctx;
++	h->count = count;
++	h->id0 = count > 0 ? req[0].id : 0;
++	h->v0 = count > 0 ? req[0].value : 0;
++	h->id1 = count > 1 ? req[1].id : 0;
++	h->v1 = count > 1 ? req[1].value : 0;
++	msm_rpm_hist_i++;
++}
+ static DEFINE_SPINLOCK(msm_rpm_lock);
+ static DEFINE_SPINLOCK(msm_rpm_irq_lock);
+ 
+@@ -240,6 +271,27 @@ static int msm_rpm_process_ack_interrupt(void)
+ 
+ static void msm_rpm_err_fatal(void)
+ {
++	unsigned int i, n;
++
++	/* Keep the evidence before acknowledging the error (patch 0221):
++	 * without this the reset loses which message the firmware
++	 * rejected (dev35: the first framework suspend, screen-off). */
++	pr_emerg("q20: rpm: ERR_FATAL: irq-mode request %p, poll-mode %p\n",
++		(void *)msm_rpm_request, (void *)&msm_rpm_request_poll_mode);
++	n = msm_rpm_hist_i < 8 ? msm_rpm_hist_i : 8;
++	for (i = 0; i < n; i++) {
++		struct msm_rpm_hist_ent *h =
++			&msm_rpm_hist[(msm_rpm_hist_i - 1 - i) % 8];
++		pr_emerg("q20: rpm: hist[-%u] ctx=%u count=%d id0=%u v0=%08x id1=%u v1=%08x t=%lu\n",
++			i, h->ctx, h->count, h->id0, h->v0, h->id1, h->v1, h->t);
++	}
++	for (i = 0; i < 32 && i < MSM_RPM_ID_LAST; i++) {
++		unsigned int reg = msm_rpm_data.target_id[i].id;
++		u32 v = msm_rpm_read(MSM_RPM_PAGE_ACK, reg);
++		if (v)
++			pr_emerg("q20: rpm:  ack[id=%u reg=%u] = %08x\n", i, reg, v);
++	}
++
+ 	/* Tell RPM that we're handling the interrupt */
+ 	__raw_writel(0x1, msm_rpm_data.ipc_rpm_reg);
+ 	panic("RPM error fataled");
+@@ -324,6 +376,7 @@ static int msm_rpm_set_exclusive(int ctx,
+ 
+ 	BUG_ON(msm_rpm_request);
+ 	msm_rpm_request = &msm_rpm_request_irq_mode;
++	msm_rpm_hist_record(ctx, req, count);
+ 
+ 	for (i = 0; i < count; i++) {
+ 		BUG_ON(target_enum(req[i].id) >= MSM_RPM_ID_LAST);
+@@ -378,6 +431,7 @@ static int msm_rpm_set_exclusive_noirq(int ctx,
+ 	msm_rpm_request_poll_mode.ctx_mask_ack = &ctx_mask_ack;
+ 	msm_rpm_request_poll_mode.sel_masks_ack = sel_masks_ack;
+ 	msm_rpm_request_poll_mode.done = NULL;
++	msm_rpm_hist_record(ctx, req, count);
+ 
+ 	spin_lock_irqsave(&msm_rpm_irq_lock, flags);
+ 	irq_chip = irq_get_chip(irq);

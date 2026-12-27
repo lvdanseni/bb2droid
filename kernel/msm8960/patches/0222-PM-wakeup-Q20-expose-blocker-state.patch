@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:45:00 +0000
+Subject: [PATCH] PM / wakeup: Q20: expose the raw blocker state in debugfs
+
+inpr (wakeup events in progress) has been stuck at 1-2 with no visible
+active source in the wakeup_sources table, keeping
+android.system.suspend blocked in its wakeup_count read for ever
+(root-caused 2026-12-26/27).  The table cannot show the mismatch, so
+add /sys/kernel/debug/pm_wakeup_debug:
+
+- the combined counter as split_counters() sees it;
+- every source with the active flag set;
+- every source whose active_count and relax_count disagree -- the
+  fingerprint of an activate whose deactivate took the early-return
+  in wakeup_source_deactivate() without clearing the counter.
+diff --git a/drivers/base/power/wakeup.c b/drivers/base/power/wakeup.c
+index bada0171..f9d3aea1 100644
+--- a/drivers/base/power/wakeup.c
++++ b/drivers/base/power/wakeup.c
+@@ -943,10 +943,50 @@ static const struct file_operations wakeup_sources_stats_fops = {
+ 	.release = single_release,
+ };
+ 
++/*
++ * Raw blocker state for the suspend-blocker forensics (patch 0222):
++ * the combined counter as split_counters() sees it, every source with
++ * the active flag set, and -- the leak fingerprint -- every source
++ * whose activate has no matching deactivate (active_count stuck above
++ * relax_count leaves inpr above zero with nothing visible active).
++ */
++static int pm_wakeup_debug_show(struct seq_file *m, void *v)
++{
++	struct wakeup_source *ws;
++	unsigned int cnt, inpr;
++
++	split_counters(&cnt, &inpr);
++	seq_printf(m, "combined: cnt=%u inpr=%u\n", cnt, inpr);
++
++	list_for_each_entry_rcu(ws, &wakeup_sources, entry) {
++		if (ws->active)
++			seq_printf(m, "ACTIVE: %s (active_count=%lu relax_count=%lu)\n",
++				   ws->name, ws->active_count, ws->relax_count);
++		else if (ws->active_count != ws->relax_count)
++			seq_printf(m, "MISMATCH: %s active_count=%lu relax_count=%lu\n",
++				   ws->name, ws->active_count, ws->relax_count);
++	}
++	return 0;
++}
++
++static int pm_wakeup_debug_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, pm_wakeup_debug_show, NULL);
++}
++
++static const struct file_operations pm_wakeup_debug_fops = {
++	.open = pm_wakeup_debug_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
+ static int __init wakeup_sources_debugfs_init(void)
+ {
+ 	wakeup_sources_stats_dentry = debugfs_create_file("wakeup_sources",
+ 			S_IRUGO, NULL, NULL, &wakeup_sources_stats_fops);
++	debugfs_create_file("pm_wakeup_debug", S_IRUGO, NULL, NULL,
++			&pm_wakeup_debug_fops);
+ 	return 0;
+ }
+ 

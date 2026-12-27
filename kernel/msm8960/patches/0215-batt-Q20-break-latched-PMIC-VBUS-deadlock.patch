@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:15:00 +0000
+Subject: [PATCH] batt: Q20: break the latched PMIC VBUS deadlock
+
+On dev29, unplugging the cable while charging from a low battery leaves
+PMIC rt[0] USBIN_VALID and charger 0x004 usb_active latched high for
+minutes, while the gauge shows -150..-400 mA continuous discharge.
+Charge policy trusts the latched bit, so charging never stops and 0211's
+suspend gate never opens (observed 2026-12-26).
+
+Use the gauge average current (< -30 mA) as a live tie-breaker in
+q20_batt_usb_valid(), and use that for the charge policy and the 0214
+msm_otg VBUS sync as well.
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -877,7 +877,17 @@
+  */
+ bool q20_batt_usb_valid(void)
+ {
+-	return q20p.rt_ok && Q20P_USBIN_VALID(&q20p);
++	if (!q20p.rt_ok || !Q20P_USBIN_VALID(&q20p))
++		return false;
++	/*
++	 * On this PMIC, rt[0] bit 7 (and charger 0x004 bit 5) can stay
++	 * latched high for minutes after the cable is removed while a
++	 * charge is in progress.  The gauge average current is the live
++	 * truth: a sustained discharge means VBUS is gone (patch 0215).
++	 */
++	if (q20g.ever_ok && q20g_ua(q20g.r.avgcur) < -30000)
++		return false;
++	return true;
+ }
+ EXPORT_SYMBOL_GPL(q20_batt_usb_valid);
+ 
+@@ -2099,7 +2109,7 @@
+ 		q20v.online = !!(Q20P_R(0x004) & BIT(5));
+ 	{
+ 		static bool last_usb;
+-		bool usb = q20p.rt_ok && Q20P_USBIN_VALID(&q20p);
++		bool usb = q20_batt_usb_valid();
+ 		if (usb != last_usb) {
+ 			last_usb = usb;
+ 			pr_info("q20: batt: USBIN_VALID %d -> msm_otg vbus state\n", usb);
+@@ -3426,7 +3436,7 @@
+ 				t / 10, q20b_iabs(t % 10), b);
+ 		q20k.band = b;
+ 	}
+-	usb = Q20P_USBIN_VALID(&q20p);
++	usb = q20_batt_usb_valid();
+ 	if (!usb) {
+ 		q20k.timeout = false;
+ 		q20k_idle_usb_gone(&q20k.idle);

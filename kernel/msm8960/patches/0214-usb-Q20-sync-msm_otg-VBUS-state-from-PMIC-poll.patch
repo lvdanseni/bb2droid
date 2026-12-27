@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 00:20:00 +0000
+Subject: [PATCH] usb: Q20: sync msm_otg VBUS state from the PMIC poll
+
+Q20 has no PMIC interrupt chain, so pm8921_charger_register_vbus_sn()
+never notifies msm_otg_set_vbus_state() after boot.  Once 0211 lets
+msm_otg enter LPM with the cable unplugged, the PHY comparators are off
+and re-plugging the cable is never detected: the USB gadget stays dead
+until a full reboot (observed 2026-12-25/26).
+
+Export msm_otg_set_vbus_state() and drive it from board-q20-batt.c's
+10 s PMIC rt poll on USBIN_VALID transitions, plus re-sync once on
+msm_otg_resume() so USB comes back immediately after suspend/resume.
+--- a/drivers/usb/otg/msm_otg.c
++++ b/drivers/usb/otg/msm_otg.c
+@@ -105,6 +105,11 @@
+ #endif
+ 
+ static DECLARE_COMPLETION(pmic_vbus_init);
++#ifdef CONFIG_MACH_BB_CLASSIC
++void msm_otg_set_vbus_state(int online);
++#else
++static void msm_otg_set_vbus_state(int online);
++#endif
+ static struct msm_otg *the_msm_otg;
+ static bool debug_aca_enabled;
+ static bool debug_bus_voting_enabled;
+@@ -1085,6 +1090,14 @@
+ 	if (motg->async_irq)
+ 		disable_irq(motg->async_irq);
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++	/*
++	 * No PMIC VBUS interrupt on this board: the PHY comparators were off
++	 * in LPM, so re-sync the live PMIC VBUS state on resume to bring the
++	 * gadget back immediately instead of waiting for the 10 s poll (0214).
++	 */
++	msm_otg_set_vbus_state(q20_batt_usb_valid() ? 1 : 0);
++#endif
+ 	dev_info(phy->dev, "USB exited from low power mode\n");
+ 
+ 	return 0;
+@@ -3241,11 +3254,20 @@
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++/* Q20: driven by board-q20-batt.c's 10 s PMIC rt poll (patch 0214). */
++void msm_otg_set_vbus_state(int online)
++#else
+ static void msm_otg_set_vbus_state(int online)
++#endif
+ {
+ 	static bool init;
+ 	struct msm_otg *motg = the_msm_otg;
+-	struct usb_otg *otg = motg->phy.otg;
++	struct usb_otg *otg;
++
++	if (!motg)
++		return;
++	otg = motg->phy.otg;
+ 
+ 	/* In A Host Mode, ignore received BSV interrupts */
+ 	if (otg->phy->state >= OTG_STATE_A_IDLE)
+@@ -3277,6 +3299,9 @@
+ 	else
+ 		queue_work(system_nrt_wq, &motg->sm_work);
+ }
++#ifdef CONFIG_MACH_BB_CLASSIC
++EXPORT_SYMBOL_GPL(msm_otg_set_vbus_state);
++#endif
+ 
+ static void msm_pmic_id_status_w(struct work_struct *w)
+ {
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -881,6 +881,10 @@
+ }
+ EXPORT_SYMBOL_GPL(q20_batt_usb_valid);
+ 
++/* Q20 has no PMIC VBUS interrupt chain: feed the live poll state to msm_otg
++ * so its B_SESS_VLD / gadget follow cable plug and unplug (patch 0214). */
++extern void msm_otg_set_vbus_state(int online);
++
+ /* block 2 */
+ #define Q20P_CHGDONE(p)		(!!((p)->rt[1] & BIT(5)))
+ #define Q20P_CHGFAIL(p)		(!!((p)->rt[1] & BIT(4)))
+@@ -2093,6 +2097,15 @@
+ 		q20v.online = Q20P_USBIN_VALID(&q20p);
+ 	else if (q20p.regs_ok)
+ 		q20v.online = !!(Q20P_R(0x004) & BIT(5));
++	{
++		static bool last_usb;
++		bool usb = q20p.rt_ok && Q20P_USBIN_VALID(&q20p);
++		if (usb != last_usb) {
++			last_usb = usb;
++			pr_info("q20: batt: USBIN_VALID %d -> msm_otg vbus state\n", usb);
++			msm_otg_set_vbus_state(usb ? 1 : 0);
++		}
++	}
+ 	/*
+ 	 * temperature: the accepted thermistor reading (kept through a failed
+ 	 * one); before the first, the gauge's copy of what BB10 wrote

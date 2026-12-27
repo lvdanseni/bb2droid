@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:40:00 +0000
+Subject: [PATCH] ARM: msm: Q20: CPU1 can die again, and the suspend sleep
+ loop sleeps in WFI
+
+Two changes for a real screen-off suspend:
+
+platsmp-q20.c: the die path is implemented instead of refused.  The old
+"cannot be recalled" limitation was only about the one-shot park stub;
+platform_cpu_die() now rebuilds the same state by hand -- flush the
+caches, drop the MMU and caches, mask A and I -- and polls pen_release
+with wfe until CPU0's boot_secondary() writes it back and sends
+dsb_sev(), which wakes the wfe.  The jump back goes to the physical
+entry of q20_secondary_entry, so the entry code sees the state it
+expects.  CPU_DOWN_PREPARE therefore allows CPU1 down: disable_nonboot_cpus()
+works, and enable_nonboot_cpus() brings CPU1 back through
+boot_secondary() as suspend always did.
+
+board-q20-sleep-test.c: the sleep loop of the bounded test suspend no
+longer spins.  It programs the CPU0 clock event GPT (stopped by the
+clockevent suspend) as the wake timer for the next watchdog pet or the
+end of the plan, re-enables its PPI in the distributor, and sleeps in
+WFI; a real wakeup interrupt from the drivers' enable_irq_wake() set
+ends a sleep one poll earlier.  The pet happens on waking, every 5 s,
+so the AP and PMIC watchdogs keep their margins.  The GPT interrupt
+never runs a handler: with interrupts off the match only ends the WFI.
+The begin() online check moved to enter(), because the suspend core
+takes the non-boot CPUs down between the two.  The wake clock is the
+same 32.768 kHz source the loop already reads.
+
+The suspend still runs with the voltage the active RPM set holds (the
+q20_cpufreq linkage keeps the cores at 384 MHz and 0.85 V across it).
+No SPM power collapse is involved; the CPU simply stops in WFI instead
+of spinning.
+
+---
+--- a/arch/arm/mach-msm/platsmp-q20.c
++++ b/arch/arm/mach-msm/platsmp-q20.c
+@@ -38,9 +38,16 @@
+  * instruction on, so CPU0 can say how far it came; the page survives a reset
+  * and can be read from BB10 as well.  /proc/q20_smp shows all of it.
+  *
+- * What is not supported: taking CPU1 offline again.  There is no way back
+- * into the stub and no power collapse (hotplug.c would call the SPM driver).
+- * CPU_DOWN_PREPARE for CPU1 is refused.
++ * What changed for suspend (fork): CPU1 can now be taken offline.  The
++ * die path (platform_cpu_die) rebuilds the stub state -- caches and MMU
++ * off, A and I masked -- and polls pen_release with wfe; CPU0's
++ * boot_secondary() writes pen_release and sends dsb_sev(), which wakes
++ * the wfe, and the core jumps back into q20_secondary_entry at the
++ * physical entry address, the state the entry code expects.  There is
++ * still no way back into the BB10 park stub itself and no SPM power
++ * collapse: the dying core idles in its own loop at whatever clock
++ * q20_cpufreq has parked the cores on.  suspend needs this, because
++ * disable_nonboot_cpus() calls cpu_down(1) before the sleep loop.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -436,6 +443,25 @@
+ 	       !pfn_valid(__phys_to_pfn(pa));
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Taking CPU1 offline and back                                         */
++/* ------------------------------------------------------------------ */
++/*
++ * The stub wait in the park page is a one-shot: once CPU1 has a stack it
++ * cannot go back into it (the SPM the stock hotplug would call is not
++ * running, and nothing here can re-arm BB10's park word).  But the state
++ * the stub waits in -- caches and MMU off, A and I masked, one word to
++ * watch -- is exactly what a die loop can rebuild: flush, drop the MMU,
++ * and poll pen_release with wfe until CPU0's boot_secondary() writes it
++ * again (it also sends dsb_sev(), which wakes the wfe).  The jump back
++ * goes to q20_secondary_entry the same way the stub jumped, with the
++ * MMU off and at the physical entry address, so the stage checks in the
++ * entry code see the state they expect.
++ *
++ * suspend needs this: disable_nonboot_cpus() calls cpu_down(1) before
++ * the sleep loop starts, and enable_nonboot_cpus() brings CPU1 back
++ * through boot_secondary() on the way out.
++ */
+ void __init smp_init_cpus(void)
+ {
+ 	set_cpu_possible(0, true);
+@@ -541,8 +567,9 @@
+ 		}
+ 		break;
+ 	case CPU_DOWN_PREPARE:
+-		pr_warn("q20: smp: CPU1 cannot be taken offline on this board\n");
+-		return notifier_from_errno(-EPERM);
++		/* the die loop rebuilds the stub state, so this works now */
++		pr_info("q20: smp: CPU1 going down (die loop; boot_secondary can bring it back)\n");
++		return NOTIFY_OK;
+ 	}
+ 	return NOTIFY_OK;
+ }
+--- a/arch/arm/mach-msm/board-q20-sleep-test.c
++++ b/arch/arm/mach-msm/board-q20-sleep-test.c
+@@ -68,8 +68,10 @@
+ #include <asm/mach-types.h>
+ #include <asm/hardware/gic.h>
+ #include <asm/mach/time.h>
++#include <asm/system.h>
+ 
+ #include <mach/msm_iomap.h>
++#include <mach/irqs.h>
+ #include <mach/q20_suspend.h>
+ 
+ #include "timer.h"
+@@ -79,6 +81,20 @@
+ #define Q20_SLP_TZ_MARGIN_MS	60000
+ #define Q20_SLP_GIC_WORDS	9	/* 288 interrupts (docs/research) */
+ 
++/* The CPU0 clock event GPT (stopped by the clockevent suspend), used as
++ * the wake timer of the sleep loop: 32.768 kHz, same source as the SCLK
++ * the loop already reads.  See timer.c: regbase MSM_TMR_BASE + 0x4, the
++ * match and enable registers relative to that, IRQ INT_GP_TIMER_EXP --
++ * a PPI of CPU0, word 0 bit 18 of the distributor. */
++#define Q20_SLP_GPT_BASE	(MSM_TMR_BASE + 0x4)
++#define Q20_SLP_GPT_PPI_WORD	0
++#define Q20_SLP_GPT_PPI_BIT	(INT_GP_TIMER_EXP - 32 * Q20_SLP_GPT_PPI_WORD)
++
++/* The GPT registers, as timer.c drives them (offsets from its regbase). */
++#define Q20_SLP_GPT_MATCH	0x0000
++#define Q20_SLP_GPT_ENABLE	0x0008
++#define Q20_SLP_GPT_EN		1
++
+ enum {
+ 	Q20_SLP_NONE,
+ 	Q20_SLP_TIME,
+@@ -114,13 +130,19 @@
+ 	return (u32)div_u64((u64)ticks * 1000, Q20_SLP_SCLK_HZ);
+ }
+ 
+-/* The lowest pending SPI that is enabled (during suspend: a wakeup one), or 0. */
++/* The lowest pending SPI (word 1+) or PPI (word 0, bits 16..31) that is
++ * enabled, or 0.  During suspend only the wakeup set and the GPT the
++ * loop itself enables are on. */
+ static int q20_slp_pending_irq(void)
+ {
+ 	void __iomem *dist = MSM_QGIC_DIST_BASE;
+ 	u32 p;
+ 	int i;
+ 
++	p = (readl_relaxed(dist + GIC_DIST_PENDING_SET + 0) &
++	     readl_relaxed(dist + GIC_DIST_ENABLE_SET + 0)) & 0xffff0000u;
++	if (p)
++		return __ffs(p);
+ 	for (i = 1; i < Q20_SLP_GIC_WORDS; i++) {
+ 		p = readl_relaxed(dist + GIC_DIST_PENDING_SET + 4 * i) &
+ 		    readl_relaxed(dist + GIC_DIST_ENABLE_SET + 4 * i);
+@@ -164,17 +186,39 @@
+ static int q20_slp_begin(suspend_state_t state)
+ {
+ 	q20_slp_entered = false;
+-	if (num_online_cpus() > 1) {
+-		pr_warn("q20: suspend test: refused: CPU1 is online and cannot be taken down on this board (boot with q20_smp=off)\n");
+-		return -EBUSY;
+-	}
++	/*
++	 * CPU1 may still be online here: the suspend core takes the
++	 * non-boot CPUs down after this, and platsmp-q20.c can now die
++	 * and come back.  The check moved to enter(), which runs when
++	 * only CPU0 should be left.
++	 */
+ 	return 0;
+ }
+ 
+-/* CPU0 alone, interrupts off, time keeping suspended. */
++/* Arm the CPU0 GPT to fire @ms from now and make the interrupt visible.
++ * The clockevent suspend stopped the timer and the GIC syscore dropped
++ * its enable bit; the loop reprograms both.  The handler never runs:
++ * with interrupts off the match just ends the WFI, and the loop's
++ * pending_irq() sees the PPI on the next poll. */
++static void q20_slp_gpt_arm(u32 from_ticks, u32 in_ticks)
++{
++	writel_relaxed(from_ticks + in_ticks, Q20_SLP_GPT_BASE + Q20_SLP_GPT_MATCH);
++	writel_relaxed(Q20_SLP_GPT_EN, Q20_SLP_GPT_BASE + Q20_SLP_GPT_ENABLE);
++	writel_relaxed(1u << Q20_SLP_GPT_PPI_BIT,
++		       MSM_QGIC_DIST_BASE + GIC_DIST_ENABLE_SET +
++		       4 * Q20_SLP_GPT_PPI_WORD);
++}
++
++/* CPU0 alone, interrupts off, time keeping suspended.
++ *
++ * The loop sleeps in WFI between the events it must act on -- the next
++ * watchdog pet (every 5 s) and the end of the plan -- and lets the GPT
++ * interrupt end each WFI.  A real wakeup interrupt (anything the
++ * drivers asked enable_irq_wake() for) also ends it, one poll earlier.
++ * The CPU is in WFI almost all the time now, instead of spinning. */
+ static int q20_slp_enter(suspend_state_t state)
+ {
+-	u32 t0, now, ticks = 0, limit, step, pet_at;
++	u32 t0, now, limit, step, pet_at;
+ 	unsigned int plan, tz;
+ 
+ 	q20_slp_entered = true;
+@@ -183,6 +227,12 @@
+ 	q20_slp_irq = 0;
+ 	q20_slp_read_wakeset();
+ 
++	if (num_online_cpus() > 1) {
++		pr_warn("q20: suspend: refused: CPU1 is still online (disable_nonboot_cpus failed)\n");
++		q20_slp_reason = Q20_SLP_NONE;
++		return -EBUSY;
++	}
++
+ 	plan = q20_suspend_test_s * 1000;
+ 	tz = q20_tz_sleep_budget_ms();
+ 	q20_slp_tz_ms = tz;
+@@ -214,21 +264,24 @@
+ 			q20_slp_reason = Q20_SLP_NO_CLOCK;
+ 			break;
+ 		}
+-		ticks = now - t0;
+-		if (ticks >= limit)
++		if (now - t0 >= limit)
+ 			break;
+-		if (ticks >= pet_at) {
++		if (now >= pet_at) {
+ 			q20_slp_pet();
+ 			pet_at += step;
+ 		}
+ 		q20_slp_irq = q20_slp_pending_irq();
+-		if (q20_slp_irq) {
++		if (q20_slp_irq && q20_slp_irq != INT_GP_TIMER_EXP) {
+ 			q20_slp_reason = Q20_SLP_IRQ;
+ 			break;
+ 		}
++		/* sleep until the next pet or the end of the plan */
++		q20_slp_gpt_arm(now,
++				(pet_at < t0 + limit ? pet_at : t0 + limit) - now);
++		wfi();
+ 	}
+ 	q20_slp_pet();
+-	q20_slp_ms = q20_slp_ticks_to_ms(ticks);
++	q20_slp_ms = q20_slp_ticks_to_ms(now - t0);
+ 	return 0;
+ }
+ 

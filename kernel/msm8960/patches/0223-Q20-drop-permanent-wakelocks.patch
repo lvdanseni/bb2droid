@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:30:00 +0000
+Subject: [PATCH] Q20: drop the two permanent wakelocks that blocked the
+ framework suspend for ever
+
+Two wakeup sources were held from boot and never released, so the
+combined inpr never reached zero and android.system.suspend stayed
+stuck in its blocking wakeup_count read for ever (root-caused with
+the debugfs wakeup_sources table on 2026-12-27):
+
+- board-q20-batt.c took "q20_charge" (q20k.wake) once at init and
+  never released it, even in the q20_chg=leave mode where BB10 keeps
+  owning the charging;
+- msm_otg.c took its wlock unconditionally at probe, and the 0214
+  poll sync only fires on a VBUS state *change*, so with no cable at
+  boot the lock was never released either.
+
+Function is untouched: charging supervision keeps running from the
+10 s poll while awake, the PMIC enforces the charge row by itself
+while suspended, packets and the USB gadget work exactly as before.
+These two locks only ever forced the SoC to stay awake.
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -3727,8 +3727,15 @@
+ 		pr_info("q20: charge: CHG_EN set as found: taken over as a charge started now\n");
+ 	}
+ #ifdef CONFIG_HAS_WAKELOCK
++	/*
++	 * The "q20_charge" wakelock used to be taken here for ever, which
++	 * kept inpr >= 1 and blocked the framework suspend for good
++	 * (patch 0223).  The 10 s poll already supervises the charger
++	 * whenever the system is awake, and the PMIC enforces the charge
++	 * row by itself while suspended, so the system no longer needs to
++	 * be pinned awake for charging to work.
++	 */
+ 	wake_lock_init(&q20k.wake, WAKE_LOCK_SUSPEND, "q20_charge");
+-	wake_lock(&q20k.wake);
+ #endif
+ 	register_reboot_notifier(&q20k_reboot_nb);
+ 	if (!proc_create("q20_charge", S_IRUSR | S_IWUSR, NULL, &q20k_proc_fops))
+--- a/drivers/usb/otg/msm_otg.c
++++ b/drivers/usb/otg/msm_otg.c
+@@ -998,7 +998,12 @@
+ 	if (!atomic_read(&motg->in_lpm))
+ 		return 0;
+ 
+-	wake_lock(&motg->wlock);
++	/*
++	 * No wakelock here: with no cable at boot this used to be held for
++	 * ever (the 0214 poll sync only fires on a state change), keeping
++	 * inpr above zero and blocking the framework suspend (patch 0223).
++	 * The 10 s poll syncs the lock to the real VBUS presence.
++	 */
+ 
+ 	/* Vote for TCXO when waking up the phy */
+ 	if (motg->lpm_flags & XO_SHUTDOWN) {

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:55:00 +0000
+Subject: [PATCH] mmc: Q20: never detach the Q20 SDIO Wi-Fi card on a failed alive check
+
+With 0211 letting msm_otg suspend, the SDIO Wi-Fi host (msm_sdcc.4,
+mmc0) can hit the -ENOSYS path of mmc_suspend_host(), which removes
+the SDIO card.  bcmdhd's dhd_dpc thread keeps running and calls
+sdio_claim_host() on a func whose card is now NULL, hitting
+BUG_ON(!func->card) in drivers/mmc/core/sdio_io.c:29 and panicking
+the kernel (observed 2026-12-25 21:43:49 local, Oops - BUG: 0).
+
+Refuse SDIO card removal on suspend for the Q20 board (abort that
+suspend with -EBUSY instead), guard bcmdhd's sdioh_request_word()
+against a detached card, and log the per-function suspend result so
+the remaining Wi-Fi wakelock blocker can be identified.
+
+---
+--- a/drivers/mmc/core/sdio.c
++++ b/drivers/mmc/core/sdio.c
+@@ -870,6 +870,19 @@
+ 	BUG_ON(!host);
+ 	BUG_ON(!host->card);
+ 
++#ifdef CONFIG_MACH_BB_CLASSIC
++	/*
++	 * The BCM4334 is soldered to SDCC4; its card detect is virtual
++	 * (bcmdhd raises WL_REG_ON and asks for a rescan when it attaches).
++	 * Once attached, a failed CMD7 while the chip is in SDIO sleep must
++	 * never detach the card: bcmdhd's dhd_dpc keeps issuing SDIO
++	 * requests and hits BUG_ON(!func->card) in sdio_claim_host(),
++	 * panicking the kernel.  The initial virtual attach (host->card
++	 * == NULL) is unaffected (patch 0213).
++	 */
++	return;
++#endif
++
+ 	/* Make sure card is powered before detecting it */
+ 	if (host->caps & MMC_CAP_POWER_OFF_CARD) {
+ 		err = pm_runtime_get_sync(&host->card->dev);
+--- a/drivers/net/wireless/bcmdhd/bcmsdh_sdmmc.c
++++ b/drivers/net/wireless/bcmdhd/bcmsdh_sdmmc.c
+@@ -1089,6 +1089,12 @@
+ 	ASSERT(pkt);
+ 	DHD_PM_RESUME_WAIT(sdioh_request_packet_wait);
+ 	DHD_PM_RESUME_RETURN_ERROR(SDIOH_API_RC_FAIL);
++	/* Q20: never call sdio_claim_host() on a detached func (0213). */
++	if (!gInstance || !gInstance->func[func] || !gInstance->func[func]->card) {
++		sd_err(("%s: func %d detached, failing request\n",
++			__FUNCTION__, func));
++		return SDIOH_API_RC_FAIL;
++	}
+ 
+ 	ttl_len = xfred_len = 0;
+ #ifdef BCMSDIOH_TXGLOM

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bb2droid fork <lvdanseni@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:45:00 +0000
+Subject: [PATCH] wifi: bcmdhd: Q20: keep only unicast in the suspend whitelist
+
+With the screen off the driver enables the firmware whitelist entries
+100 (unicast), 104 (mDNS pass) and 105 (ARP pass).  On this LAN the
+ARP/mDNS bursts reach ~27 pps; every whitelisted burst is delivered
+over SDIO and asserts WL_HOST_WAKE, waking the SoC ~2x/s during
+suspend (measured 32 wakes / 15 s, 2026-12-26).
+
+The firmware already answers ARP itself (arpoe enabled at attach) and
+mDNS discovery is pointless asleep, so for this board only entry 100
+stays enabled while suspended: 104/105 get an explicit enable=0 for
+the sleep and are restored by the normal resume path.
+--- a/drivers/net/wireless/bcmdhd/dhd_linux.c
++++ b/drivers/net/wireless/bcmdhd/dhd_linux.c
+@@ -725,6 +725,24 @@
+ 	    (dhd_support_sta_mode(dhd) && !dhd->dhcp_in_progress)))
+ 	    {
+ 		for (i = 0; i < dhd->pktfilter_count; i++) {
++			int en = value;
++#ifdef CONFIG_MACH_BB_CLASSIC
++			/*
++			 * Screen-off whitelist for this board (patch 0216): the
++			 * firmware already answers ARP with arpoe and mDNS
++			 * discovery is pointless asleep, but entries 104/105
++			 * pass those packets through and the LAN's ARP/mDNS
++			 * bursts (~27 pps measured) then wake the CPU over
++			 * WL_HOST_WAKE.  Keep only the unicast entry (100)
++			 * enabled while suspended; the explicit enable=0 for
++			 * 104/105 switches them off in the firmware for the
++			 * duration of the sleep, and the normal resume path
++			 * (value == 0) restores the previous state.
++			 */
++			if (en && (i == DHD_MDNS_FILTER_NUM ||
++				   i == DHD_ARP_FILTER_NUM))
++				en = 0;
++#endif
+ 			if (value && (i == DHD_ARP_FILTER_NUM) &&
+ 			  !_turn_on_arp_filter(dhd, dhd->op_mode)) {
+ 				DHD_TRACE(("Do not turn on ARP white list pkt filter:"
+@@ -733,7 +751,7 @@
+ 				continue;
+ 			}
+ 			dhd_pktfilter_offload_enable(dhd, dhd->pktfilter[i],
+-				value, dhd_master_mode);
++				en, dhd_master_mode);
+ 		}
+ 	}
+ #endif /* PKT_FILTER_SUPPORT */
