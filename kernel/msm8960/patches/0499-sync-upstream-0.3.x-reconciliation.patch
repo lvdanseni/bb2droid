@@ -622,10 +622,18 @@ index ead7d9ef..17dfc9cc 100644
  #include <linux/kernel.h>
  #include <linux/init.h>
 diff --git a/arch/arm/mach-msm/board-q20-sleep-test.c b/arch/arm/mach-msm/board-q20-sleep-test.c
-index fa91f396..c1c5d4aa 100644
+index fa91f396..afc34ab0 100644
 --- a/arch/arm/mach-msm/board-q20-sleep-test.c
 +++ b/arch/arm/mach-msm/board-q20-sleep-test.c
-@@ -101,6 +101,7 @@ enum {
+@@ -64,6 +64,7 @@
+ #include <linux/suspend.h>
+ #include <linux/time.h>
+ #include <linux/math64.h>
++#include <linux/ratelimit.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/hardware/gic.h>
+@@ -101,6 +102,7 @@ enum {
  	Q20_SLP_IRQ,
  	Q20_SLP_TZ,
  	Q20_SLP_NO_CLOCK,
@@ -633,7 +641,7 @@ index fa91f396..c1c5d4aa 100644
  };
  
  static const char * const q20_slp_why[] = {
-@@ -109,6 +110,7 @@ static const char * const q20_slp_why[] = {
+@@ -109,6 +111,7 @@ static const char * const q20_slp_why[] = {
  	[Q20_SLP_IRQ] = "interrupt",
  	[Q20_SLP_TZ] = "trustzone-budget",
  	[Q20_SLP_NO_CLOCK] = "no-sleep-clock",
@@ -641,7 +649,7 @@ index fa91f396..c1c5d4aa 100644
  };
  
  static bool q20_slp_entered;
-@@ -183,9 +185,43 @@ static void q20_slp_pet(void)
+@@ -183,9 +186,43 @@ static void q20_slp_pet(void)
  	q20_tft_suspend_kick();
  }
  
@@ -685,7 +693,7 @@ index fa91f396..c1c5d4aa 100644
  	/*
  	 * CPU1 may still be online here: the suspend core takes the
  	 * non-boot CPUs down after this, and platsmp-q20.c can now die
-@@ -273,6 +309,7 @@ static int q20_slp_enter(suspend_state_t state)
+@@ -273,6 +310,7 @@ static int q20_slp_enter(suspend_state_t state)
  		q20_slp_irq = q20_slp_pending_irq();
  		if (q20_slp_irq && q20_slp_irq != INT_GP_TIMER_EXP) {
  			q20_slp_reason = Q20_SLP_IRQ;
