@@ -263,6 +263,9 @@ NAMES = {'autostart-hook': 'libslog2.so.1'}
 GPU_DRIVER_LIST = os.path.join('gpu-driver', 'q20-gpu-driver.txt')
 GPU_DRIVER_SWITCH = 'Q20_GPU_DRIVER_IN_IMAGE'
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
+# Fork: the kernel's COMMAND_LINE_SIZE (arch/arm/include/asm/setup.h): a longer command line is cut off at its end
+# without a word of it, so the release refuses one that does not fit.
+COMMAND_LINE_SIZE = 1024
 # Fork: the line of a kernel patch that sets the size of the write fence's allow table (the internal storage).
 FENCE_DEFINE = re.compile(r'\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]{1,5})[ \t]*\Z')
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
@@ -618,6 +621,9 @@ def check_command_line(words, rules, where):
     """The flavour's rules for a command line: no word matches a forbidden_command_line pattern, and every word
     of required_command_line is there exactly once, as the only word of its name (the kernel takes the last
     word of a name, and takes its own default when there is none)."""
+    if len(' '.join(words)) > COMMAND_LINE_SIZE:
+        raise Refused('%s: %s is %d bytes, the kernel takes %d (COMMAND_LINE_SIZE): the words at the end would be '
+                      'cut off without a word of it' % (rules['name'], where, len(' '.join(words)), COMMAND_LINE_SIZE))
     for rule in rules['forbidden_command_line']:
         hits = [word for word in words if re.fullmatch(rule['pattern'], word)]
         if hits:
