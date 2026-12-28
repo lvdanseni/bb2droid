@@ -21,8 +21,15 @@ Absorbs the fork patches 0211-0215, 0217, 0218, 0219 (the USB gate and
 sync, the SDIO card keep, the battery chain) and upstream's 0200/0201
 (the touch jitter, the RTC), 0205 (the cameras in the release kernel),
 whose per-file changes needed the merged context to apply.
+
+The PMIC RTC driver (CONFIG_RTC_DRV_Q20, CONFIG_RTC_HCTOSYS) is in the
+release configuration too, next to the test configuration that fork
+patch 0408 gave it: the standard flavour's command line asks for
+q20_rtc=on, and make-atags.py refuses a switch the kernel has no code
+for, so a release kernel built from q20_android_defconfig would have
+been refused.
 diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
-index b64f6e64..65eadfd0 100644
+index b64f6e64..9a5c0941 100644
 --- a/arch/arm/configs/q20_android_defconfig
 +++ b/arch/arm/configs/q20_android_defconfig
 @@ -443,10 +443,13 @@ CONFIG_SPS=y
@@ -39,7 +46,7 @@ index b64f6e64..65eadfd0 100644
  CONFIG_Q20_IDLE=y
  CONFIG_SLIMBUS=y
  CONFIG_SLIMBUS_MSM_CTRL=y
-@@ -456,3 +459,33 @@ CONFIG_Q20_AUDIO_PLAY=y
+@@ -456,3 +459,38 @@ CONFIG_Q20_AUDIO_PLAY=y
  CONFIG_SND_SOC_Q20_CLASSIC=y
  CONFIG_Q20_TORCH=y
  CONFIG_Q20_CHARGE=y
@@ -73,6 +80,11 @@ index b64f6e64..65eadfd0 100644
 +# CONFIG_MEDIA_TUNER_TDA18212 is not set
 +# CONFIG_VIDEO_CAPTURE_DRIVERS is not set
 +# CONFIG_RADIO_ADAPTERS is not set
++
++# Q20 PMIC RTC over raw SSBI: wall clock from hardware at boot
++CONFIG_RTC_HCTOSYS=y
++CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
++CONFIG_RTC_DRV_Q20=y
 diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
 index 8a492d6f..1d409f20 100644
 --- a/arch/arm/configs/q20_android_test_defconfig
