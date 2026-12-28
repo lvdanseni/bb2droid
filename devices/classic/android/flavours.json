@@ -111,7 +111,10 @@
       "signing": "any",
       "release_kernel": false,
       "build_record": "optional",
-      "fixed_switches": {},
+      "fixed_switches": {
+        "Q20_CAMERA_HAL": "camera",
+        "Q20_WITH_TELEPHONY": "true"
+      },
       "image_properties": {
         "ro.vendor.q20.flavour": "dev"
       },
