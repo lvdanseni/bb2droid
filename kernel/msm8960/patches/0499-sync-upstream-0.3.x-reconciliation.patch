@@ -193,7 +193,7 @@ index 26077300..ced49c5f 100644
   *   q20_cam=off   (default) nothing is read or written
   *   q20_cam=on    at boot: prepare only (below); power only on request
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
-index 00b5eaf4..7044ddcc 100644
+index 00b5eaf4..83912cf4 100644
 --- a/arch/arm/mach-msm/board-q20-cpufreq.c
 +++ b/arch/arm/mach-msm/board-q20-cpufreq.c
 @@ -3,8 +3,7 @@
@@ -215,6 +215,27 @@ index 00b5eaf4..7044ddcc 100644
   */
  #include <linux/kernel.h>
  #include <linux/init.h>
+@@ -98,6 +97,7 @@
+ #define Q20_CF_HFPLL_MODE_ON	7
+ #define Q20_CF_HFPLL_L_1512	0x38
+ #define Q20_CF_HFPLL_L_1512_BB10	0x26	/* L BB10 left on this unit at 1512 MHz */
++#define Q20_CF_HFPLL_L_1242		0x2e	/* the new baseline's acpuclock boot rate: 1242 MHz at 1.15 V (VCTL 0xa0) */
+ #define Q20_CF_VCTL_MIN		0x9a	/* as BB10 left both cores; above 975 mV for 756 MHz */
+ #define Q20_CF_PLL8_ACTIVE	BIT(16)
+ #define Q20_CF_PLL8_VOTE	BIT(8)
+@@ -281,9 +281,10 @@ static bool q20_cf_check(int cpu, int to)
+ 		return false;
+ 	}
+ 	if ((mode & 0x7) != Q20_CF_HFPLL_MODE_ON ||
+-	    (l != Q20_CF_HFPLL_L_1512 && l != Q20_CF_HFPLL_L_1512_BB10)) {
++	    (l != Q20_CF_HFPLL_L_1512 && l != Q20_CF_HFPLL_L_1512_BB10 &&
++	     l != Q20_CF_HFPLL_L_1242)) {
+ 		snprintf(q20_cf_why, sizeof(q20_cf_why),
+-			 "cpu%d HFPLL MODE 0x%x L 0x%x, not BB10's running 1512 MHz (7, 0x38 or 0x26)", cpu, mode, l);
++			 "cpu%d HFPLL MODE 0x%x L 0x%x, not a known 1512/1242 MHz state (7, 0x38, 0x26 or 0x2e)", cpu, mode, l);
+ 		return false;
+ 	}
+ 	if ((vctl & 0x80) != 0x80 || vctl < Q20_CF_VCTL_MIN) {
 diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
 index 3e739fd1..5036738b 100644
 --- a/arch/arm/mach-msm/board-q20-input.c
