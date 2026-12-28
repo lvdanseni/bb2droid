@@ -23,6 +23,83 @@ are in UTC.
   fingerprints in `release-info.txt`, and the fork's host tests and `docs/building.md` /
   `android/build/build.sh` / `tools/release/README.md` agree again. dev20 is dev19 with aligned
   vendor build metadata (`BUILD_DATETIME=1798017020`), no functional image change.
+- The development flavour fixes its build switches, `Q20_WITH_TELEPHONY=true` and
+  `Q20_CAMERA_HAL=camera`. It left them to the environment, so a plain build of it had no
+  `libril-q20` and no VoLTE properties in the vendor image, and the camera was the torch HAL. The
+  gate in `device.mk` and `BoardConfig.mk` asks for the fork's telephone together with the dev
+  flavour, and the flavour did not say so: the switch was only ever set by hand.
+- The command line of the development boot configuration was 1049 bytes and the eMMC one 1117, over
+  the kernel's 1024 (`COMMAND_LINE_SIZE`): the words at their end would have been cut off without a
+  word of it. The eMMC one has the 22 bytes of the `q20_park` word the boot bundle adds on top.
+  They are 963 and 993 bytes now. The development configuration keeps the real time clock, the
+  notification LED, the vibrator, the PMIC's power rails and the 60 frames a second, and gives up
+  the setup wizard, the diagnostics, the torch, the kernel's console map and the
+  `androidboot.verifiedbootstate` word to fit.
+- The release assembly refuses a command line that does not fit in the kernel's
+  `COMMAND_LINE_SIZE`. `make-atags.py` refuses one too, but the assembly wrote the bundle before it
+  asked.
+- The PMIC RTC driver was in the test configuration only, so the standard flavour's command line
+  (`q20_rtc=on`) asked for a driver its release kernel did not have, and `make-atags.py` refused
+  it. The reconciliation patch 0499 puts `CONFIG_RTC_DRV_Q20` and `CONFIG_RTC_HCTOSYS` in the
+  release configuration too.
+- The tree the patch series gives, recorded in `kernel/msm8960/series.tree`, was stale: the series
+  and the record did not agree. The record is recomputed with `tools/ci/kernel-series.sh --print`,
+  never written by hand.
+- The host test's stand-in kernel had no `CONFIG_Q20_LED` and no `CONFIG_RTC_DRV_Q20`, so the
+  release assembly was refused by the boot parameters it checked, in every test that builds a
+  bundle. The two options are in the stand-in now, as they are in both Android configurations. The
+  eMMC boot configuration tests replace the word they change instead of adding one: the kernel
+  takes the last word of a name, and a boot configuration has no room to spare.
+
+### Documents
+
+- `docs/standby.md`: the standby work, the measurements of 2026-12-27 and 2026-12-28, the ledger of
+  what wakes the phone, and what the system suspend would still need.
+
+## [0.1.0-dev42e] - 2026-12-28
+
+The dev flavour for the BlackBerry Classic, SD card only, Android 11, with upstream 0.3.7 to 0.3.10 merged.
+Verified on one phone (SQC100-4, China Telecom 46011) on 2026-12-28: the camera opens and takes pictures
+again through upstream's camera HAL 3, the trackpad's click selects, the phone registers on the network and
+the IMS registration comes up on its own, and the phone spends 5.4 mAh an hour with the screen off, against
+the 247 mAh an hour of the build before the mmc poll fix. The system suspend still does not happen; why,
+and what it would need, is in `docs/standby.md`.
+
+### Added
+
+- Upstream 0.3.10: the 8 MP camera through upstream's camera HAL 3 (`camera.q20v4l2.so`,
+  `ro.hardware.camera=q20v4l2`), the notification LED, the real time clock (`/dev/rtc0`), the filter on the
+  touch jitter, the mm ASID, the start without a USB cable and the 8x60 clock work. Fifty-six commits,
+  thirty-seven conflicts resolved with the better of the two.
+
+### Fixed
+
+- The CPU frequency switch refused the frequency the handoff loader left the clock in (`L 0x2e`, 1242 MHz
+  at 1.15 V), so the phone stayed at 384 MHz and every switch was refused. The refusals are 0 now.
+- The mmc driver asked the card for its status once a second with a card in the slot: 38 wakeups a minute,
+  all night. The poll runs once a minute now, and the wakeups with a card in the slot are 0.2 a minute.
+- The suspend test's quiet gate did not compile: `pr_info_ratelimited` needs `linux/ratelimit.h`.
+- The trackpad's click was a keyboard key. It arrives as `BTN_MOUSE` on `event5` now, next to the pointer's
+  motion, so that the pointer can select.
+- The camera in the vendor image was the torch HAL, so the camera did not open. The vendor image is built
+  with upstream's camera HAL 3 now, and it keeps the fork's `libril-q20` and its VoLTE properties.
+
+### Changed
+
+- The measured standby drain: 5.4 mAh an hour with the screen off (0.23 % an hour, 2.3 % in ten hours),
+  against 247 mAh an hour (10.3 % an hour) on the build of 2026-12-27. `docs/standby.md` has the ledger.
+- The command line of the power profile (`devices/classic/boot/powersave.json`) carries the camera and
+  `cma=64M` for its frames, under the kernel's 1024 bytes.
+
+### Known problems
+
+- The system suspend never happens: the device has no `android.hardware.power` HAL, so the framework never
+  writes `mem` to `/sys/power/state`, and with a USB cable in the OTG controller the suspend would stop at
+  `msm_otg` anyway. `docs/standby.md` says what a real suspend would need.
+
+### Documents
+
+- `docs/standby.md`
 
 ## [0.1.0-dev19] - 2026-12-24
 
