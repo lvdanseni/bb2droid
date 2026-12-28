@@ -164,6 +164,9 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the screen-off polls, the clock switch and BB10's clock (q20_screenoff=, q20_cpufreq=, q20_rtc=): both Android
         # configurations since kernel patches 0201 and 0203; the BAM path of q20_sd_dma=, q20_emmc_dma= and q20_wifi_dma=
         'CONFIG_Q20_CPUFREQ_MUX=y', 'CONFIG_Q20_SCREENOFF=y', 'CONFIG_Q20_RTC=y', 'CONFIG_MMC_MSM_SPS_SUPPORT=y',
+        # the notification LED (q20_led=) and the PMIC RTC driver (q20_rtc=): both Android configurations since
+        # kernel patches 0095 and 0408, the release configuration since the reconciliation patch 0499
+        'CONFIG_Q20_LED=y', 'CONFIG_RTC_DRV_Q20=y', 'CONFIG_RTC_HCTOSYS=y',
         # the other test aids that upstream's hardened.json switches on (q20_standby=, q20_modem=, q20_modem_allow=)
         'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
         'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
@@ -849,13 +852,18 @@ class Refused(unittest.TestCase):
 
     def test_emmc_boot_configuration(self):
         boot = os.path.join(ROOT, 'devices', 'classic', 'boot')
+        # the words are replaced, not added: the kernel takes the last word of a name, and the command line of a
+        # boot configuration has no room to spare (the kernel's COMMAND_LINE_SIZE)
         self.refused('has q20_emmc=off instead of q20_emmc=rw', 'dev', emmc=True, emmc_boot=dev_boot_config(
-            os.path.join(W['in'], 'boot', 'emmc-off.json'), lambda words: words + ['q20_emmc=off'], 'development-emmc.json'))
+            os.path.join(W['in'], 'boot', 'emmc-off.json'),
+            lambda words: [w if not w.startswith('q20_emmc=') else 'q20_emmc=off' for w in words],
+            'development-emmc.json'))
         self.refused('has no q20_emmc= instead of q20_emmc=rw', 'dev', emmc=True,
                      emmc_boot=os.path.join(boot, 'development.json'))
         self.refused('has q20_sd=rw: an eMMC boot configuration has q20_sd=off', 'dev', emmc=True,
                      emmc_boot=dev_boot_config(os.path.join(W['in'], 'boot', 'emmc-sd.json'),
-                                               lambda words: words + ['q20_sd=rw'], 'development-emmc.json'))
+                                               lambda words: [w if not w.startswith('q20_sd=') else 'q20_sd=rw'
+                                                             for w in words], 'development-emmc.json'))
         self.refused('androidboot.q20.usb=acm', 'standard', emmc=True,
                      emmc_boot=os.path.join(boot, 'development-emmc.json'))
         self.refused('the command line in the eMMC bundle has no q20_bt= instead of q20_bt=on', 'dev', emmc=True,
