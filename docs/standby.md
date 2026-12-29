@@ -22,10 +22,24 @@ Everything below comes from the phone itself:
 | why the screen lights up | `logcat`, `PowerManagerService: Waking up ... reason=` |
 | CPU frequency, idle, suspend | `/proc/q20_cpufreq`, `/proc/q20_idle`, `/sys/kernel/q20_suspend/last` |
 
-**One rule for every number here: the phone has to be on the battery.** With the cable in, the charger
-carries the system and the battery is only topped up: the gauge then reads about nothing (0 mA) whatever
-the phone draws. A drain measured with the cable plugged in measures the battery, not the phone, and is
-worthless. The kernel's minute-by-minute log is the record that can be read afterwards.
+**One rule for every number here: the phone has to be on the battery.** With the cable in, the charger is
+in its constant current mode (`iusb=500mA`) and the gauge reads the *charge* current: about 400 mA whatever
+the phone draws, so a change of the phone's own load does not show up in it at all. A drain measured with the
+cable plugged in measures the charger, not the phone. The kernel's minute-by-minute log is the record that
+can be read afterwards.
+
+This was measured the wrong way twice, and both times it gave a wrong answer:
+
+- on 2026-12-28 the cable was in, the gauge read about 0 mA, and that was taken for a drain of 5.4 mAh an
+  hour. It was not a drain at all: the charger was carrying the phone.
+- on 2026-12-29 the cable was in again, this time for a single variable test of the Wi-Fi and of the IMS.
+  The battery charged at 334 mA in the first phase and at 398–404 mA in every phase after it, so the test
+  said that switching the radio off changed nothing. It said nothing at all: the charge current is pinned by
+  the charger, and it was the charger that was measured.
+
+A test of what the phone draws has to be a test on the battery. The phone can run the test by itself: the
+script writes its samples to a file on the phone, so the phases that switch the Wi-Fi or the radio off do
+not stop it, and the control link (the cable) can stay in place for everything except the measurement.
 
 ## What was measured
 
@@ -73,36 +87,89 @@ every five to ten minutes it jumps to -200…-360 mA and comes back.
 
 ## The system suspend that never happens
 
-The kernel is ready for it, and the framework never asks for it.
+This is the whole of the remaining drain, and it was measured on 2026-12-29 with the phone on the battery.
+The chain is known from the top (the framework) to the bottom (the RPM's own registers), and it breaks in
+two places, neither of them where the earlier account of this said it did.
+
+### What is in place
 
 - The kernel side is in place: `q20_suspend=test,10,auto` replaces `msm_pm_enter()` with a bounded path
   (at most ten seconds per suspend, the application processor's and the PMIC's watchdogs petted while it
   sleeps, a margin against TrustZone), and `auto` leaves the wakelock that would block the framework's
-  autosuspend alone. `/sys/kernel/q20_suspend/last` shows `count=0` on a phone that has been up for hours.
-- The framework side is missing: the device registers 102 HALs and none of them is
-  `android.hardware.power`. `PowerManagerService` asks its native power service to switch the device into
-  auto-suspend mode when the screen is off and nothing holds a wakelock (`mHalAutoSuspendModeEnabled` is
-  true in `dumpsys power`), but the native service has no power HAL to hand the request to, so nobody ever
-  writes `mem` to `/sys/power/state`.
-- The kernel path itself works. Written by hand, it reaches the suspend code and stops at the USB
-  controller:
+  autosuspend alone.
+- The framework side is in place as well, and this was the part that was believed to be missing.
+  `PowerManagerService` switches the device into auto-suspend mode when the screen goes off
+  (`mHalAutoSuspendModeEnabled` is true in `dumpsys power`), all four suspend blockers hold a reference count
+  of zero, and the suspend control service is there: `android.system.suspend@1.0::ISystemSuspend/default`
+  runs as its own process (PID 211) and `dumpsys suspend_control` answers. The request does not need an
+  `android.hardware.power` HAL: `nativeSetAutoSuspend()` in `com_android_server_power_PowerManagerService.cpp`
+  goes to `ISuspendControlService::enableAutosuspend()` and lets the control service do the rest.
+- The drivers are there too. The kernel that is actually running has `CONFIG_MSM_PM8X60=y`,
+  `CONFIG_MSM_RPM=y`, `CONFIG_MSM_SPM_V2=y` and `CONFIG_SUSPEND=y` (`kernel.config` of the release build,
+  not the defconfig: the defconfig does not list them, the product does).
 
-  ```
-  PM: suspend entry
-  PM: Entering mem sleep
-  PM: Device msm_otg failed to suspend: error -16
-  PM: Some devices failed to suspend
-  ```
+### Where it breaks
 
-  `-16` is `-EBUSY`: with the cable in the OTG controller, the device refuses to suspend. Unplugged, the
-  same path would go on to the application processor's own suspend.
+- **The framework never asks.** `dumpsys suspend_control` counts `success: 0`, `fail: 0`, and every one of
+  `failed_freeze`, `failed_prepare`, `failed_suspend`, `failed_suspend_noirq` is zero as well: the request was
+  never made, it was not made and refused. The control service only suspends out of deep doze, and the phone
+  never goes there: `mDeviceIdleMode=false` in `dumpsys power`, and the doze settings ask for an hour of
+  inactivity (`idle_to=+1h0m0s0ms`) with `wait_for_unlock=true`. Forcing it by hand
+  (`dumpsys deviceidle force-idle`) does put the phone into `mDeviceIdleMode=true`, and the suspend counters
+  still stay at zero, so the doze state alone is not what the service waits for.
+- **The kernel's suspend path is the one that saves nothing.** The bounded test path spins on the processor
+  for the whole of its sleep. Its own header says so: "The CPU spins all the time, so this saves no power."
+  The path that would save power is `msm_pm_enter()`'s power collapse, which the board cannot reach yet: the
+  SPM programs, the RPM sleep sets and TrustZone's warm boot address all stand on state BB10 owns.
+- **Two things have to be true before that path is even reached**, and only one of them was true:
+  - With the cable in, the OTG controller refuses the suspend, because the charging detection is running:
+    `PM: Device msm_otg failed to suspend: error -16`. `-16` is `-EBUSY`. The cable has to come out.
+  - With the second processor online, the suspend is refused in `begin()`, before any device is suspended.
+    The second processor was taken offline by hand (`echo 0 > /sys/devices/system/cpu/cpu1/online`), and
+    after that the same `echo mem > /sys/power/state` reached `PM: Entering mem sleep` and stopped at the same
+    USB controller. The second processor cannot be brought back without a reboot: the fork's path takes it
+    offline once (`/proc/q20_smp` shows `attempts 2 lost 1`).
 
-What a real suspend would still need, and why it is not switched on yet: the fork's suspend path is a
-*test* path. It stops the second processor and sleeps in `WFI` with the interrupts off; it does not vote the
-RPM down, does not put the PMIC into its low power state and does not let the modem sleep. Writing `mem`
-automatically would buy a ten second nap every time the framework found the phone idle, with the modem
-still awake, and would change the timing of every wakeup in the system. That is a change of its own, with
-its own measurements, not something to switch on inside a release that is meant to fix the drain.
+So the order is: the cable out, the second processor offline, and then the real suspend path instead of the
+test path. The first two are done from the shell; the third is the work itself.
+
+### What a real suspend would still need
+
+Writing `mem` automatically would buy a ten second nap every time the framework found the phone idle, with the
+modem still awake, and would change the timing of every wakeup in the system. That is a change of its own,
+with its own measurements, not something to switch on inside a release that is meant to fix the drain.
+
+## The multimedia fabric that never comes down
+
+The standby module's own log says the fabric is at rest:
+
+```
+q20: standby: mmfab: nothing uses the fabric while blanked: at rest
+```
+
+and the RPM's own registers say it is not:
+
+```
+q20: clk: rpm: mmfab request 0 kHz: ACK after 457 us (ACK_CTX_0 0x00000001 ack value 0);
+      status MM_FABRIC_CLK 222000 -> 222000 kHz, SEQUENCE 0x48d2a -> 0x48d2a,
+      mmfab measured 222003535 -> 222002096 Hz
+```
+
+The RPM takes the request and answers it, the acknowledge value is the 0 kHz that was asked for, and the
+clock does not move: 222 MHz before and after, and 222 MHz measured with the clock counter. A request of
+3375 kHz by hand does the same. The fabric is held at 222 MHz by another holder of the resource, and the
+kernel's request cannot outvote it.
+
+The module takes that answer for success: it sets the part to "rested" and prints the line above. The
+feature has therefore never worked, and it has cost a round trip to the RPM every few seconds: twelve
+requests of 0 kHz and twelve of 76 800 kHz in the log of a single evening, each one a message to the RPM
+that changes nothing. Two things follow from this:
+
+- the `q20_standby=mmfab` line in the command line buys nothing today, and the module should say so
+  instead of claiming the fabric is at rest;
+- the GPU's wakeups are not the cause of the fabric staying up. The log shows the GPU waking and the
+  fabric coming back with it (`the GPU wakes while blanked`), but the fabric was at 222 MHz before that
+  too, so the GPU is not what holds it up.
 
 ## What is fixed in this tree
 
