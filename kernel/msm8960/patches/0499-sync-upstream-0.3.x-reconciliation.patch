@@ -28,6 +28,18 @@ patch 0408 gave it: the standard flavour's command line asks for
 q20_rtc=on, and make-atags.py refuses a switch the kernel has no code
 for, so a release kernel built from q20_android_defconfig would have
 been refused.
+
+The standby module's account of the multimedia fabric is corrected too.
+The RPM acknowledges a request for that clock and keeps it where it is,
+because another holder of the resource has the higher claim: the
+acknowledge value is the one that was asked for, so the answer alone
+said nothing about what happened, and the module took it for success.
+It never was at rest: the RPM's own status register and the clock
+counter both said 222 MHz before and after the request.  A request that
+the RPM did not carry out is now reported as a failure, so the module
+stops asking instead of sending a message to the RPM every few seconds
+for nothing, and it says that the RPM keeps the fabric instead of saying
+that it is at rest.
 diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
 index b64f6e64..9a5c0941 100644
 --- a/arch/arm/configs/q20_android_defconfig
@@ -204,6 +216,47 @@ index 26077300..ced49c5f 100644
   *
   *   q20_cam=off   (default) nothing is read or written
   *   q20_cam=on    at boot: prepare only (below); power only on request
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 5ebf3dca..925fe184 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -1116,10 +1116,35 @@ late_initcall(q20_clk_init);
+  * 0 kHz while the screen is blanked, the value asked for before on the
+  * unblank.  After a request that went wrong no further one is made
+  * (rpm_dead), as before.
++ *
++ * The RPM acknowledges a request for this resource and keeps the clock
++ * where it is: on this board the multimedia fabric is held at 222 MHz by
++ * another holder of the resource and the request cannot outvote it.  The
++ * acknowledge value is the one that was asked for, so the answer alone says
++ * nothing about what happened; the RPM's status register for the clock
++ * does.  A request that the status register does not show is a request that
++ * did not happen, and it is reported as a failure so that the standby module
++ * stops asking: a request that changes nothing is a message to the RPM every
++ * few seconds for nothing.
+  */
+ int q20_clk_sb_mmfab(u32 khz)
+ {
+-	return q20_rpm_mmfab(khz);
++	u32 st;
++	int rc;
++
++	rc = q20_rpm_mmfab(khz);
++	if (rc)
++		return rc;
++
++	mutex_lock(&q20clk.lock);
++	st = rpm_r(0, RPM_STATUS_MM_FABRIC);
++	mutex_unlock(&q20clk.lock);
++	if (st != khz) {
++		pr_err("rpm: mmfab %u kHz acknowledged but the clock stayed at %u kHz: another holder of the resource\n",
++		       khz, st);
++		return -EAGAIN;
++	}
++	return 0;
+ }
+ 
+ /* The last value asked for (0: none yet); -EPERM without q20_mmfab=, -EIO after a failure. */
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
 index 00b5eaf4..83912cf4 100644
 --- a/arch/arm/mach-msm/board-q20-cpufreq.c
@@ -713,6 +766,84 @@ index fa91f396..afc34ab0 100644
  			break;
  		}
  		/* sleep until the next pet or the end of the plan */
+diff --git a/arch/arm/mach-msm/board-q20-standby.c b/arch/arm/mach-msm/board-q20-standby.c
+index cc91b42f..95eb895b 100644
+--- a/arch/arm/mach-msm/board-q20-standby.c
++++ b/arch/arm/mach-msm/board-q20-standby.c
+@@ -138,6 +138,8 @@ static bool q20_sb_cam_busy;		/* a camera held for capture */
+ static unsigned long q20_sb_cam_events, q20_sb_mmfab_skips;
+ static bool q20_sb_gpu_awake;		/* kgsl has the GPU core clock prepared */
+ static unsigned long q20_sb_gpu_events, q20_sb_gpu_wakes;
++static bool q20_sb_mmfab_refused;	/* the RPM keeps the fabric: do not ask again */
++static unsigned long q20_sb_mmfab_refusals;
+ static struct workqueue_struct *q20_sb_wq;
+ 
+ static void q20_sb_work_fn(struct work_struct *work);
+@@ -198,14 +200,33 @@ static void q20_sb_part(int part, bool blank)
+ 		break;
+ 	case Q20_SB_MMFAB:
+ 		if (blank) {
++			/*
++			 * The RPM acknowledges a request for this resource
++			 * and keeps the clock where it is when another
++			 * holder of it has the higher claim.  Asking again
++			 * changes nothing, so one refusal is enough to
++			 * stop asking until the screen comes back.
++			 */
++			if (q20_sb_mmfab_refused) {
++				rc = 0;
++				break;
++			}
+ 			rc = q20_clk_sb_mmfab_last(&khz);
+ 			if (!rc && !khz)
+ 				rc = -ENODATA;	/* q20_mmfab= made no request yet: nothing to release */
+ 			if (!rc) {
+ 				q20_sb_mmfab_khz = khz;
+ 				rc = q20_clk_sb_mmfab(0);
++				if (rc == -EAGAIN) {
++					q20_sb_mmfab_refused = true;
++					q20_sb_mmfab_refusals++;
++					pr_info("q20: standby: mmfab: the RPM keeps the fabric at %u kHz: not asking again until the screen comes back\n",
++					       khz);
++					rc = 0;
++				}
+ 			}
+ 		} else {
++			q20_sb_mmfab_refused = false;
+ 			rc = q20_clk_sb_mmfab(q20_sb_mmfab_khz);
+ 		}
+ 		break;
+@@ -244,7 +265,9 @@ static void q20_sb_apply(bool blank)
+ 		pr_info("q20: standby: rested in %u us: panel %s, mmfab %s (%u kHz to come back)\n",
+ 			q20_sb_us(t0),
+ 			q20_sb[Q20_SB_PANEL].rested ? "display off" : "as it was",
+-			q20_sb[Q20_SB_MMFAB].rested ? "0 kHz" : "as it was", q20_sb_mmfab_khz);
++			q20_sb_mmfab_refused ? "kept by the RPM" :
++			q20_sb[Q20_SB_MMFAB].rested ? "0 kHz" : "as it was",
++			q20_sb_mmfab_khz);
+ 	} else {
+ 		q20_sb_last_us_unblank = q20_sb_us(t0);
+ 		if (q20_sb_last_us_unblank > q20_sb_max_us_unblank)
+@@ -287,6 +310,9 @@ static void q20_sb_rest_work_fn(struct work_struct *work)
+ 		q20_sb_part(Q20_SB_MMFAB, true);
+ 		if (s->rested)
+ 			pr_info("q20: standby: mmfab: nothing uses the fabric while blanked: at rest\n");
++		else if (q20_sb_mmfab_refused)
++			pr_info("q20: standby: mmfab: nothing uses the fabric while blanked: the RPM keeps it at %u kHz\n",
++				q20_sb_mmfab_khz);
+ 	}
+ 	mutex_unlock(&q20_sb_lock);
+ }
+@@ -401,6 +427,9 @@ static int q20_sb_proc_show(struct seq_file *m, void *v)
+ 			   s->max_us_unblank);
+ 	}
+ 	seq_printf(m, "mmfab: %u kHz asked for again on the next unblank\n", q20_sb_mmfab_khz);
++	if (q20_sb_mmfab_refusals)
++		seq_printf(m, "mmfab: the RPM kept the clock %lu time(s): the request is acknowledged but does not take effect\n",
++			   q20_sb_mmfab_refusals);
+ 	seq_printf(m, "gpu: %s (prepared or unprepared %lu times); wakes that brought the fabric back: %lu\n",
+ 		   q20_sb_gpu_awake ? "awake" : "asleep", q20_sb_gpu_events, q20_sb_gpu_wakes);
+ 	seq_printf(m, "camera: %s (taken or released %lu times)\n",
 diff --git a/arch/arm/mach-msm/headsmp-q20.S b/arch/arm/mach-msm/headsmp-q20.S
 deleted file mode 100644
 index bdf17dc1..00000000
