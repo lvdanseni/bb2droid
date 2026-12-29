@@ -187,10 +187,16 @@ that changes nothing. Two things follow from this:
 ## How to repeat the measurement
 
 1. Install the release, boot into Android, let the phone settle, and **unplug the cable**: with the cable
-   in, the charger carries the phone and the gauge reads nothing.
+   in, the charger is in its constant current mode and the gauge reads the charge current, which says
+   nothing about the phone's own draw.
 2. `adb shell input keyevent KEYCODE_SLEEP`, and leave the phone alone: every press of the power key
    lights the screen up and the wakeup it causes shows in the numbers.
 3. Read the current once a minute (`grep -oE 'current=-?[0-9]+mA' /proc/q20_batt`), or read the
    kernel's own minute-by-minute log afterwards (`dmesg | grep healthd`), and keep the wakeup counters.
 4. Change one thing, then measure the same window again. The millimetres are in the counters: `mmc*_detect`,
    `wlan_*_wake`, `msm_otg`, and the `q20_suspend` count.
+5. Two things make the measurement possible that the earlier account of this did not know: the second
+   processor has to be offline (`echo 0 > /sys/devices/system/cpu/cpu1/online`), because the kernel
+   refuses a suspend while it is online; and the cable has to be out, because the OTG controller refuses
+   the suspend while the charging detection runs. A phone that runs the test by itself writes its samples
+   to a file on the phone, so the phases that cut the radio or the Wi-Fi do not interrupt it.
