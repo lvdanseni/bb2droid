@@ -38,6 +38,15 @@ are in UTC.
 - The release assembly refuses a command line that does not fit in the kernel's
   `COMMAND_LINE_SIZE`. `make-atags.py` refuses one too, but the assembly wrote the bundle before it
   asked.
+- The standby module said the multimedia fabric was at rest when it was not. The RPM acknowledges a
+  request for that clock and keeps it where it is, because another holder of the resource has the
+  higher claim: the acknowledge value is the one that was asked for, so the answer alone said
+  nothing about what happened, and the module took it for success. The RPM's own status register
+  and the clock counter both said 222 MHz before and after the request, so the `q20_standby=mmfab`
+  feature has never worked, and it has cost a message to the RPM every few seconds for nothing. A
+  request that the RPM did not carry out is reported as a failure now: the module stops asking
+  until the screen comes back, and it says that the RPM keeps the fabric instead of saying that it
+  is at rest.
 - The PMIC RTC driver was in the test configuration only, so the standard flavour's command line
   (`q20_rtc=on`) asked for a driver its release kernel did not have, and `make-atags.py` refused
   it. The reconciliation patch 0499 puts `CONFIG_RTC_DRV_Q20` and `CONFIG_RTC_HCTOSYS` in the
@@ -101,9 +110,16 @@ happen; why, and what it would need, is in `docs/standby.md`.
 
 ### Known problems
 
-- The system suspend never happens: the device has no `android.hardware.power` HAL, so the framework never
-  writes `mem` to `/sys/power/state`, and with a USB cable in the OTG controller the suspend would stop at
-  `msm_otg` anyway. `docs/standby.md` says what a real suspend would need.
+- The system suspend never happens, and the reason is not the one that was first thought. The framework
+  side is in place: the device runs `android.system.suspend@1.0`, `mHalAutoSuspendModeEnabled` is true and
+  every suspend blocker holds a reference count of zero, but the request is never made
+  (`dumpsys suspend_control` counts no attempt at all). The kernel side installs a *test* path in the
+  place of `msm_pm_enter()`, and the kernel's own header says of it that "the CPU spins all the time,
+  so this saves no power". Two things also have to be true before that path is reached, and only one
+  of them was: with the cable in, the OTG controller refuses the suspend with `-EBUSY`, and with the
+  second processor online the suspend is refused in `begin()`. Taking the second processor offline by
+  hand (`echo 0 > /sys/devices/system/cpu/cpu1/online`) lets the same `echo mem > /sys/power/state`
+  reach `PM: Entering mem sleep`. `docs/standby.md` has the whole chain, measured on 2026-12-29.
 
 ### Documents
 
