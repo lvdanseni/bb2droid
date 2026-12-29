@@ -53,17 +53,20 @@ are in UTC.
 
 ### Documents
 
-- `docs/standby.md`: the standby work, the measurements of 2026-12-27 and 2026-12-28, the ledger of
-  what wakes the phone, and what the system suspend would still need.
+- `docs/standby.md`: the standby work, the measurements of 2026-12-27, 2026-12-28 and 2026-12-29, the
+  ledger of what wakes the phone, and what the system suspend would still need. It carries the rule the
+  measurements need: a drain has to be read with the phone on the battery, because with the cable in the
+  charger carries the system and the gauge reads about nothing.
 
 ## [0.1.0-dev42e] - 2026-12-28
 
 The dev flavour for the BlackBerry Classic, SD card only, Android 11, with upstream 0.3.7 to 0.3.10 merged.
 Verified on one phone (SQC100-4, China Telecom 46011) on 2026-12-28: the camera opens and takes pictures
 again through upstream's camera HAL 3, the trackpad's click selects, the phone registers on the network and
-the IMS registration comes up on its own, and the phone spends 5.4 mAh an hour with the screen off, against
-the 247 mAh an hour of the build before the mmc poll fix. The system suspend still does not happen; why,
-and what it would need, is in `docs/standby.md`.
+the IMS registration comes up on its own. The standby drain of the night of 2026-12-28 to 29 is 189 mA
+(about 8.5 to 9 % an hour) with the screen off, against 247 mAh an hour (10.3 % an hour) on the build
+before the mmc poll fix: the poll was a real defect, but not the floor. The system suspend still does not
+happen; why, and what it would need, is in `docs/standby.md`.
 
 ### Added
 
@@ -86,8 +89,13 @@ and what it would need, is in `docs/standby.md`.
 
 ### Changed
 
-- The measured standby drain: 5.4 mAh an hour with the screen off (0.23 % an hour, 2.3 % in ten hours),
-  against 247 mAh an hour (10.3 % an hour) on the build of 2026-12-27. `docs/standby.md` has the ledger.
+- The measured standby drain: 189 mA on the battery with the screen off (about 8.5 to 9 % an hour, 85 to
+  90 % in ten hours), against 247 mAh an hour (10.3 % an hour) on the build of 2026-12-27. The night's
+  record is the kernel's minute-by-minute log: 601 minutes on the battery, an average of 189 mA, a floor
+  of 160 to 180 mA with a jump to 200 to 360 mA every five to ten minutes. `docs/standby.md` has the
+  ledger, and the measurement rule that goes with it: with the cable in, the charger carries the phone
+  and the gauge reads about nothing, so a drain read with the cable plugged in measures the battery and
+  not the phone.
 - The command line of the power profile (`devices/classic/boot/powersave.json`) carries the camera and
   `cma=64M` for its frames, under the kernel's 1024 bytes.
 

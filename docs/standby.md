@@ -3,69 +3,73 @@
 
 # Standby: what the phone spends, what was measured, what is fixed and what is still open
 
-Date: 2026-12-28. Phone: SQC100-4 (China Telecom 46011), dev flavour, system and vendor on the microSD
-card, kernel `3.4.113-q20+` from `kernel/msm8960`.
+Date: 2026-12-28 and 2026-12-29. Phone: SQC100-4 (China Telecom 46011), dev flavour, system and vendor
+on the microSD card, kernel `3.4.113-q20+` from `kernel/msm8960`.
 
 The goal this page serves: ten hours of standby with ten per cent of the battery gone.
 
 ## How the numbers were taken
 
-Everything below comes from the phone itself, read over `adb`:
+Everything below comes from the phone itself:
 
 | What | Where |
 | --- | --- |
-| remaining charge in mAh, cell voltage, current | `/proc/q20_batt` (`gauge-decoded:` line) |
-| state of charge, mixed and raw | `/proc/q20_batt` (`repsoc`, `socmix`, `remcapmix`) |
+| the battery's own current, once a minute | the kernel log: `dmesg \| grep healthd` (`healthd: battery l=… v=… c=…`) |
+| the charge that is gone, as Android accounts it | `dumpsys batterystats --charged` (`Discharge:`, `Screen on:`, `Device light doze discharge:`) |
+| remaining charge in mAh, cell voltage | `/proc/q20_batt` (`gauge-decoded:` line) |
 | who wakes the phone, and for how long | `/sys/kernel/debug/wakeup_sources` |
 | screen state as the framework sees it | `dumpsys display` (`mActualState`), `dumpsys power` (`mWakefulness`) |
 | why the screen lights up | `logcat`, `PowerManagerService: Waking up ... reason=` |
 | CPU frequency, idle, suspend | `/proc/q20_cpufreq`, `/proc/q20_idle`, `/sys/kernel/q20_suspend/last` |
-| the fabric clock and the GPU | `dmesg` (`q20: standby:`, `q20: clk: rpm:`), `/sys/class/kgsl/kgsl-3d0/` |
 
-`remcap` (milliamp-hours left) is the measure of record: it is the fuel gauge's own coulomb counter, and
-`repsoc` moves in steps of 1/256 of a per cent, which is far too coarse for a window of minutes.
+**One rule for every number here: the phone has to be on the battery.** With the cable in, the charger
+carries the system and the battery is only topped up: the gauge then reads about nothing (0 mA) whatever
+the phone draws. A drain measured with the cable plugged in measures the battery, not the phone, and is
+worthless. The kernel's minute-by-minute log is the record that can be read afterwards.
 
 ## What was measured
 
-| | 2026-12-27, 22:40 to 2026-12-28 09:19 | 2026-12-28, 20:49 to 21:03 (dev42e) |
-| --- | --- | --- |
-| build | before the mmc poll fix | dev42e, round 1 |
-| screen | off the whole time | off (the clean part of the window) |
-| charge gone | 1937 mAh in 7 h 50 min | 1 mAh in 11 min |
-| per hour | **247 mAh/h (10.3 %/h)** | **5.4 mAh/h (0.23 %/h)** |
-| in ten hours | 10.3 % | 2.3 % |
-| mmc detect wakeups | 8992 on each of mmc0 and mmc1 (38/min) | 3 (0.2/min) |
-| wlan wakeups | 20343 in 7 h 50 min (43/min) | 6171 in 14 min (436/min) |
-| application wakelocks | 6 m 33 s in the whole night | (none seen) |
-| CPU time | 12.7 s user, 2 m 18 s system | (idle) |
+The night of 2026-12-28 to 2026-12-29, dev42e, the phone on the battery, the screen off:
 
-The first column is `dumpsys batterystats --charged` of the night of 2026-12-27 (build before the mmc poll
-fix); the second is the fuel gauge read every minute over the `adb` link.
+| | 2026-12-27 → 28 (before the mmc poll fix) | 2026-12-28 22:19 → 2026-12-29 08:00 (dev42e) |
+| --- | --- | --- |
+| screen | off the whole time | off (58 s of screen on in 9 h 47 min) |
+| charge gone | 1937 mAh in 7 h 50 min | 100 % → 11 % in 9 h 45 min |
+| per hour | 247 mAh/h (10.3 %/h) | **189 mA average (≈ 8.5–9 %/h)** |
+| in ten hours | 10.3 % | **85–90 %** |
+| mmc detect wakeups | 8992 on each of mmc0 and mmc1 | 3 |
+| application wakelocks | 6 m 33 s in the whole night | none seen |
+
+The first column is `dumpsys batterystats --charged` of the night of 2026-12-27 (the build before the mmc
+poll fix). The second is the kernel's minute-by-minute log of the night of 2026-12-28: 664 samples over
+662.9 minutes, of which 601 minutes are on the battery, with an average discharge of 189 mA.
+
+Android's own accounting of the same night agrees: `Time on battery: 9h 47m`, `Screen on: 58s (0.2 %)`,
+`Discharge: 2065 mAh`, `Device light doze discharge: 2014 mAh`, `Device deep doze discharge: 0 mAh`.
+
+The shape of the current is the interesting part. It is not a constant: it sits at -160 to -180 mA and
+every five to ten minutes it jumps to -200…-360 mA and comes back.
 
 ## What the numbers say
 
-1. **The floor was the mmc detect poll.** With a card in the slot the driver asked the card for its status
-   once a second, and every answer was a wakeup: 38 a minute, all night. The poll now runs once a minute
-   (`drivers/mmc/core/core.c`, `MMC_CAP_NEEDS_POLL`), and with the card in the slot the wakeups are 0.2 a
-   minute. With that gone the drain of the night fell by a factor of forty.
-
-2. **Wi-Fi is what is left on the application processor.** With the screen off, `wlan_wake` runs at 436 a
-   minute (the DTIM beacon of the access point, one a second at a listen interval of ten beacons),
-   `wlan_rx_wake` at 244 a minute with the processor held awake 13 % of the time, and `wlan_wd_wake` at
-   103 a minute with it held awake 14.5 % of the time. These are the largest remaining holders of the
-   processor.
-
-3. **The USB cable holds the processor awake for good.** `msm_otg` is active the whole time a cable is
-   plugged in, and it is also the one device that refuses to suspend (see below).
-
-4. **The screen wakes by itself only when a key is pressed.** Over the evening the screen came on about
-   ten times, each time `PowerManagerService: Waking up ... reason=WAKE_REASON_POWER_BUTTON`, each time
-   with a key press of 120 to 210 ms in the kernel log (`q20: kbd: power (PWRKEY press)`). These are
-   presses of the physical power key, not false reports: the driver decodes bit 3 of the PM8921 interrupt
-   block 6, and the block is read again with the same bit set when the key is pressed again. Each of those
-   wakeups is what pulls the GPU out of its sleep, and the GPU's clock prepare is what brings the
-   multimedia fabric back up to 76 800 kHz (`q20: standby: the GPU wakes while blanked`). Nothing in the
-   tree wakes the fabric on its own.
+1. **The floor was not the mmc detect poll.** The poll that woke the phone 38 times a minute all night
+   is gone (0.2 a minute now, `drivers/mmc/core/core.c`, `MMC_CAP_NEEDS_POLL`), and the drain did not
+   move: 247 mAh/h before, 189 mA now. That was a real defect and a real cost, but not the floor.
+2. **The application processor is not the cause.** While the phone drains, the CPUs sit at 384 MHz (the
+   screen-off frequency the fork's own switch asks for), the idle counter counts about 940 000 WFI
+   entries and 8.6 of the 9.96 million milliseconds of uptime are spent in WFI, and `top` shows 160 %
+   idle. The display is off (`mActualState=OFF`).
+3. **The radio is the suspect.** The cellular radio is registered (LTE `IN_SERVICE`, the fork's IMS
+   stack up, VoLTE registered) and the Wi-Fi is associated and awake: `wlan_rx_wake` 244 times a minute,
+   `wlan_wd_wake` 103 times a minute with the processor held awake 14.5 % of the time. A modem that
+   stays attached to the network draws 150 to 250 mA on its own.
+4. **The system suspend that would let the modem sleep never happens.** See the next section.
+5. **The screen comes on by itself only when a key is pressed.** Over the evening the screen came on
+   about ten times, each time `PowerManagerService: Waking up ... reason=WAKE_REASON_POWER_BUTTON`, each
+   time with a key press of 120 to 210 ms in the kernel log (`q20: kbd: power (PWRKEY press)`). These are
+   presses of the physical power key, not false reports. Each of those wakeups is what pulls the GPU out
+   of its sleep, and the GPU's clock prepare is what brings the multimedia fabric back up to 76 800 kHz
+   (`q20: standby: the GPU wakes while blanked`). Nothing in the tree wakes the fabric on its own.
 
 ## The system suspend that never happens
 
@@ -115,10 +119,11 @@ its own measurements, not something to switch on inside a release that is meant 
 
 ## How to repeat the measurement
 
-1. Install the release, boot into Android, let the phone settle.
-2. `adb shell input keyevent KEYCODE_SLEEP`, and leave the phone alone: every press of the power key lights
-   the screen up and the wakeup it causes shows in the numbers.
-3. Read `/proc/q20_batt` once a minute and keep `remcap`, `current` and the `wakeup_sources` counters; the
-   difference in `remcap` over the window is the drain.
+1. Install the release, boot into Android, let the phone settle, and **unplug the cable**: with the cable
+   in, the charger carries the phone and the gauge reads nothing.
+2. `adb shell input keyevent KEYCODE_SLEEP`, and leave the phone alone: every press of the power key
+   lights the screen up and the wakeup it causes shows in the numbers.
+3. Read the current once a minute (`grep -oE 'current=-?[0-9]+mA' /proc/q20_batt`), or read the
+   kernel's own minute-by-minute log afterwards (`dmesg | grep healthd`), and keep the wakeup counters.
 4. Change one thing, then measure the same window again. The millimetres are in the counters: `mmc*_detect`,
    `wlan_*_wake`, `msm_otg`, and the `q20_suspend` count.
